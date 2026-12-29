@@ -43,6 +43,7 @@
     "./mori-mcp-hub-tool": "./src/mori-mcp-hub-tool.ts",
     "./pi-availability": "./src/pi-availability.ts",
     "./pi-coding-agent-driver": "./src/pi-coding-agent-driver.ts",
+    "./pi-tracked-input": "./src/pi-tracked-input.ts",
     "./pi-event-adapter": "./src/pi-event-adapter.ts",
     "./pi-mcp": "./src/pi-mcp.ts",
     "./pi-mcp-extension-factory": "./src/pi-mcp-extension-factory.ts",

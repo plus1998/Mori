@@ -74,8 +74,11 @@ export interface AssistantSessionHost {
   channelIntroduced?(source: "wechat" | "feishu"): boolean;
   onItemInterrupted?(itemId: string): void;
   onThinkingInterrupted?(itemId: string): void;
-  onSteerConsumed?(clientUserMessageId: string): void;
+  onSteerConsumed?(clientUserMessageId: string,evidence?:AssistantNativeInputReceipt): void;
+  onSteerUnconfirmed?(clientUserMessageId:string):void;
 }
+/** Typed native input evidence, internal only. */
+export interface AssistantNativeInputReceipt {nativeId:string;turnId:string;token:string;}
 
 export function isWorkFollowUp(commandId: string): boolean {
   return commandId.startsWith("work-followup-");

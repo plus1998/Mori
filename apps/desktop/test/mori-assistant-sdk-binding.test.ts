@@ -105,3 +105,51 @@ test("actual Pi main and worker use different registered OpenAI Chat bindings, r
     expect(globalClaudeBridgeBindingRegistry.size()).toBe(baseline);
   }finally{await Promise.allSettled([main.close(),worker.close()]);bridge.close();upstream.stop(true);await fs.rm(root,{recursive:true,force:true});}
 });
+
+test("actual Pi SDK native tracking distinguishes accepted queue, exact consumption and an aborted unconsumed command",async()=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),"mori-pi-steer-native-"));
+  const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+  const enteredStop=Promise.withResolvers<void>(),releaseStop=Promise.withResolvers<void>();
+  const contents:string[]=[];
+  const consumed:{id:string;nativeId:string;turnId:string;token:string}[]=[],unknown:string[]=[];
+  let readyTurn="";
+  const upstream=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
+    const body=await req.json() as {model:string;messages:unknown};
+    const text=JSON.stringify(body.messages);
+    contents.push(text);
+    if(contents.length===1){entered.resolve();await release.promise;}
+    if(text.includes("fresh stop turn")){enteredStop.resolve();await releaseStop.promise;}
+    return chatSse(body.model);
+  }});
+  const bridge=await createMoriSdkTestBridge(upstream.url.origin,"openai_chat_completions");
+  const settings={...DEFAULT_MORI_ASSISTANT_SETTINGS,agent:"pi" as const,modelSource:"custom" as const,model:"custom-model",providerId:"custom"};
+  const sdk=new AssistantSdkSession({worker:true,cwd:root,tools:[],callTool:async()=>{throw new Error("unexpected");},onActivity(){},onText(){},
+    onTurnReady(id){readyTurn=id;},onSteerConsumed(id,evidence){if(evidence)consumed.push({id,...evidence});},
+    onSteerUnconfirmed(id){unknown.push(id);}},"pi",path.join(root,"home"),bridge.route,()=>{});
+  try{
+    const nativeId=await sdk.openThread(settings);
+    await expect(sdk.steer("not sent","task",[],undefined,"idle")).rejects.toMatchObject({deliveryUnknown:false});
+    const running=sdk.send("initial turn",settings);
+    await entered.promise;
+    const firstTurn=readyTurn;
+    await sdk.steer("identical supplement","task",[],undefined,"one");
+    await sdk.steer("identical supplement","task",[],undefined,"two");
+    expect(consumed).toEqual([]);
+    release.resolve();await running;
+    expect(consumed.map(x=>x.id)).toEqual(["one","two"]);
+    expect(consumed.every(x=>x.nativeId===nativeId&&x.turnId===firstTurn)).toBe(true);
+    expect(new Set(consumed.map(x=>x.token)).size).toBe(2);
+    expect(contents.at(-1)).toContain("identical supplement");
+    const pending=sdk.send("fresh stop turn",settings);void pending.catch(()=>{});
+    await enteredStop.promise;
+    expect(readyTurn).not.toBe(firstTurn);
+    await sdk.steer("queued but not consumed","task",[],undefined,"three");
+    expect(consumed).toHaveLength(2);
+    const stopping=sdk.cancel();
+    // Native group tracking closes immediately, before waiting for transport.
+    expect(unknown).toEqual(["three"]);
+    releaseStop.resolve();
+    await Promise.allSettled([stopping,pending]);
+    expect(consumed).toHaveLength(2);expect(unknown).toEqual(["three"]);
+  }finally{release.resolve();releaseStop.resolve();await sdk.close();bridge.close();upstream.stop(true);await fs.rm(root,{recursive:true,force:true});}
+},20000);

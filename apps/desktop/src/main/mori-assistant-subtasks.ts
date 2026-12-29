@@ -5,7 +5,7 @@ import { canDeleteSubtask, type SubtaskAction, type SubtaskView, type WorkerReso
 import type { MoriAssistantSettings, MoriAssistantRequester, MoriAssistantImMessageMeta, MoriAssistantMessageSource } from "../shared/mori-assistant";
 import type { MoriScheduledFeishuTarget } from "../shared/mori-scheduled-action";
 import { appendDeliveryInstructions, deliveryHint } from "./message-delivery";
-import type { AssistantSession } from "./mori-assistant-session";
+import type { AssistantSession, AssistantNativeInputReceipt } from "./mori-assistant-session";
 import { steerDeliveryUnknown } from "./mori-assistant-session";
 
 /** Preflight failed before any outbound attempt. Transport errors remain unknown. */
@@ -58,6 +58,7 @@ export interface WorkerTask extends SubtaskView {
   previous?: string;
   order: number;
   pendingSpecRevisions?: Record<string, number>;
+  confirmedInputReceipts?:Record<string,AssistantNativeInputReceipt>;
   quotaAttempts?: Array<{nativeId?:string;accountId?:string;state:"quota_exhausted"}>;
   stopCommandId?:string;
   stopReceipt?:{nativeId:string;turnId:string;status:"completed"|"failed"|"interrupted"|"cancelled"};
@@ -74,7 +75,8 @@ export interface WorkerEvents {
   activity(message: string): void;
   text(id: string, text: string, final: boolean): void;
   interrupted(id: string): void;
-  consumed(id: string): void;
+  consumed(id: string,evidence?:AssistantNativeInputReceipt): void;
+  unconfirmed(id:string):void;
   ask(question: string, signal?: AbortSignal, approvalDetail?: string): Promise<string>;
 }
 
@@ -134,6 +136,7 @@ function view(task: Task, desktop = false): SubtaskView {
     summaryFor,
     approvalDetail,
     pendingSpecRevisions,
+    confirmedInputReceipts,
     quotaAttempts,
     stopCommandId,
     stopReceipt,
@@ -214,7 +217,8 @@ export class AssistantSubtasks {
         delete task.question;
         delete task.questionId;
         delete task.approvalDetail;
-        for (const input of task.inputs) if (input.status === "submitted") input.status = "unknown";
+        for (const input of task.inputs) if (input.status === "submitted" ||
+          (task.binding.agent==="pi"&&input.status==="accepted"&&!task.confirmedInputReceipts?.[input.id])) input.status = "unknown";
         this.save(task);
       } else if (task.review === "reviewing") {
         task.review = "pending";
@@ -449,14 +453,25 @@ export class AssistantSubtasks {
       interrupted: (id) => {
         finals.delete(id);
       },
-      consumed: (id) => {
+      consumed: (id,evidence) => {
         const entry = task.inputs.find((item) => item.id === id);
-        if (entry && this.active.get(task.taskId) === active) {
+        if (entry && this.active.get(task.taskId) === active &&
+            entry.status!=="rejected" && entry.status!=="consumed" &&
+            (!evidence||(evidence.nativeId===task.nativeId&&evidence.turnId===active.turnId&&!!evidence.token))) {
+          if(evidence){task.confirmedInputReceipts??={};task.confirmedInputReceipts[id]=evidence;}
           entry.status = "consumed";
           if (task.origin.topicWork && task.pendingSpecRevisions?.[id]) {
-            task.origin.topicWork.specRevision = task.pendingSpecRevisions[id]!;
+            task.origin.topicWork.specRevision = Math.max(task.origin.topicWork.specRevision,task.pendingSpecRevisions[id]!);
             delete task.pendingSpecRevisions[id];
           }
+          this.save(task);
+        }
+      },
+      unconfirmed:id=>{
+        const entry=task.inputs.find(item=>item.id===id);
+        if(entry&&this.active.get(task.taskId)===active&&["submitted","accepted"].includes(entry.status)){
+          entry.status="unknown";
+          // Retain the unconfirmed target revision as evidence, never apply it.
           this.save(task);
         }
       },

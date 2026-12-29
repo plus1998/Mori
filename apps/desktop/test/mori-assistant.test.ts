@@ -6152,3 +6152,81 @@ test("v3 Codex result wakes the exact Main after a busy turn with a stale native
     expect(f.db.prepare("SELECT count(*) n FROM conversation_runs_v2 WHERE run_id=?").get("mori-run-"+resultId)?.n).toBe(1);
   }finally{await f.close();}
 },30000);
+
+test("v3 actual Pi SDK worker consumes an exact revise command through embedded Gateway and advances original WorkItem revision",async()=>{
+  const {createMoriSdkTestBridge}=await import("./helpers/mori-sdk-test-bridge");
+  const workerEntered=Promise.withResolvers<void>(),releaseWorker=Promise.withResolvers<void>();
+  const workerRequests:string[]=[];
+  const firstWorker="实际调查 Codex CLI 原目标";
+  const revised="保留原调查，并补充核对 CLI Dot 能力";
+  let mainCalls=0;
+  const sse=(answer:string,tool?:{name:string;args:unknown})=>{
+    const event=(type:string,data:Record<string,unknown>)=>`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`;
+    const id=randomUUID().replaceAll("-","");
+    return new Response([
+      event("message_start",{message:{id:"msg_"+id,type:"message",role:"assistant",model:"custom-model",content:[],stop_reason:null,usage:{input_tokens:1,output_tokens:0}}}),
+      event("content_block_start",{index:0,content_block:tool?{type:"tool_use",id:"toolu_"+id,name:tool.name,input:{}}:{type:"text",text:""}}),
+      event("content_block_delta",{index:0,delta:tool?{type:"input_json_delta",partial_json:JSON.stringify(tool.args)}:{type:"text_delta",text:answer}}),
+      event("content_block_stop",{index:0}),event("message_delta",{delta:{stop_reason:tool?"tool_use":"end_turn"},usage:{output_tokens:1}}),
+      event("message_stop",{}),
+    ].join(""),{headers:{"Content-Type":"text/event-stream"}});
+  };
+  const upstream=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(request){
+    const body=await request.json() as {messages:{role:string;content:unknown}[];tools?:{name:string}[];model:string};
+    expect(body.model).toBe("custom-model");
+    const isWorker=!body.tools?.some(tool=>tool.name==="mori_start_subtask");
+    const serialized=JSON.stringify(body.messages);
+    if(isWorker&&serialized.includes(firstWorker)){
+      workerRequests.push(serialized);
+      if(workerRequests.length===1){workerEntered.resolve();await releaseWorker.promise;return sse("原调查结果");}
+      return sse("已核对 CLI Dot 的新版调查结果");
+    }
+    mainCalls++;
+    const last=body.messages.at(-1);
+    const parts=Array.isArray(last?.content)?last.content as {type?:string;text?:string}[]:[];
+    const command=typeof last?.content==="string"?last.content:parts.find(p=>p.type==="text"&&p.text?.startsWith("mcp-tool:"))?.text;
+    if(command?.startsWith("mcp-tool:")){
+      const decoded=JSON.parse(command.slice("mcp-tool:".length).split("\n")[0]!);
+      return sse("",{name:decoded.name,args:decoded.args});
+    }
+    return sse("本次已安排并核对");
+  }});
+  const bridge=await createMoriSdkTestBridge(upstream.url.origin,"anthropic");
+  const f=await scopedWorkerFixture(undefined,async service=>{
+    service["deps"].customProviders=()=>[{id:"custom",name:"Synthetic",models:[{id:"custom-model",label:"Synthetic model"}]}];
+    service["deps"].prepareCustomProvider=async()=>bridge.route;
+    await service.saveSettings({...service.settings,agent:"pi",modelSource:"custom",providerId:"custom",model:"custom-model"});
+  });
+  try{
+    const {item,task}=await f.start("pi-native-revise",firstWorker);
+    await Promise.race([workerEntered.promise,Bun.sleep(5000).then(()=>{throw new Error("Pi worker没有实际进入上游");})]);
+    expect(task.status).toBe("running");
+    const nativeId=task.nativeId,runId=task.runId;
+    expect(nativeId).toBeTruthy();
+    const current=f.operator.topics.getCurrentWorkItem(item.id,f.auth)!;
+    const receipt=await f.service.controlWorkItem({threadId:f.threadId,topicId:f.topic.id,itemId:item.id,
+      expectedRevision:current.revision,expectedSpecRevision:current.specRevision,commandId:"real-pi-revise",
+      action:"revise",text:revised}) as {state:string;busMessageId:string};
+    expect(receipt.state).toBe("accepted");
+    expect(f.db.prepare("SELECT endpoint_state FROM session_messages WHERE bus_message_id=?").get(receipt.busMessageId)).toMatchObject({endpoint_state:"accepted"});
+    expect(task.inputs.find(i=>i.id===receipt.busMessageId)?.status).toBe("accepted");
+    expect(task.origin.topicWork?.specRevision).toBe(1); // a queue write hasn't consumed the revised goal
+    expect(f.operator.topics.readExecutionFacts(item.id,f.topic.id,f.auth).filter(e=>e.specRevision===2)).toHaveLength(0);
+    releaseWorker.resolve();
+    for(let n=0;n<500&&task.status!=="completed";n++)await Bun.sleep(10);
+    expect(task.status).toBe("completed");
+    expect(task.nativeId).toBe(nativeId);expect(task.runId).toBe(runId);
+    expect(task.origin.topicWork?.specRevision).toBe(2);
+    expect(task.inputs.find(i=>i.id===receipt.busMessageId)?.status).toBe("consumed");
+    expect(f.db.prepare("SELECT endpoint_state FROM session_messages WHERE bus_message_id=?").get(receipt.busMessageId)).toMatchObject({endpoint_state:"consumed"});
+    expect(task.confirmedInputReceipts?.[receipt.busMessageId]).toMatchObject({nativeId,turnId:expect.any(String),token:expect.any(String)});
+    expect(workerRequests.length).toBe(2);expect(workerRequests[1]).toContain(revised);
+    const facts=f.operator.topics.readExecutionFacts(item.id,f.topic.id,f.auth);
+    expect(facts.find(e=>e.specRevision===1)?.superseded).toBe(true);
+    expect(facts.find(e=>e.specRevision===2)?.state).toBe("succeeded");
+    expect(facts.find(e=>e.specRevision===2)?.receipt).toMatchObject({result:expect.stringContaining("CLI Dot")});
+    expect(f.operator.topics.getCurrentWorkItem(item.id,f.auth)?.businessState).toBe("awaiting_review");
+    expect(f.service["subtasks"].workersForItem(item.id)).toHaveLength(1);
+    expect(mainCalls).toBeGreaterThan(0);
+  }finally{releaseWorker.resolve();await f.close();bridge.close();upstream.stop(true);}
+},35000);

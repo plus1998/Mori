@@ -4,6 +4,7 @@ import { access, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { buildEcoPiModel, mapApiCompatToPiAuthProvider } from "@eco/runtime/pi-model-bridge";
+import { PiTrackedInputs } from "@eco/runtime/pi-tracked-input";
 import type { MoriAssistantMessageSource, MoriAssistantSettings } from "../shared/mori-assistant";
 import type { AssistantCustomProviderRoute } from "./mori-assistant-runtime";
 import type { AssistantSdkGatewayBinding } from "./mori-assistant-sdk-binding";
@@ -30,6 +31,7 @@ export class AssistantSdkSession implements AssistantSession {
   private selectedModel:string|undefined;
   private sending=false;
   private bindingClose:Promise<void>|undefined;
+  private activePiTurn:{session:AgentSession;turnId:string;tracker:PiTrackedInputs}|undefined;
 
   constructor(
     private host: AssistantSessionHost,
@@ -183,13 +185,33 @@ export class AssistantSdkSession implements AssistantSession {
     return Boolean(this.pi?.isStreaming);
   }
 
-  async steer(text: string, source?: MoriAssistantMessageSource, paths: string[] = [], messageId?: string) {
-    this.verifyAuthority();
-    if(!this.binding)throw new AssistantSteerError("SDK 会话凭据已失效。",false);
-    if (paths.length) throw new AssistantSteerError("当前 SDK 助理仅接入文字消息。", false);
-    if (!this.pi?.isStreaming) throw new AssistantSteerError("当前 Agent 不支持本轮中途插话。", false);
-    checkAssistantTools("Pi", requiredAssistantTools(this.host.tools, source), this.pi.getActiveToolNames());
-    await this.pi.steer([assistantChannelInstructions(this.host, source, messageId), text].filter(Boolean).join("\n"));
+  async steer(text: string, source?: MoriAssistantMessageSource, paths: string[] = [], messageId?: string,clientId?:string) {
+    try{
+      this.verifyAuthority();
+      if(!this.binding)throw new Error("SDK 会话凭据已失效。");
+      if(paths.length)throw new Error("当前 SDK 助理仅接入文字消息。");
+      if(!this.pi?.isStreaming)throw new Error("当前 Agent 不支持本轮中途插话。");
+      checkAssistantTools("Pi",requiredAssistantTools(this.host.tools,source),this.pi.getActiveToolNames());
+    }catch(error){throw new AssistantSteerError(error instanceof Error?error.message:String(error),false);}
+    const session=this.pi!,prompt=[assistantChannelInstructions(this.host,source,messageId),text].filter(Boolean).join("\n");
+    // Ordinary native input remains the existing extension/user path; only the
+    // host's stable Bus command gets a typed, exact native receipt.
+    if(!clientId){await session.steer(prompt);return;}
+    const turn=this.activePiTurn;
+    if(!turn||turn.session!==session||!this.resume)throw new AssistantSteerError("原 Pi 回合已改变，未投递。",false);
+    const nativeId=this.resume;
+    const disposition=await turn.tracker.steer(prompt,{
+      commandId:clientId,
+      onConsumed:token=>{
+        if(this.activePiTurn===turn&&this.pi===session)
+          this.host.onSteerConsumed?.(clientId,{nativeId,turnId:turn.turnId,token});
+      },
+      onUnconfirmed:()=>{
+        if(this.activePiTurn===turn&&this.pi===session)this.host.onSteerUnconfirmed?.(clientId);
+      },
+    });
+    if(disposition==="not_delivered")throw new AssistantSteerError("原 Pi 回合已结束，未投递。",false);
+    if(disposition==="unknown")throw new AssistantSteerError("Pi 插话原生回执未知，不自动重投。",true);
   }
 
   async send(
@@ -222,7 +244,12 @@ export class AssistantSdkSession implements AssistantSession {
     const prompt = [assistantChannelInstructions(this.host, source, messageId), text].filter(Boolean).join("\n");
     const id = randomUUID();
     if (this.pi) {
-      checkAssistantTools("Pi", required, this.pi.getActiveToolNames());
+      const session=this.pi;
+      checkAssistantTools("Pi", required, session.getActiveToolNames());
+      // One tracker per actual turn/physical SDK session. Settling or closing
+      // this generation marks only its unmatched commands unknown.
+      const turn={session,turnId:id,tracker:new PiTrackedInputs(session)};
+      this.activePiTurn=turn;
       let output = "";
       let failure = "";
       const off = this.pi.subscribe((event) => {
@@ -250,8 +277,10 @@ export class AssistantSdkSession implements AssistantSession {
         this.captured(this.resume!);
         if (output) this.host.onText(id, output, true);
       } finally {
+        turn.tracker.close();
+        if(this.activePiTurn===turn)this.activePiTurn=undefined;
         off();
-        this.pi.clearQueue();
+        session.clearQueue();
       }
       return;
     }
@@ -334,11 +363,13 @@ export class AssistantSdkSession implements AssistantSession {
   }
 
   async cancel() {
+    this.activePiTurn?.tracker.close();
     this.abort.abort();
     const closing=this.revokeBinding(); // synchronously deny new requests before waiting
     try{await this.pi?.abort();}finally{await closing;}
   }
   async close() {
+    this.activePiTurn?.tracker.close();
     this.abort.abort();
     const closing=this.revokeBinding();
     try{await this.pi?.abort();}

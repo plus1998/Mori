@@ -1147,6 +1147,7 @@ export class MoriAssistantService {
           onTurnReady: events.ready,
           onTurnTerminal: events.terminal,
           onSteerConsumed: events.consumed,
+          onSteerUnconfirmed:events.unconfirmed,
           ...(this.deps.onUsage ? { onUsage: this.deps.onUsage } : {}),
         };
         return this.backgroundSession(binding, host, path.join(dir, task.taskId, "home"), events.captured);
@@ -4836,6 +4837,7 @@ export class MoriAssistantService {
         const input=task?.inputs.find(i=>i.id===attempt.busMessageId);
         if(input?.status==="consumed")return {state:"consumed",nativeId:task!.taskId,turnId:task!.runId};
         if(input?.status==="accepted")return {state:"accepted",nativeId:task!.taskId,turnId:task!.runId};
+        if(input?.status==="unknown")return {state:"unknown",nativeId:task!.taskId,turnId:task!.runId,detail:"原生输入消费待核对，不自动重投。"};
         return;
       }
     });
@@ -4922,15 +4924,16 @@ export class MoriAssistantService {
         const consumed=task.inputs.findLast(input=>input.status==="consumed"||task.status==="waiting"&&input.status==="accepted");
         this.topicStore!.registerExecution({executionKey:key,itemId:w.itemId,topicId,specRevision:w.specRevision,attempt:task.runId,auth:w.auth,
         execution:{key,status:"queued",subtaskId:task.taskId,sourceThreadId:task.threadId,...(task.previous?{reworkOf:task.previous}:{})},
-        ...(previous&&consumed?{supersedesExecutionKey:previous.executionKey,continuationReceipt:{nativeInput:consumed.id,runId:task.runId,state:consumed.status==="accepted"?"queued_instruction_replaced":"consumed"}}:{})});
+        ...(previous&&consumed?{supersedesExecutionKey:previous.executionKey,continuationReceipt:{nativeInput:consumed.id,runId:task.runId,state:consumed.status==="accepted"?"queued_instruction_replaced":"consumed",
+          ...(task.confirmedInputReceipts?.[consumed.id]?{nativeReceipt:task.confirmedInputReceipts[consumed.id]}:{})}}:{})});
       }
       this.topicStore!.recordExecution({executionKey:key,itemId:w.itemId,topicId,specRevision:w.specRevision,attempt:task.runId,auth:w.auth,state,
         receipt:{nativeId:task.nativeId??task.taskId,state:task.status,...(task.stopReceipt?{confirmedStop:task.stopReceipt}:{}),...(task.status==="completed"?{result:task.result,files:task.files}:{}),...(task.status==="interrupted"?{needsReconciliation:true}:{})}});
       if(task.stopCommandId&&task.status==="cancelled")try{
         this.sessionBus?.recordEndpointReceipt(this.assistantId,task.stopCommandId,{state:"stopped",nativeId:task.taskId,turnId:task.stopReceipt?.turnId??task.runId});
       }catch{/* Pending acknowledgement is reconciled from the exact persisted native status. */}
-      for(const input of task.inputs)if(input.status==="consumed")try {
-        this.sessionBus?.recordEndpointReceipt(this.assistantId,input.id,{state:"consumed",nativeId:task.taskId,turnId:task.runId});
+      for(const input of task.inputs)if(input.status==="consumed"||input.status==="unknown")try {
+        this.sessionBus?.recordEndpointReceipt(this.assistantId,input.id,{state:input.status,nativeId:task.taskId,turnId:task.runId});
       }catch{/* Legacy input or not yet accepted by Bus. Reconciliation will read it. */}
     }catch(error){this.error = "执行事实需核对：" + (error instanceof Error ? error.message : String(error));}
     void this.sessionBus?.drainEndpoints(this.assistantId);
