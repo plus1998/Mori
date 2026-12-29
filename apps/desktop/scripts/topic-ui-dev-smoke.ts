@@ -219,13 +219,19 @@ async function seedCards() {
     const completed=new Date(Date.UTC(2024,0,i+1)).toISOString();
     db.prepare("UPDATE assistant_work_items SET completed_at=?,updated_at=? WHERE id=?").run(completed,i===0?"2026-12-30T00:00:00.000Z":completed,item.id);
   }
+  const pendingReview=op.createTopicWorkItem({topicId:other.id,title:"独立采购验收",objective:"核对实际采购结果",auth:otherAuth,sourceKey:"pending-review-original",actionKey:"create"});
+  const pendingFact={itemId:pendingReview.id,topicId:other.id,specRevision:1,attempt:"actual",executionKey:"pending-review-fact",auth:otherAuth};
+  topics.registerExecution({...pendingFact,execution:{key:pendingFact.executionKey,status:"queued"}});
+  topics.recordExecution({...pendingFact,state:"running"});
+  topics.recordExecution({...pendingFact,state:"succeeded",receipt:{result:"原采购验收证据"}});
+  op.saveMemoryProposal({id:"fixture-memory-pending",type:"fact",visibilityScope:"owner_only",title:"待确认合成记忆",content:"这是一条离线验收提议",importance:.5,pinned:false,proposalKind:"ordinary",reason:"用户尚未决定",status:"pending_owner",createdAt:now,updatedAt:now});
   const unknownTopic=topics.createTopic({scopeId:otherScope.id,title:"仍需核对的活动",auth:otherAuth});
   const unresolved=op.createTopicWorkItem({topicId:unknownTopic.id,title:"核对未确认结果",objective:"不可假装完成",auth:otherAuth,sourceKey:"unknown",actionKey:"create"});
   const unknownFact={itemId:unresolved.id,topicId:unknownTopic.id,specRevision:1,attempt:"one",executionKey:"fixture-uncertain",auth:otherAuth};
   topics.registerExecution({...unknownFact,execution:{key:unknownFact.executionKey,status:"queued"}});
   topics.recordExecution({...unknownFact,state:"unknown"});
   db.close();
-  return { selected, target, source, subscription, sqlite };
+  return { selected, target, source, subscription, sqlite,pendingReview };
 }
 const cards = nativeRounds ? undefined : await seedCards();
 const groupFixture=workGroupMode?await seedWorkGroupFixture(profile,home):undefined;
@@ -453,7 +459,7 @@ try {
   } else if (nativeRounds) {
     await runNativeTopicScenario(page, root, profile, await allocatePort(), projectOrigin,modelComposer);
   } else {
-    const { selected, target, source, subscription, sqlite } = cards!;
+    const { selected, target, source, subscription, sqlite,pendingReview } = cards!;
     const sidebar=page.locator(".mori-codex-sidebar");
     if(!await sidebar.isVisible())await page.getByRole("button",{name:"打开工作区卡片"}).click();
     await expect(sidebar.getByRole("tab",{name:"活动",exact:true})).toBeVisible();
@@ -475,6 +481,40 @@ try {
     });
     expect(scrollProof).not.toBeNull();
     await page.screenshot({path:path.join(root,"activity-older-scroll.png")});
+    const pending=sidebar.getByRole("region",{name:"待处理",exact:true});
+    const beforePending=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
+    const pendingFeed=await page.locator(".mori-messages").elementHandle();
+    const pendingComposer=await page.locator(".mori-composer-wrap").elementHandle();
+    await expect(pending.getByRole("button",{name:/待验收：独立采购验收/})).toBeAttached();
+    await expect(pending.getByRole("button",{name:/待确认记忆：待确认合成记忆/})).toBeAttached();
+    expect(await page.evaluate(()=>!!(document.querySelector(".mori-activity-pending")!.compareDocumentPosition(document.querySelector(".mori-sidebar-activity")!)&Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+    await pending.getByRole("button",{name:/待验收：独立采购验收/}).click();
+    const reviewDialog=page.getByRole("dialog",{name:"独立采购验收",exact:true});
+    await expect(reviewDialog).toBeVisible();
+    await expect(reviewDialog.getByRole("button",{name:"确认验收通过",exact:true})).toBeVisible();
+    await page.screenshot({path:path.join(root,"activity-pending-review.png")});
+    await reviewDialog.getByRole("button",{name:"确认验收通过",exact:true}).click();
+    await reviewDialog.getByRole("button",{name:"确认",exact:true}).click();
+    await expect.poll(()=>{
+      const verify=new DatabaseSync(sqlite,{readOnly:true});
+      try{return verify.prepare("SELECT topic_business_state FROM assistant_work_items WHERE id=?").get(pendingReview.id)?.topic_business_state;}
+      finally{verify.close();}
+    }).toBe("accepted");
+    await reviewDialog.getByRole("button",{name:"关闭",exact:true}).click();
+    await expect(pending.getByRole("button",{name:/待验收：独立采购验收/})).toHaveCount(0);
+    await pending.getByRole("button",{name:/待确认记忆：待确认合成记忆/}).click();
+    const memoryDialog=page.getByRole("dialog",{name:"待确认合成记忆",exact:true});
+    await expect(memoryDialog.getByText("这是一条离线验收提议", {exact:true})).toBeVisible();
+    await memoryDialog.getByRole("button",{name:"不保存",exact:true}).click();
+    await memoryDialog.getByRole("button",{name:"确认",exact:true}).click();
+    await expect.poll(async()=>(await page.evaluate(()=>window.eco!.moriOperatorSnapshot("personal"))).memoryProposals.find(p=>p.id==="fixture-memory-pending")?.status).toBe("rejected");
+    await memoryDialog.getByRole("button",{name:"关闭",exact:true}).click();
+    await expect(pending.getByRole("button",{name:/待确认记忆：待确认合成记忆/})).toHaveCount(0);
+    const afterPending=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
+    expect(afterPending.currentThreadId).toBe(threadId);expect(afterPending.draft).toBe(beforePending.draft);
+    expect(await pendingFeed!.evaluate(e=>e.isConnected&&document.querySelector(".mori-messages")===e)).toBe(true);
+    expect(await pendingComposer!.evaluate(e=>e.isConnected&&document.querySelector(".mori-composer-wrap")===e)).toBe(true);
+    await fs.writeFile(path.join(root,"activity-pending-reconciliation.json"),JSON.stringify({reviewAccepted:true,memoryRejected:true,pendingRowsRemoved:true,anchorUnchanged:true,mainFeedAndComposerSameNodes:true},null,2));
     await sidebar.getByRole("button",{name:/周末出行/}).click({timeout:20000});
     await expect(sidebar.getByText("关联会话",{exact:true})).toBeVisible();
     await expect(sidebar.getByRole("button",{name:"春季行程计划",exact:true})).toBeVisible();
