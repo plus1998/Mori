@@ -103,6 +103,7 @@ import {
   type ConversationV2RendererState,
   installConversationV2Bootstrap,
 } from "./conversation-v2-renderer-state";
+import { WorkAssistantGroupFeed, useWorkAssistantGroupFeed } from "./WorkAssistantGroupFeed";
 import { FloatingConversationShell } from "./FloatingConversation";
 import { FollowUpQueuePanel } from "./FollowUpQueuePanel";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
@@ -2368,13 +2369,19 @@ export function MoriAssistantPanel({
   const activeAccountName = activeAccountId
     ? snapshot?.accounts.find((account) => account.id === activeAccountId)?.name
     : undefined;
+  const workGroupFeed=useWorkAssistantGroupFeed(isPersonalAssistant?undefined:activeAssistantId);
+  const hasWorkGroupMessages=Boolean(workGroupFeed.view?.messages.length);
   const conversationFeedContent = (
     <div className="activity-feed">
       <div className="activity-messages-shell">
         <div className="activity-messages mori-messages" ref={setFeedRef} tabIndex={0}>
           <div className="activity-feed-content" data-markdown-workspace={workspacePath}>
             {!snapshot && !error ? <p role="status">{t("moriUi.moriAssistant.loading")}</p> : null}
-            {snapshot && !snapshot.settings.enabled && !hasFeedContent ? (
+            {workGroupFeed.view && hasWorkGroupMessages && <>
+              <WorkAssistantGroupFeed view={workGroupFeed.view} canShowMore={workGroupFeed.canShowMore} showMore={workGroupFeed.showMore} />
+              {hasFeedContent&&<div className="work-group-feed-desktop-divider">{moriOperatorUiText("桌面对话")}</div>}
+            </>}
+            {snapshot && !snapshot.settings.enabled && !hasFeedContent && !hasWorkGroupMessages ? (
               <div className="mori-empty">
                 <span className="mori-mark large">
                   <AssistantWelcomePortrait personal={isPersonalAssistant} settings={snapshot.settings} />
@@ -2433,7 +2440,7 @@ export function MoriAssistantPanel({
                 </div>
               </div>
             ) : null}
-            {snapshot?.settings.enabled && !hasFeedContent ? (
+            {snapshot?.settings.enabled && !hasFeedContent && !hasWorkGroupMessages ? (
               <div className="mori-empty">
                 <span className="mori-mark large">
                   <AssistantWelcomePortrait personal={isPersonalAssistant} settings={snapshot.settings} />

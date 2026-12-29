@@ -122,6 +122,7 @@ export const MORI_ASSISTANTS_CHANNELS = {
   list: "mori-assistants:list",
   create: "mori-assistants:create",
   groups: "mori-assistants:feishu-groups",
+  workGroupFeed: "mori-assistants:work-group-feed",
   updateMeta: "mori-assistants:update-meta",
   delete: "mori-assistants:delete",
   activeGet: "mori-assistants:active-get",

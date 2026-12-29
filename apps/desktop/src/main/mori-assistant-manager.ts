@@ -6,6 +6,7 @@ import { knowledgeLines } from "./operator-knowledge-service";
 import fs from "node:fs";
 import { requestsNoFeishuReply,formatFeishuFollowUpFailureNotice } from "./mori-feishu-reply";
 import { readFeishuRooms } from "./feishu-rooms";
+import { readWorkGroupFeed } from "./work-group-feed";
 import { pickNextBuiltinMascot } from "../shared/mori-avatar";
 import { parseAssistantSettings } from "./mori-assistant-store";
 import { WORK_ASSISTANT_TEMPLATES } from "../shared/mori-assistants";
@@ -1638,6 +1639,12 @@ export class MoriAssistantManager {
       if (typeof id !== "string" || !id.trim()) throw new Error("缺少工作助理 ID。");
       return readFeishuRooms(this.requireInstance(id), this.instances.values(), typeof selected === "string" ? selected : undefined);
     });
+    this.handle(A.workGroupFeed, (id,limit) => {
+      if(typeof id!=="string" || id!==this.registry.getActiveAssistantId())
+        return {assistantId:"",messages:[],more:false};
+      const count=typeof limit==="number"&&Number.isInteger(limit)?Math.max(1,Math.min(100,limit)):24;
+      return readWorkGroupFeed(this.requireInstance(id),count);
+    },true);
     this.handle(A.list, () => this.listSummaries());
     this.handle(A.create, (input) => this.createWorkAssistant(input as CreateWorkAssistantInput));
     this.handle(A.updateMeta, (input) => this.updateAssistantMeta(input as UpdateAssistantProfileInput));

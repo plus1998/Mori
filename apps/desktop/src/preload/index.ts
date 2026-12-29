@@ -432,6 +432,9 @@ const api = {
   moriFeishuRooms(id: string, selected?: string): Promise<import("../shared/feishu-rooms").FeishuRoomView> {
     return ipcRenderer.invoke(MORI_ASSISTANTS.groups, id, selected);
   },
+  moriWorkGroupFeed(id: string, limit?:number): Promise<import("../shared/work-group-feed").WorkGroupFeed> {
+    return ipcRenderer.invoke(MORI_ASSISTANTS.workGroupFeed,id,limit);
+  },
   moriAssistantsList(): Promise<AssistantProfileSummary[]> { return ipcRenderer.invoke(MORI_ASSISTANTS.list); },
   moriAssistantsCreate(input: CreateWorkAssistantInput): Promise<AssistantProfileSummary> { return ipcRenderer.invoke(MORI_ASSISTANTS.create, input); },
   moriAssistantsUpdateMeta(input: UpdateAssistantProfileInput): Promise<AssistantProfileSummary> { return ipcRenderer.invoke(MORI_ASSISTANTS.updateMeta, input); },

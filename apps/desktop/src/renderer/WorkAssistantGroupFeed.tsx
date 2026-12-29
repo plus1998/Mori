@@ -1,0 +1,92 @@
+import { ArrowDownLeft, ArrowUpRight, MessageCircle, MessagesSquare } from "lucide-react";
+import { useEffect, useState } from "react";
+import type { WorkGroupFeed, WorkGroupMessage } from "../shared/work-group-feed";
+import { moriOperatorUiText } from "./mori-ui-copy";
+import "./work-assistant-group-feed.css";
+
+const initialLimit=24;
+export function useWorkAssistantGroupFeed(assistantId:string|undefined) {
+  const [view,setView]=useState<WorkGroupFeed>();
+  const [limit,setLimit]=useState({assistantId,count:initialLimit});
+  const count=limit.assistantId===assistantId?limit.count:initialLimit;
+  useEffect(()=>{
+    if(!assistantId||!window.eco?.moriWorkGroupFeed){setView(undefined);return;}
+    let disposed=false;
+    let timer:number|undefined;
+    let revision=0;
+    const refresh=async()=>{
+      const seq=++revision;
+      try{
+        const next=await window.eco.moriWorkGroupFeed(assistantId,count);
+        if(!disposed&&seq===revision)setView(next.assistantId===assistantId?next:undefined);
+      }catch{
+        // Never keep a previously authorized group's stale content on failure.
+        if(!disposed&&seq===revision)setView(undefined);
+      }
+    };
+    const refreshSoon=()=>{
+      ++revision; // an older in-flight result must not overwrite the refreshed grant
+      if(timer!==undefined)window.clearTimeout(timer);
+      timer=window.setTimeout(()=>{timer=undefined;void refresh();},100);
+    };
+    const offOperator=window.eco.onMoriOperatorChanged?.(id=>{
+      if(id&&id!==assistantId)return;
+      // Revalidate immediately; the host does not use cached permission grants.
+      // Keeping already displayed cards during the local read prevents a flicker on every receipt.
+      void refresh();
+    });
+    const offAssistant=window.eco.onMoriAssistantsChanged?.(event=>{
+      if(event.assistantId&&event.assistantId!==assistantId&&event.reason!=="registry")return;
+      if(event.reason==="registry"){setView(undefined);refreshSoon();}
+    });
+    void refresh();
+    return()=>{disposed=true;offOperator?.();offAssistant?.();if(timer!==undefined)window.clearTimeout(timer);};
+  },[assistantId,count]);
+  const current=view?.assistantId===assistantId?view:undefined;
+  return {view:current, canShowMore:Boolean(current?.more&&count<100),
+    showMore:()=>setLimit({assistantId,count:Math.min(100,count+initialLimit)})};
+}
+
+const STATUS:Record<WorkGroupMessage["status"],string>={
+  received:"已收到",working:"处理中",processed:"已处理 · 暂无发送回执",
+  unknown:"处理状态待核对",withdrawn:"已撤回",cancelled:"已取消",replied:"已回复",
+};
+function timeLabel(at:string) {
+  const date=new Date(at);
+  if(!Number.isFinite(date.getTime()))return "时间未知";
+  return date.toLocaleString(undefined,{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+}
+function Stamp({at}:{at:string}){return <time dateTime={at} title={at}>{timeLabel(at)}</time>;}
+
+export function WorkAssistantGroupFeed({view,canShowMore=false,showMore}:{
+  view:WorkGroupFeed;canShowMore?:boolean;showMore?:()=>void;
+}) {
+  if(!view.messages.length)return null;
+  return <section className="work-group-feed" aria-label={moriOperatorUiText("飞书群消息")}>
+    <header className="work-group-feed-heading">
+      <MessagesSquare size={16} aria-hidden />
+      <h2>{moriOperatorUiText("飞书群消息")}</h2>
+      <small>{moriOperatorUiText("来自已授权群聊 · 实际收发记录")}</small>
+      {canShowMore&&<button type="button" onClick={showMore}>{moriOperatorUiText("查看更多消息")}</button>}
+    </header>
+    <div className="work-group-feed-cards">
+      {view.messages.map(message=><article key={message.key} className="work-group-feed-card" aria-label={message.group}>
+        <header className="work-group-feed-card-head">
+          <span className="work-group-feed-group"><MessageCircle size={14} aria-hidden />{message.group}</span>
+          <span className={"work-group-feed-state is-"+message.status}>{moriOperatorUiText(STATUS[message.status])}</span>
+        </header>
+        <div className="work-group-feed-post is-inbound">
+          <div className="work-group-feed-byline"><ArrowDownLeft size={14} aria-hidden /><strong>{message.sender}</strong>
+            <small>{moriOperatorUiText("发来消息")}</small><Stamp at={message.at}/></div>
+          <div className={"work-group-feed-body"+(message.recalled?" is-recalled":"")}>{message.text}</div>
+        </div>
+        {message.replies.map(reply=><div className="work-group-feed-post is-outbound" key={reply.key}>
+          <div className="work-group-feed-byline"><ArrowUpRight size={14} aria-hidden /><strong>{reply.sender}</strong>
+            <small>{moriOperatorUiText("回复此群消息")}</small><Stamp at={reply.at}/></div>
+          <div className={"work-group-feed-body"+(reply.recalled?" is-recalled":"")}>{reply.text}</div>
+          {reply.previewOnly&&<small className="work-group-feed-preview">{moriOperatorUiText("显示本地发送记录的前 1200 字符")}</small>}
+        </div>)}
+      </article>)}
+    </div>
+  </section>;
+}

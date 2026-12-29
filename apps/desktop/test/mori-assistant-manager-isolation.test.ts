@@ -1579,3 +1579,104 @@ test("saving personal identity via the one settings IPC keeps registry and servi
     expect(manager.registry.get(PERSONAL_ASSISTANT_ID)).toMatchObject({name:"新名称",roleTitle:"研究伙伴",description:"独立身份"});
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
+
+test("owner work group message feed projects only live-authorized original group traffic and actual same-group reply receipts",async()=>{
+  const dataDir=makeTempDir("mori-work-group-feed-");
+  const handlers=new Map<string,(e:unknown,...args:unknown[])=>unknown>();
+  const owner={owner:true};
+  const {manager}=createTestManager(dataDir,new Map(),{},false,{
+    isOwnerDesktopFrame:e=>e===owner,
+    ipcMain:{handle:(k,cb)=>{handlers.set(k,cb)},removeHandler:k=>{handlers.delete(k)}}
+  });
+  try {
+    await manager.initialize();
+    const entry=await manager.createWorkAssistant({name:"Shell 测试",roleTitle:"工作"});
+    const peer=await manager.createWorkAssistant({name:"另一助理",roleTitle:"工作"});
+    manager.registry.setActiveAssistantId(entry.id);
+    const inst=manager.requireInstance(entry.id);
+    const {operator,service}=inst,store=operator.store,channelId=operator.defaultFeishuChannelId;
+    const {DEFAULT_FEISHU_CHANNEL_CONFIG}=await import("../src/shared/im-operator");
+    const {MORI_ASSISTANTS_CHANNELS:A}=await import("../src/shared/mori-assistants");
+    // Real OperatorStore and Topic authority. No adapters, upstream or generated replies.
+    store.saveChannel({id:channelId,platform:"feishu",displayName:"测试飞书",enabled:true,
+      config:{...DEFAULT_FEISHU_CHANNEL_CONFIG,appId:"fixture-app",processingMode:"active",groupScopeMode:"allowlist",
+        allowedChatIds:["fixture-a","fixture-b"],allowedChatNames:{"fixture-a":"研发群","fixture-b":"运营群"}},
+      capabilities:FEISHU_CAPABILITIES});
+    store.upsertSyncedMembers(channelId,"feishu",[
+      {platformUserId:"u-alice",rawName:"小王",sourceChatIds:["fixture-a"],isExternalTenant:false,tenantKey:"fixture-tenant"},
+      {platformUserId:"u-bob",rawName:"小李",sourceChatIds:["fixture-b"],isExternalTenant:false,tenantKey:"fixture-tenant"},
+      {platformUserId:"u-bad",rawName:"未授权人",sourceChatIds:["denied"],isExternalTenant:false,tenantKey:"fixture-tenant"},
+      {platformUserId:"u-private",rawName:"私聊人",sourceChatIds:[],isExternalTenant:false,tenantKey:"fixture-tenant"},
+    ]);
+    const make=(group:string,sender:string,id:string,body:string,chatType:"group"|"direct"="group",original?:string)=>{
+      const principal=store.findPrincipalByIdentity(channelId,sender)!;
+      const message:NormalizedInboundMessage={platform:"feishu",channelId,platformEventId:"event-"+id,platformMessageId:id,
+        senderType:"user",senderPlatformId:sender,senderTenantKey:"fixture-tenant",text:body,attachments:[
+          {kind:"image",platformMessageId:"foreign-att",fileName:"PRIVATE QUOTED ATTACHMENT"},
+        ],mentionedBot:true,occurredAt:"2026-12-29T10:01:02.000Z",
+        rawMeta:{eventTenantKey:"fixture-tenant",messageType:"text",quotedText:"PRIVATE QUOTED BODY",...(original?{groupDisplayText:original}:{})},
+        address:{channelId,platform:"feishu",chatId:group,chatType,threadKey:id,inThread:false,replyToMessageId:id}};
+      const auth=operator.topicAuthority(message,principal);
+      const r=store.stageInbound(message,{platform:"feishu",channelId,targetId:entry.id,sourceId:id,
+        scopeId:auth.scopeId,principalId:principal.id,authorityVersion:auth.authorityVersion,tenantKey:"fixture-tenant"});
+      store.finalizeInboundEvent(message,"accepted",{principalId:principal.id});
+      const claim=store.inbox.claim(r.key)!;store.inbox.settle(r.key,claim.attemptId!,{state:"consumed",receipt:"local-test"});
+      return {message,auth};
+    };
+    const a=make("fixture-a","u-alice","msg-a","清洗后的文字","group","@Shell 查一下订单");
+    const b=make("fixture-b","u-bob","msg-b","盘点今天活动");
+    make("denied","u-bad","msg-denied","DENIED GROUP SECRET");
+    make("private","u-private","msg-private","DIRECT CHAT SECRET","direct");
+    // This separate legacy/unverified event has no inbox scope proof.
+    store.recordInboundEvent({...a.message,platformEventId:"legacy",platformMessageId:"legacy",text:"LEGACY UNVERIFIED"}, "accepted",{principalId:a.auth.principalId});
+    const reply=(group:string,id:string,parent:string,text:string)=>store.recordOutboundMessage({
+      channelId,chatId:group,chatType:"group",platformMessageId:id,replyToMessageId:parent,msgType:"text",contentPreview:text,
+    });
+    reply("fixture-a","reply-a","msg-a","已在订单模块核对。");
+    reply("fixture-b","reply-b","msg-b","今天活动已盘点。");
+    reply("fixture-a","wrong-group","msg-b","CROSS GROUP SECRET");
+    reply("fixture-a","legacy-reply","legacy","UNVERIFIED REPLY SECRET");
+    reply("fixture-b","recalled","msg-b","RECALLED SECRET");
+    store.markOutboundMessageRecalled(channelId,"recalled");
+    manager.requireInstance(peer.id).operator.store.recordOutboundMessage({channelId,chatId:"fixture-a",chatType:"group",
+      platformMessageId:"peer-msg",replyToMessageId:"msg-a",contentPreview:"OTHER ASSISTANT SECRET"});
+    const read=handlers.get(A.workGroupFeed)!;
+    const view=async()=>await read(owner,entry.id,24) as import("../src/shared/work-group-feed").WorkGroupFeed;
+    const currentThread=service.store.state.currentThreadId;
+    const currentDraft=service.store.state.draft;
+    const projected=await view();
+    expect(projected.messages.map(m=>m.group).sort()).toEqual(["研发群","运营群"].sort());
+    const groupA=projected.messages.find(m=>m.group==="研发群")!;
+    expect(groupA).toMatchObject({sender:"小王",text:"@Shell 查一下订单",at:"2026-12-29T10:01:02.000Z",status:"replied"});
+    expect(groupA.replies).toHaveLength(1);
+    expect(groupA.replies[0]).toMatchObject({sender:"Shell 测试",text:"已在订单模块核对。",recalled:false});
+    const groupB=projected.messages.find(m=>m.group==="运营群")!;
+    expect(groupB).toMatchObject({sender:"小李",text:"盘点今天活动",status:"replied"});
+    expect(groupB.replies.map(r=>r.text).sort()).toEqual(["今天活动已盘点。","回复已撤回"].sort());
+    expect(JSON.stringify(projected)).not.toMatch(/SECRET|PRIVATE|LEGACY|UNVERIFIED|msg-a|msg-b|u-alice|fixture-tenant/);
+    const {createElement}=await import("react");
+    const {renderLocalized}=await import("./i18n-test");
+    const {WorkAssistantGroupFeed}=await import("../src/renderer/WorkAssistantGroupFeed");
+    const html=renderLocalized(createElement(WorkAssistantGroupFeed,{view:projected}),"zh-CN");
+    expect(html).toContain("飞书群消息");
+    expect(html).toContain("小王");
+    expect(html).toContain("研发群");
+    expect(html).toContain("回复此群消息");
+    expect(html).toContain("Shell 测试");
+    expect(html).toContain("已在订单模块核对。");
+    expect(html).not.toMatch(/SECRET|PRIVATE|LEGACY|UNVERIFIED/);
+    expect(service.store.state.currentThreadId).toBe(currentThread);
+    expect(service.store.state.draft).toBe(currentDraft);
+    await expect(Promise.resolve(read({},entry.id,24))).rejects.toThrow("主窗口");
+    expect((await read(owner,peer.id,24) as typeof projected).messages).toEqual([]);
+    // A recalled original is a placeholder even when the previous text remains on disk.
+    store.inbox.recall({platform:"feishu",channelId,targetId:entry.id,sourceId:"msg-b"},"fixture-b",[b.auth.scopeId]);
+    const afterRecall=(await view()).messages.find(m=>m.group==="运营群")!;
+    expect(afterRecall).toMatchObject({text:"消息已撤回",recalled:true,status:"withdrawn"});
+    store.topics.revokeScopePrincipal(a.auth.scopeId,a.auth.principalId);
+    expect((await view()).messages.some(m=>m.group==="研发群")).toBe(false);
+    const saved=store.getChannelPublic(channelId)!;
+    store.saveChannel({id:channelId,platform:"feishu",displayName:saved.displayName,enabled:false,config:saved.config,capabilities:saved.capabilities});
+    expect((await view()).messages).toEqual([]);
+  }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
+});

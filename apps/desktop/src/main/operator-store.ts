@@ -2170,6 +2170,39 @@ export class OperatorStore {
     };
   }
 
+  /** Bounded, read-only group transport rows for the owner's main message view.
+   * Join Inbox by original source row so rejected/duplicate unrelated traffic
+   * cannot displace legitimate requests. Caller must revalidate live authority. */
+  workGroupActivity(channelId: string, targetId: string, chatIds: readonly string[], limit: number) {
+    const ids = JSON.stringify(chatIds);
+    const n = Math.max(1, Math.min(400, Math.trunc(limit)));
+    const inbound = this.db.prepare(`
+      SELECT e.* FROM im_inbound_events e
+      JOIN assistant_inbox i ON i.source_ref=e.id
+      WHERE e.channel_id=? AND e.chat_type='group' AND e.chat_id IN (SELECT value FROM json_each(?))
+        AND i.platform='feishu' AND i.target_id=? AND i.channel_id=e.channel_id AND i.source_id=e.platform_message_id
+        AND (i.state!='rejected' OR i.recalled_at IS NOT NULL)
+      ORDER BY e.received_at DESC,e.rowid DESC LIMIT ?
+    `).all(channelId,ids,targetId,n) as unknown as InboundEventRow[];
+    const outbound = this.db.prepare(`
+      SELECT * FROM im_outbound_messages WHERE channel_id=? AND chat_type='group'
+        AND chat_id IN (SELECT value FROM json_each(?)) AND reply_to_message_id IS NOT NULL
+      ORDER BY created_at DESC,rowid DESC LIMIT ?
+    `).all(channelId,ids,n) as unknown as OutboundMessageRow[];
+    return { inbound: inbound.map(e => this.mapInboundRow(e)), outbound: outbound.map(o=>this.mapOutboundMessageRow(o)) };
+  }
+
+  /** Resolve the exact source row, never another duplicate event, tenant or chat. */
+  workGroupReplySource(channelId:string,targetId:string,chatId:string,messageId:string):InboundEventRecord|undefined {
+    const rows = this.db.prepare(`
+      SELECT e.* FROM im_inbound_events e JOIN assistant_inbox i ON i.source_ref=e.id
+      WHERE e.channel_id=? AND e.chat_type='group' AND e.chat_id=? AND e.platform_message_id=?
+        AND i.channel_id=e.channel_id AND i.source_id=e.platform_message_id AND i.platform='feishu' AND i.target_id=?
+      ORDER BY e.received_at DESC LIMIT 2
+    `).all(channelId,chatId,messageId,targetId) as unknown as InboundEventRow[];
+    return rows.length===1 ? this.mapInboundRow(rows[0]!) : undefined;
+  }
+
   mentionCandidates(channelId: string, chatId: string, ids: readonly string[]) {
     if (!ids.length) return [];
     return this.db.prepare(`
