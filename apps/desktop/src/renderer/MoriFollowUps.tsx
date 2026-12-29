@@ -12,7 +12,8 @@ import "./mori-follow-ups.css";
 const groupNames={active:"正在跟进",waiting:"等待后续",history:"历史跟进"};
 const groups=["active","waiting","history"] as const;
 const key=(r:MoriFollowUpRow)=>r.kind+":"+r.id;
-const source=(r:MoriFollowUpRow)=>r.sourceTitle+(r.platform==="feishu"?" · 飞书":r.platform==="wechat"?" · 微信":"");
+const source=(r:MoriFollowUpRow)=>(r.kind==="legacy"?ui("历史跟进"):r.sourceTitle)+(r.platform==="feishu"?" · "+ui("飞书"):r.platform==="wechat"?" · "+ui("微信"):"");
+const state=(value:string)=>value.split(" · ").map(part=>ui(part)).join(" · ");
 function time(value?:string){
   return value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString(undefined,{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}):"";
 }
@@ -24,12 +25,12 @@ export function FollowUpList({rows,onOpen}:{rows:MoriFollowUpRow[];onOpen:(row:M
       if(!items.length)return null;
       const Icon=group==="active"?CalendarClock:group==="waiting"?Clock3:History;
       const body=items.map(r=><button type="button" className="mori-followup-row" key={key(r)} onClick={()=>onOpen(r)}>
-        <div><strong>{r.title}</strong><small>{source(r)}</small></div><span className="mori-followup-state"><span>{ui(r.status)}</span>
-        {(r.nextAt||r.lastAt)&&<small>{time(r.nextAt??r.lastAt)}</small>}</span><ChevronRight size={13}/>
+        <div><strong>{r.title}</strong><small>{source(r)}</small></div><span className="mori-followup-state"><span>{state(r.status)}</span>
+        {(r.nextAt||r.lastAt)&&<small>{time(r.nextAt??r.lastAt)}</small>}</span><ChevronRight aria-hidden size={13}/>
       </button>);
       return <section key={group}>
-        {group==="history"?<button className="mori-followup-group-title" type="button" aria-expanded={history} onClick={()=>setHistory(!history)}><Icon size={14}/>{ui(groupNames[group])} <span>{items.length}</span><ChevronRight size={13} className={history?"expanded":""}/></button>:
-          <h3 className="mori-followup-group-title"><Icon size={14}/>{ui(groupNames[group])} <span>{items.length}</span></h3>}
+        {group==="history"?<button className="mori-followup-group-title" type="button" aria-expanded={history} onClick={()=>setHistory(!history)}><Icon aria-hidden size={14}/>{ui(groupNames[group])} <span>{items.length}</span><ChevronRight aria-hidden size={13} className={history?"expanded":""}/></button>:
+          <h3 className="mori-followup-group-title"><Icon aria-hidden size={14}/>{ui(groupNames[group])} <span>{items.length}</span></h3>}
         {group!=="history"||history?body:null}
       </section>;
     })}
@@ -68,10 +69,10 @@ function FollowUpDialog({assistantId,initial,current,onClose,onChanged,onOpenIte
     finally{inflight.current=false;if(live.current){setBusy(false);await onChanged();}}
   };
   return createPortal(<dialog ref={node} className="mori-pending-dialog" aria-label={row.title} onCancel={e=>{e.preventDefault();if(!busy)onClose();}}>
-    <header className="mori-pending-dialog-head"><h2>{row.title}</h2><button type="button" disabled={busy} onClick={onClose} aria-label={ui("关闭")}><X size={18}/></button></header>
+    <header className="mori-pending-dialog-head"><h2>{row.title}</h2><button type="button" disabled={busy} onClick={onClose} aria-label={ui("关闭")}><X aria-hidden size={18}/></button></header>
     <div className="mori-pending-dialog-body">
       <div className="mori-pending-context"><small>{ui("原来源")}</small><span>{source(row)}</span></div>
-      <p><strong>{ui(row.status)}</strong></p>
+      <p><strong>{state(row.status)}</strong></p>
       {row.nextAt&&<p>{ui("下次跟进")} · {new Date(row.nextAt).toLocaleString()}</p>}
       {row.lastAt&&<p>{ui("上次跟进")} · {new Date(row.lastAt).toLocaleString()}</p>}
       {row.objective&&<section className="mori-pending-content"><h4>{ui("跟进内容")}</h4><pre>{row.objective}</pre></section>}
@@ -91,7 +92,7 @@ function FollowUpDialog({assistantId,initial,current,onClose,onChanged,onOpenIte
             <label>{ui("跟进内容")}<SettingsTextarea rows={4} value={objective} onChange={e=>setObjective(e.target.value)} disabled={busy||stale}/></label></>}
         {stale&&<p role="alert">{ui("原记录已更新，请重新选择操作。")}</p>}
         <div className="mori-pending-actions"><SettingsButton type="button" variant="secondary" disabled={busy} onClick={()=>setMode(undefined)}>{ui("返回")}</SettingsButton>
-          <SettingsButton type="button" variant="primary" disabled={busy||stale||(mode==="edit_legacy"&&!title.trim())||(mode==="reschedule"&&!next)} onClick={()=>void submit()}>{busy&&<LoaderCircle size={14} className="spinning"/>}{ui("确认")}</SettingsButton></div>
+          <SettingsButton type="button" variant="primary" disabled={busy||stale||(mode==="edit_legacy"&&!title.trim())||(mode==="reschedule"&&!next)} onClick={()=>void submit()}>{busy&&<LoaderCircle aria-hidden size={14} className="spinning"/>}{ui("确认")}</SettingsButton></div>
       </div>}
       {notice&&<p role="status" className="mori-pending-notice">{notice}</p>}
     </div>
@@ -123,8 +124,8 @@ function FollowUpScope({assistantId}:{assistantId:string}){
     return()=>{live.current=false;++serial.current;window.clearTimeout(timer);a?.();b?.();c?.();window.removeEventListener("focus",queue);};
   },[assistantId,reload]);
   return <div className="mori-followups">
-    <header><span>{ui("跟进安排")}</span><button type="button" onClick={()=>void reload()} aria-label={ui("刷新跟进")} disabled={loading}><RefreshCw size={13} className={loading?"spinning":""}/></button></header>
-    {error?<p role="alert" className="mori-followup-empty"><AlertCircle size={14}/>{ui("无法读取当前助理的跟进，请刷新。")}</p>:
+    <header><span>{ui("跟进安排")}</span><button type="button" onClick={()=>void reload()} aria-label={ui("刷新跟进")} disabled={loading}><RefreshCw aria-hidden size={13} className={loading?"spinning":""}/></button></header>
+    {error?<p role="alert" className="mori-followup-empty"><AlertCircle aria-hidden size={14}/>{ui("无法读取当前助理的跟进，请刷新。")}</p>:
       loading&&!rows.length?<p role="status" className="mori-followup-empty">{ui("正在读取跟进…")}</p>:<FollowUpList rows={rows} onOpen={setSelected}/>}
     {selected&&<FollowUpDialog key={key(selected)} assistantId={assistantId} initial={selected} current={rows.find(r=>key(r)===key(selected))}
       onClose={()=>setSelected(undefined)} onChanged={reload} onOpenItem={r=>{setSelected(undefined);setItem(r);}}/>}
