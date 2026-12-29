@@ -1,3 +1,4 @@
+import { readQueueControl, readQueueEdit, readQueueReorder } from "../shared/mori-queue-control";
 import { isPromptImageAttachmentRecord, PromptImageFileStore } from "./prompt-image-file-store";
 import path from "node:path";
 import { BrowserWindow, dialog, ipcMain, type NativeImage } from "electron";
@@ -204,27 +205,25 @@ export class MoriAssistantHost {
       return { accepted: true, delivery: accepted.delivery };
     });
     handle(C.cancel, () => this.service.cancel());
-    handle(C.followUpCancel, (followUpId: string) => {
-      if (typeof followUpId !== "string" || !followUpId.trim()) throw new Error("排队消息 ID 无效。");
-      this.service.cancelFollowUp(followUpId);
+    handle(C.followUpCancel, (raw: unknown) => {
+      const req = readQueueControl(raw);
+      return this.service.cancelFollowUp(req.followUpId, req.expectedContentVersion);
     });
-    handle(C.followUpEdit, (request: { followUpId: string; prompt: string }) => {
-      if (!request || typeof request.followUpId !== "string" || !request.followUpId.trim())
-        throw new Error("排队消息 ID 无效。");
-      this.service.editFollowUp(request.followUpId, request.prompt);
+    handle(C.followUpEdit, (raw: unknown) => {
+      const req = readQueueEdit(raw);
+      return this.service.editFollowUp(req.followUpId, req.prompt, req.expectedContentVersion);
     });
-    handle(C.followUpReorder, (followUpIds: unknown) => {
-      if (!Array.isArray(followUpIds) || followUpIds.some((id) => typeof id !== "string"))
-        throw new Error("排队顺序参数无效。");
-      this.service.reorderFollowUps(followUpIds);
+    handle(C.followUpReorder, (raw: unknown) => {
+      const req = readQueueReorder(raw);
+      return this.service.reorderFollowUps(req.followUpIds, req.expectedVersions);
     });
     handle(C.followUpPause, (paused: unknown) => {
       if (typeof paused !== "boolean") throw new Error("队列暂停参数无效。");
       this.service.setFollowUpQueuePaused(paused);
     });
-    handle(C.followUpEscalate, async (followUpId: string) => {
-      if (typeof followUpId !== "string" || !followUpId.trim()) throw new Error("排队消息 ID 无效。");
-      await this.service.escalateFollowUp(followUpId);
+    handle(C.followUpEscalate, (raw: unknown) => {
+      const req = readQueueControl(raw);
+      return this.service.escalateFollowUp(req.followUpId, req.expectedContentVersion);
     });
     handle(C.draft, (value) => this.service.setDraft(value));
     handle(C.newSession, () => this.service.newSession());

@@ -2844,6 +2844,8 @@ export type ThreadFollowUpRunPhase = "planning" | "execution" | "ask" | "continu
 export type ThreadFollowUpBoundary = "safe_boundary" | "forced_interrupt";
 
 export interface ThreadPendingFollowUp {
+  /** Last durable content revision, supplied by Mori queue snapshots for compare-and-set controls. */
+  contentVersion?: number;
   id: string;
   threadId: string;
   prompt: string;

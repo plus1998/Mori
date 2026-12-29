@@ -1,3 +1,4 @@
+import { readQueueControl, readQueueEdit, readQueueReorder } from "../shared/mori-queue-control";
 import { actOnTopicItem, listTopicActivity } from "./mori-topic-activity";
 import { knowledgeLines } from "./operator-knowledge-service";
 import fs from "node:fs";
@@ -1679,26 +1680,17 @@ export class MoriAssistantManager {
     this.handle(M.cancel, (assistantId?: unknown) =>
       this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.cancel(),
     );
-    this.handle(M.followUpCancel, (followUpId: unknown, assistantId?: unknown) => {
-      if (typeof followUpId !== "string" || !followUpId.trim()) throw new Error("排队消息 ID 无效。");
-      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.cancelFollowUp(
-        followUpId,
-      );
+    this.handle(M.followUpCancel, (raw: unknown) => {
+      const req = readQueueControl(raw);
+      return this.requireInstance(req.assistantId).service.cancelFollowUp(req.followUpId, req.expectedContentVersion);
     });
-    this.handle(M.followUpEdit, (request: unknown) => {
-      const req = request as { followUpId: string; prompt: string; assistantId?: string };
-      if (!req || typeof req.followUpId !== "string" || !req.followUpId.trim()) {
-        throw new Error("排队消息 ID 无效。");
-      }
-      this.requireInstance(req.assistantId).service.editFollowUp(req.followUpId, req.prompt);
+    this.handle(M.followUpEdit, (raw: unknown) => {
+      const req = readQueueEdit(raw);
+      return this.requireInstance(req.assistantId).service.editFollowUp(req.followUpId, req.prompt, req.expectedContentVersion);
     });
-    this.handle(M.followUpReorder, (followUpIds: unknown, assistantId?: unknown) => {
-      if (!Array.isArray(followUpIds) || followUpIds.some((id) => typeof id !== "string")) {
-        throw new Error("排队顺序参数无效。");
-      }
-      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.reorderFollowUps(
-        followUpIds,
-      );
+    this.handle(M.followUpReorder, (raw: unknown) => {
+      const req = readQueueReorder(raw);
+      return this.requireInstance(req.assistantId).service.reorderFollowUps(req.followUpIds, req.expectedVersions);
     });
     this.handle(M.followUpPause, (paused: unknown, assistantId?: unknown) => {
       if (typeof paused !== "boolean") throw new Error("队列暂停参数无效。");
@@ -1706,11 +1698,9 @@ export class MoriAssistantManager {
         paused,
       );
     });
-    this.handle(M.followUpEscalate, async (followUpId: unknown, assistantId?: unknown) => {
-      if (typeof followUpId !== "string" || !followUpId.trim()) throw new Error("排队消息 ID 无效。");
-      await this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.escalateFollowUp(
-        followUpId,
-      );
+    this.handle(M.followUpEscalate, (raw: unknown) => {
+      const req = readQueueControl(raw);
+      return this.requireInstance(req.assistantId).service.escalateFollowUp(req.followUpId, req.expectedContentVersion);
     });
     this.handle(M.draft, (value: unknown, assistantId?: unknown) =>
       this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.setDraft(String(value ?? "")),

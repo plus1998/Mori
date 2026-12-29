@@ -1,10 +1,31 @@
 /** Renderer contract: logical references are opaque and never shown or sent to an executor. */
 export const topicActivityControls = [
-  "append", "revise", "stop", "resume", "answer", "approve", "reject", "recover", "review", "move", "cancel_future",
+  "append",
+  "revise",
+  "stop",
+  "resume",
+  "answer",
+  "approve",
+  "reject",
+  "recover",
+  "review",
+  "move",
+  "cancel_future",
 ] as const;
-export type TopicActivityControl = typeof topicActivityControls[number];
-export type TopicActivityStage = "received" | "queued" | "running" | "decision" | "review" | "done" |
-  "stopping" | "stopped" | "blocked" | "reconcile" | "changes";
+export type TopicActivityControl = (typeof topicActivityControls)[number];
+export type TopicActivityStage =
+  | "received"
+  | "queued"
+  | "running"
+  | "decision"
+  | "review"
+  | "done"
+  | "stopping"
+  | "stopped"
+  | "historical"
+  | "blocked"
+  | "reconcile"
+  | "changes";
 export interface TopicActivityCommand {
   threadId: string;
   topicId: string;
@@ -43,27 +64,57 @@ export interface TopicActivityGroup {
   open: boolean;
   items: TopicActivityItem[];
 }
-export interface TopicActivityView { topics: TopicActivityGroup[] }
-export type JevClassification = { status: "classified"; related: number; urgent: number; correction: number; risk: number } |
-  { status: "unavailable"; reason: string };
+export interface TopicActivityView {
+  topics: TopicActivityGroup[];
+}
+export type JevClassification =
+  | { status: "classified"; related: number; urgent: number; correction: number; risk: number }
+  | { status: "unavailable"; reason: string };
 
 export function validateTopicActivityCommand(value: unknown): TopicActivityCommand {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("事项操作参数无效。");
   const v = value as Record<string, unknown>;
   const keys = ["threadId", "topicId", "itemId", "commandId"];
-  if (keys.some(k => typeof v[k] !== "string" || !(v[k] as string).trim() || (v[k] as string).length > 256)
-      || ["expectedRevision", "expectedSpecRevision"].some(k => !Number.isSafeInteger(v[k]) || Number(v[k]) < 1)
-      || !topicActivityControls.includes(v.action as TopicActivityControl)) throw new Error("事项已发生变化，请刷新后再试。");
-  if (v.text !== undefined && (typeof v.text !== "string" || v.text.length > 32000)) throw new Error("请核对事项内容。");
-  if (["append","revise","answer"].includes(String(v.action)) && (typeof v.text !== "string" || !v.text.trim())) throw new Error("请填写要提交的内容。");
-  if (v.action === "move" && (typeof v.targetTopicId !== "string" || !v.targetTopicId.trim() || v.targetTopicId.length > 256 || v.targetTopicId === v.topicId)) throw new Error("请选择另一个可见的话题。");
-  if (["approve","reject","answer"].includes(String(v.action)) && (typeof v.decisionToken !== "string" || !v.decisionToken.trim() || v.decisionToken.length > 1024)) throw new Error("此问题或审批已改变，请查看最新内容。");
+  if (
+    keys.some((k) => typeof v[k] !== "string" || !(v[k] as string).trim() || (v[k] as string).length > 256) ||
+    ["expectedRevision", "expectedSpecRevision"].some(
+      (k) => !Number.isSafeInteger(v[k]) || Number(v[k]) < 1,
+    ) ||
+    !topicActivityControls.includes(v.action as TopicActivityControl)
+  )
+    throw new Error("事项已发生变化，请刷新后再试。");
+  if (v.text !== undefined && (typeof v.text !== "string" || v.text.length > 32000))
+    throw new Error("请核对事项内容。");
+  if (
+    ["append", "revise", "answer"].includes(String(v.action)) &&
+    (typeof v.text !== "string" || !v.text.trim())
+  )
+    throw new Error("请填写要提交的内容。");
+  if (
+    v.action === "move" &&
+    (typeof v.targetTopicId !== "string" ||
+      !v.targetTopicId.trim() ||
+      v.targetTopicId.length > 256 ||
+      v.targetTopicId === v.topicId)
+  )
+    throw new Error("请选择另一个可见的话题。");
+  if (
+    ["approve", "reject", "answer"].includes(String(v.action)) &&
+    (typeof v.decisionToken !== "string" || !v.decisionToken.trim() || v.decisionToken.length > 1024)
+  )
+    throw new Error("此问题或审批已改变，请查看最新内容。");
   return {
-    threadId: v.threadId as string, topicId: v.topicId as string, itemId: v.itemId as string,
-    commandId: v.commandId as string, action: v.action as TopicActivityControl,
-    expectedRevision: Number(v.expectedRevision), expectedSpecRevision: Number(v.expectedSpecRevision),
-    ...(typeof v.text === "string" ? {text:v.text} : {}),
-    ...(v.action === "move" ? {targetTopicId:v.targetTopicId as string} : {}),
-    ...(["approve","reject","answer"].includes(String(v.action)) ? {decisionToken:v.decisionToken as string} : {}),
+    threadId: v.threadId as string,
+    topicId: v.topicId as string,
+    itemId: v.itemId as string,
+    commandId: v.commandId as string,
+    action: v.action as TopicActivityControl,
+    expectedRevision: Number(v.expectedRevision),
+    expectedSpecRevision: Number(v.expectedSpecRevision),
+    ...(typeof v.text === "string" ? { text: v.text } : {}),
+    ...(v.action === "move" ? { targetTopicId: v.targetTopicId as string } : {}),
+    ...(["approve", "reject", "answer"].includes(String(v.action))
+      ? { decisionToken: v.decisionToken as string }
+      : {}),
   };
 }

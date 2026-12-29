@@ -1961,6 +1961,7 @@ export function MoriAssistantPanel({
   const [followUpCancelBusyId, setFollowUpCancelBusyId] = useState<string>();
   const [followUpEscalateBusyId, setFollowUpEscalateBusyId] = useState<string>();
   const savedDraftBeforeEditRef = useRef<string>("");
+  const editVersionRef = useRef<number | undefined>(undefined);
   const [historyQuery, setHistoryQuery] = useState("");
   const [embeddedSettingsOpen, setEmbeddedSettingsOpen] = useState(false);
   type WorkPage = "groups" | "home" | "chat" | "inbox";
@@ -2422,6 +2423,9 @@ export function MoriAssistantPanel({
     }
   }, [editingFollowUpId, queuedFollowUps]);
   const startEditingFollowUp = (followUp: ThreadPendingFollowUp) => {
+    if (!followUp.contentVersion) {setError(moriOperatorUiText("排队消息已更新，请刷新后再试。")); return;}
+    // Freeze the revision of the draft, not the latest version at the moment of saving it.
+    editVersionRef.current = followUp.contentVersion;
     if (!editingFollowUpId) {
       savedDraftBeforeEditRef.current = latestDraft.current;
     }
@@ -2452,7 +2456,8 @@ export function MoriAssistantPanel({
     setSending(true);
     setError("");
     try {
-      await desktopApi().moriAssistantFollowUpEdit(id, nextPrompt, activeAssistantId);
+      if (!editVersionRef.current) throw new Error(moriOperatorUiText("排队消息已更新，请刷新后再试。"));
+      await desktopApi().moriAssistantFollowUpEdit({assistantId:activeAssistantId, followUpId:id, expectedContentVersion:editVersionRef.current, prompt:nextPrompt});
       setEditingFollowUpId(undefined);
       const restored = savedDraftBeforeEditRef.current;
       savedDraftBeforeEditRef.current = "";
@@ -2469,7 +2474,9 @@ export function MoriAssistantPanel({
   const cancelQueuedFollowUp = async (followUp: ThreadPendingFollowUp) => {
     setFollowUpCancelBusyId(followUp.id);
     try {
-      await perform(() => desktopApi().moriAssistantFollowUpCancel(followUp.id, activeAssistantId));
+      const version = followUp.contentVersion;
+      if (!version) {setError(moriOperatorUiText("排队消息已更新，请刷新后再试。")); return;}
+      await perform(() => desktopApi().moriAssistantFollowUpCancel({assistantId:activeAssistantId, followUpId:followUp.id, expectedContentVersion:version}));
     } finally {
       setFollowUpCancelBusyId(undefined);
     }
@@ -2477,13 +2484,20 @@ export function MoriAssistantPanel({
   const escalateQueuedFollowUp = async (followUp: ThreadPendingFollowUp) => {
     setFollowUpEscalateBusyId(followUp.id);
     try {
-      await perform(() => desktopApi().moriAssistantFollowUpEscalate(followUp.id, activeAssistantId));
+      const version = followUp.contentVersion;
+      if (!version) {setError(moriOperatorUiText("排队消息已更新，请刷新后再试。")); return;}
+      await perform(() => desktopApi().moriAssistantFollowUpEscalate({assistantId:activeAssistantId, followUpId:followUp.id, expectedContentVersion:version}));
     } finally {
       setFollowUpEscalateBusyId(undefined);
     }
   };
   const reorderQueuedFollowUps = async (followUpIds: string[]) => {
-    await perform(() => desktopApi().moriAssistantFollowUpReorder(followUpIds, activeAssistantId));
+    const expectedVersions: Record<string,number> = Object.create(null);
+    for (const item of queuedFollowUps) {
+      if (!item.contentVersion) {setError(moriOperatorUiText("排队消息已更新，请刷新后再试。")); return;}
+      expectedVersions[item.id] = item.contentVersion;
+    }
+    await perform(() => desktopApi().moriAssistantFollowUpReorder({assistantId:activeAssistantId,followUpIds,expectedVersions}));
   };
   const toggleFollowUpQueuePaused = async (paused: boolean) => {
     setFollowUpPauseBusy(true);

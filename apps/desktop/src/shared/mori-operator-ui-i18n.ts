@@ -1,4 +1,7 @@
 const copyPairs: readonly (readonly [string, string])[] = [
+  ["历史已关闭", "Historically closed"],
+  ["排队消息已更新，请刷新后再试。", "This queued message changed. Refresh before trying again."],
+  ["请到原对话的话题与事项中处理这项工作。", "Manage this item under Topics and work in its original conversation."],
   ["话题与事项", "Topics and work"],
   ["项工作", "work items"],
   ["当前对话还没有事项。可以直接告诉助理要做什么。", "This conversation has no work items yet. Tell your assistant what you need."],

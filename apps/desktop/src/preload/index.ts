@@ -1,3 +1,4 @@
+import type { MoriQueueControl, MoriQueueEdit, MoriQueueReorder } from "../shared/mori-queue-control";
 import type { QuotaPoolsState, QuotaPoolProvider } from "../shared/quota-pool";
 import type { MoriSubagentRole, MoriSubagentRoleInput } from "../shared/mori-subagent-roles";
 import type { ProjectSubagentSettingsRequest, ProjectSubagentSettingsUpdate, ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
@@ -452,11 +453,11 @@ const api = {
   moriAssistantActOnTopicItem(assistantId: string, input: import("../shared/assistant-topic-activity").TopicActivityCommand): Promise<void> {
     return ipcRenderer.invoke(MORI.actOnTopicItem, assistantId, input);
   },
-  moriAssistantFollowUpCancel(followUpId: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpCancel, followUpId, assistantId); },
-  moriAssistantFollowUpEdit(followUpId: string, prompt: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpEdit, { followUpId, prompt, ...(assistantId ? { assistantId } : {}) }); },
-  moriAssistantFollowUpReorder(followUpIds: string[], assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpReorder, followUpIds, assistantId); },
+  moriAssistantFollowUpCancel(request: MoriQueueControl): Promise<void> { return ipcRenderer.invoke(MORI.followUpCancel, request); },
+  moriAssistantFollowUpEdit(request: MoriQueueEdit): Promise<void> { return ipcRenderer.invoke(MORI.followUpEdit, request); },
+  moriAssistantFollowUpReorder(request: MoriQueueReorder): Promise<void> { return ipcRenderer.invoke(MORI.followUpReorder, request); },
   moriAssistantFollowUpPause(paused: boolean, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpPause, paused, assistantId); },
-  moriAssistantFollowUpEscalate(followUpId: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpEscalate, followUpId, assistantId); },
+  moriAssistantFollowUpEscalate(request: MoriQueueControl): Promise<void> { return ipcRenderer.invoke(MORI.followUpEscalate, request); },
   moriAssistantSetDraft(text: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.draft, text, assistantId); },
   moriAssistantNewSession(assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.newSession, assistantId); },
   moriAssistantSelectSession(id: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.selectSession, id, assistantId); },

@@ -1032,7 +1032,7 @@ export function MoriOperatorWorkTrackerTab({
                       ) : null}
                     </div>
 
-                    <div
+                    {!item.topicId && (<div
                       style={{ display: "flex", gap: 4, flexShrink: 0 }}
                       onClick={(e) => e.stopPropagation()}
                     >
@@ -1075,7 +1075,7 @@ export function MoriOperatorWorkTrackerTab({
                       >
                         <Trash2 size={12} />
                       </SettingsButton>
-                    </div>
+                    </div>)}
                   </div>
 
                   <div style={{ fontWeight: 600, fontSize: 13.5, lineHeight: 1.4 }}>
@@ -1256,6 +1256,9 @@ export function MoriOperatorWorkTrackerTab({
                 ) : null}
 
                 {/* Append follow-up log form */}
+                {detail.item.topicId ? (
+                  <p className="ma-empty">{moriOperatorUiText("请到原对话的话题与事项中处理这项工作。")}</p>
+                ) : (
                 <div
                   style={{
                     display: "flex",
@@ -1322,7 +1325,7 @@ export function MoriOperatorWorkTrackerTab({
                       <span>{moriOperatorUiText("写入记录")}</span>
                     </SettingsButton>
                   </div>
-                </div>
+                </div>)}
 
                 {/* Timeline */}
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
