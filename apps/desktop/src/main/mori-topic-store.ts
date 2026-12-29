@@ -1798,6 +1798,19 @@ export class MoriTopicStore {
       }
     });
   }
+  /** A verified actual platform recall may revoke only projections tied to that
+   * exact original approval. Preserve any factual sent/unknown receipt. */
+  revokeTopicSharesByApprovalRef(ref: string): number {
+    if (!ref) return 0;
+    const now = stamp();
+    return this.run(
+      "UPDATE assistant_topic_share_grants SET revoked_at=COALESCE(revoked_at,?),updated_at=? WHERE revoked_at IS NULL AND (source_approval_ref=? OR target_approval_ref=?)",
+      now,
+      now,
+      ref,
+      ref,
+    ).changes;
+  }
   revokeTopicShare(id: string, actor: TopicAuthority): void {
     const g = this.candidateTopicShare(id);
     assert(g, "分享不存在");
