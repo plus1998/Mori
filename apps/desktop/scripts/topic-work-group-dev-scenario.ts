@@ -132,6 +132,10 @@ export async function runWorkGroupScenario(page:Page,root:string,fixture:WorkGro
   await expect(composer).toContainText(fixture.draft);
   expect((await snapshot()).currentThreadId).toBe(fixture.threadId);
   await expect(sidebar.getByRole("tab",{name:"群聊",exact:true})).toHaveCount(0);
+  const edge=await sidebar.evaluate(e=>e.getBoundingClientRect().left);
+  const metadata=await feed.locator(".work-group-feed-state,.work-group-feed-byline time").evaluateAll(nodes=>nodes.map(e=>e.getBoundingClientRect().right));
+  expect(metadata.length).toBe(6);
+  expect(Math.max(...metadata)).toBeLessThan(edge);
   await page.screenshot({path:path.join(root,"work-group-main-feed.png")});
   const view=await page.evaluate(id=>window.eco!.moriWorkGroupFeed(id,24),fixture.assistantId);
   await fs.writeFile(path.join(root,"work-group-main-feed.json"),JSON.stringify({view,anchor:(await snapshot()).currentThreadId},null,2));
