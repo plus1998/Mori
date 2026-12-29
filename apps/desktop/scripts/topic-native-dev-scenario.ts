@@ -188,14 +188,34 @@ export async function runNativeTopicScenario(
       consumed.find((x) => x.kind === "project_native_started")?.thread,
     );
     const op = new DatabaseSync(path.join(profile, "mori-personal.sqlite"), { readOnly: true });
-    const rows = op
-      .prepare("SELECT title,spec_revision,objective,topic_business_state FROM assistant_work_items")
-      .all();
+    const work = op.prepare("SELECT title,spec_revision,objective,topic_business_state FROM assistant_work_items");
+    await expect.poll(() => work.all()[0]?.topic_business_state, { timeout: 10000 }).toBe("awaiting_review");
+    const rows = work.all();
     op.close();
     expect(rows).toHaveLength(1);
     expect(rows[0]!.spec_revision).toBe(2);
     expect(rows[0]!.objective).toBe("同时核对英文提示");
     const db = new DatabaseSync(path.join(profile, "eco-coding.sqlite"), { readOnly: true });
+    // Independent durable proof: exact originally accepted message -> real native dispatch -> final
+    // native answer. Nearby run/turn ordering, harness logs and a changed card alone are insufficient.
+    const linked = db.prepare(`SELECT e.conversation_id,e.run_id,input.body AS requested,answer.body AS response
+      FROM conversation_events_v2 e
+      JOIN conversation_messages_v2 input ON input.conversation_id=e.conversation_id AND input.message_id=e.message_id
+      JOIN conversation_runs_v2 r ON r.conversation_id=e.conversation_id AND r.run_id=e.run_id
+      JOIN conversation_messages_v2 answer ON answer.conversation_id=r.conversation_id AND answer.run_id=r.run_id
+      WHERE e.type='run.input_appended' AND json_extract(e.payload_json,'$.reason')='native.dispatch.input'
+        AND json_extract(e.payload_json,'$.messageId')=e.message_id AND r.status='completed'
+        AND input.role='user' AND input.is_deleted=0 AND input.body IN (?,?)
+        AND answer.role='assistant' AND answer.channel='answer' AND answer.status='final' AND answer.is_deleted=0
+      ORDER BY e.seq`).all("原项目样例：核对当前本地提示", "同时核对英文提示");
+    expect(linked).toHaveLength(2);
+    expect(new Set(linked.map(x => x.conversation_id)).size).toBe(1);
+    expect(new Set(linked.map(x => x.run_id)).size).toBe(2);
+    const nativeResults=linked.map(({requested,response})=>({requested,response}));
+    expect(nativeResults).toEqual([
+      {requested:"原项目样例：核对当前本地提示",response:"已核对原来要求的本地提示。"},
+      {requested:"同时核对英文提示",response:"英文提示已一并核对。"},
+    ]);
     const messages = db
       .prepare("SELECT meta_kind,status,COUNT(*) AS count FROM session_messages GROUP BY meta_kind,status")
       .all();
@@ -206,7 +226,7 @@ export async function runNativeTopicScenario(
     await page.screenshot({ path: path.join(root, "project-original-updated.png") });
     await fs.writeFile(
       path.join(root, "project-reconciliation.json"),
-      JSON.stringify({ rows, messages }, null, 2),
+      JSON.stringify({ rows, messages, nativeResults }, null, 2),
     );
     console.log(
       "PASS real user composer → topic → native original project; goal edited in project UI, same logical version & one native follow-up.",
