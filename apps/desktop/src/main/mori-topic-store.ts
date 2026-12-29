@@ -1735,6 +1735,15 @@ export class MoriTopicStore {
       return this.getTopicShare(id, a, b);
     });
   }
+  /** Host-only metadata lookup; always live-revalidate both grants before returning visible content. */
+  findTopicShareByAction(sourceScopeId: string, actionKey: string): TopicShareGrant | undefined {
+    const r = this.row(
+      "SELECT * FROM assistant_topic_share_grants WHERE source_scope_id=? AND action_key=?",
+      sourceScopeId,
+      actionKey,
+    );
+    return r ? this.mapShare(r) : undefined;
+  }
   candidateTopicShare(id: string): TopicShareGrant | undefined {
     const r = this.row("SELECT * FROM assistant_topic_share_grants WHERE id=?", id);
     return r ? this.mapShare(r) : undefined;
