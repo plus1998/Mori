@@ -11,6 +11,8 @@ import type { MoriAssistantInbox } from "./mori-assistant-inbox";
 import type { SessionEndpointBus, SessionEndpointCommand, SessionEndpointAck, SessionEndpointAttempt } from "./session-endpoint";
 import { MORI_TOPIC_TOOLS, MORI_TOPIC_TOOL_NAMES } from "./mori-assistant-topic-tools";
 import { mkdir, realpath, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { snapshotStateBeforeMigration } from "./mori-topic-migration";
 import path from "node:path";
 import { isAntigravityIndividualQuotaError } from "@eco/runtime";
 import { buildCodexModelProviderSlug } from "@eco/runtime/codex-config-sync";
@@ -1096,8 +1098,18 @@ export class MoriAssistantService {
   }
 
   async initialize(): Promise<void> {
+    const migrateTopics = this.topicStore && !this.topicStore.hasCompletedLegacyMigration();
+    if (migrateTopics && existsSync(this.store.filePath)) {
+      snapshotStateBeforeMigration(this.store.filePath, path.join(path.dirname(this.store.filePath), "topic-migration-backups"));
+    }
     await this.store.load();
     await this.vault.load();
+    if (migrateTopics && this.topicStore) {
+      this.topicStore.migrateLegacyOnce({
+        sessions: this.store.state.sessions,
+        ...(this.store.state.imSessionByKey ? { imSessionByKey: this.store.state.imSessionByKey } : {}),
+      }, OWNER_PRINCIPAL_ID, threadId => this.resolveDesktopTopicAuthorityForMigration(threadId));
+    }
     if (this.workTracking) {
       for (const id of this.store.state.taskIds) {
         const thread = this.deps.conversations.getThread(id);
