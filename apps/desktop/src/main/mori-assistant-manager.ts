@@ -874,9 +874,9 @@ export class MoriAssistantManager {
                 if(scope.platform==="wechat")targetThreadId=await service.resolveOrCreateImSession(
                   JSON.stringify(["scheduled-scope",scope.id,group.authority.contextFingerprint]),item.title,"wechat");
                 else if(scope.platform==="desktop"){
-                  const creator=(service as typeof service & {createScopedDesktopDecisionSession?:(auth:TopicAuthority,title:string)=>Promise<string>}).createScopedDesktopDecisionSession;
+                  const creator=(service as typeof service & {createScopedDesktopDecisionSession?:(auth:TopicAuthority,title:string,topicId?:string)=>Promise<string>}).createScopedDesktopDecisionSession;
                   if(!creator)throw Error("原桌面话题没有可核验的当前本体会话，保留待核对状态。");
-                  targetThreadId=await creator.call(service,group.authority,item.title);
+                  targetThreadId=await creator.call(service,group.authority,item.title,item.topicId);
                 }else throw Error("原事项回报范围不可核验。");
               }
               if(item.topicId&&!targetThreadId)throw Error("原话题缺少可信本体会话，未使用当前选中的对话。");

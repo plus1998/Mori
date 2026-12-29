@@ -4178,6 +4178,28 @@ export class MoriAssistantService {
     return {scopeId:scope.id,principalId:OWNER_PRINCIPAL_ID,authorityVersion:version,contextFingerprint:version,isOwner:true};
   }
 
+  /** Scheduled original-scope recovery: create a fresh physical desktop context,
+   * never reuse a selected or legacy native session just because it is nearby. */
+  async createScopedDesktopDecisionSession(auth:TopicAuthority,title:string,topicId?:string):Promise<string> {
+    const store=this.topicStore;if(!store)throw new Error("话题存储未就绪");
+    this.assertTopicAuthority(auth);
+    const scope=store.getScope(auth.scopeId);
+    if(scope?.platform!=="desktop"||scope.chatType!=="local"||!auth.isOwner||auth.principalId!==OWNER_PRINCIPAL_ID)
+      throw new Error("没有已验证的原桌面授权");
+    if(topicId){
+      const topic=store.getTopic(topicId,auth);
+      if(topic.lifecycle!=="open")throw new Error("原话题已归档");
+      const current=store.currentSession(topicId,auth);
+      if(current&&this.isDesktopThread(current.threadId)&&this.deps.conversations.getThread(current.threadId))return current.threadId;
+    }
+    const threadId=`thr_${randomUUID()}`,now=new Date().toISOString(),natural=title.trim().slice(0,48)||"到期事项跟进";
+    this.deps.conversations.saveThread({id:threadId,title:natural,prompt:"",workspacePath:this.workspacePath,status:"idle",message:"",createdAt:now,updatedAt:now,...this.newSessionCore(),coreLockedAt:now});
+    this.store.state.sessions.unshift({threadId,title:natural,createdAt:now});
+    await this.store.save();
+    if(topicId)store.bindSession({topicId,threadId,auth});
+    return threadId;
+  }
+
   resolveDesktopTopicAuthorityForMigration(threadId:string):TopicAuthority|undefined {
     if(!this.isDesktopThread(threadId))return;
     return this.desktopAuthority(threadId);
