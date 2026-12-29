@@ -5211,7 +5211,7 @@ export class ConversationV2Store {
     if(!run||run.status!=="running")throw new Error("Native input binding requires the current running attempt.");
     for(const messageId of new Set(messageIds)){
       const message=this.getMessage(conversationId,messageId);
-      if(!message||message.role!=="user"||message.status==="cancelled"||message.status==="failed")
+      if(!message||message.isDeleted||message.role!=="user"||message.status==="cancelled"||message.status==="failed")
         throw new Error("Native input binding requires an accepted user message.");
       const key="runtime:dispatch-input:"+stableHash([conversationId,runId,messageId]);
       this.appendRuntime({conversationId,eventId:key,sourceEventKey:key,type:"run.input_appended",
@@ -5226,7 +5226,7 @@ export class ConversationV2Store {
    * replace the previously bound input's identity. */
   runForAcceptedInput(conversationId:string,messageId:string):ConversationRun|undefined {
     const message=this.getMessage(conversationId,messageId);
-    if(!message||message.role!=="user"||message.status==="cancelled"||message.status==="failed")return;
+    if(!message||message.isDeleted||message.role!=="user"||message.status==="cancelled"||message.status==="failed")return;
     const row=this.db.prepare(`SELECT e.run_id FROM conversation_events_v2 e
       JOIN conversation_runs_v2 r ON r.conversation_id=e.conversation_id AND r.run_id=e.run_id
       WHERE e.conversation_id=? AND e.message_id=? AND e.type='run.input_appended'
