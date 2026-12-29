@@ -1,7 +1,8 @@
 /**
  * Real isolated macOS Electron app, not a mock renderer. Run with Bun after build:main + build:preload.
  * Default: isolated seeded card/restart checks. --native-rounds: empty database + real composer/IPC/bus
- * driving a synthetic Codex stdio process; reads SQLite as evidence only. No external hosts or accounts.
+ * driving a synthetic Codex stdio process. --project-origin: same real entry plus an original project,
+ * shared goal CAS and actual consumed native follow-up. No external hosts or accounts.
  */
 import { runNativeTopicScenario } from "./topic-native-dev-scenario";
 import { spawn } from "node:child_process";
@@ -36,7 +37,8 @@ await Promise.all(
     fs.mkdir(path.isAbsolute(d) ? d : path.join(root, d), { recursive: true }),
   ),
 );
-const nativeRounds = process.argv.includes("--native-rounds");
+const projectOrigin = process.argv.includes("--project-origin");
+const nativeRounds = projectOrigin || process.argv.includes("--native-rounds");
 const threadId = "topic-fixture-" + randomUUID();
 async function seedCards() {
   const now = new Date().toISOString();
@@ -346,7 +348,7 @@ try {
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
   if (nativeRounds) {
-    await runNativeTopicScenario(page, root, profile, await allocatePort());
+    await runNativeTopicScenario(page, root, profile, await allocatePort(), projectOrigin);
   } else {
     const { selected, target, source, subscription, sqlite } = cards!;
     const panel = page.locator(".ma-panel");
@@ -423,7 +425,24 @@ try {
     );
   }
 } finally {
-  if (app) await app.close().catch(() => {});
+  if (app) {
+    const dev = app;
+    const p = dev.process();
+    // Some normal project windows delay the graceful quit dialog. Only ever terminate the process
+    // launched by this test (unique disposable --user-data-dir verified in openRealDesktop).
+    const killTimer = setTimeout(() => {
+      if (p.exitCode === null && p.spawnargs.some((arg) => arg === boot)) p.kill("SIGTERM");
+    }, 4_000);
+    const lastResort = setTimeout(() => {
+      if (p.exitCode === null && p.spawnargs.some((arg) => arg === boot)) p.kill("SIGKILL");
+    }, 8_000);
+    try {
+      await dev.close().catch(() => {});
+    } finally {
+      clearTimeout(killTimer);
+      clearTimeout(lastResort);
+    }
+  }
   vite.kill();
   await devLog.close();
 }

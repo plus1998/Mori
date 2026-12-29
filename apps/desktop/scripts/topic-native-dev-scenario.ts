@@ -17,7 +17,13 @@ type Fact = {
   reason?: string;
   answer?: string;
 };
-export async function runNativeTopicScenario(page: Page, root: string, profile: string, port: number) {
+export async function runNativeTopicScenario(
+  page: Page,
+  root: string,
+  profile: string,
+  port: number,
+  projectOrigin = false,
+) {
   const readFacts = async (): Promise<Fact[]> => {
     try {
       return (await fs.readFile(path.join(root, "native-facts.jsonl"), "utf8"))
@@ -69,6 +75,7 @@ export async function runNativeTopicScenario(page: Page, root: string, profile: 
         providerId: "mori-topic-fixture",
         modelId: "topic-fixture-model",
         displayName: "离线样本",
+        manualSpec: { contextTokens: 32768 },
         apiCompat: "openai_responses",
       });
       const s = await window.eco.moriAssistantSnapshot(undefined, false, "personal");
@@ -107,6 +114,104 @@ export async function runNativeTopicScenario(page: Page, root: string, profile: 
     await box.waitFor({ state: "visible", timeout: 15_000 });
     await box.fill(text);
     await box.press("Enter");
+  }
+  if (projectOrigin) {
+    const project = path.join(root, "topic-project-fixture");
+    await fs.mkdir(project, { recursive: true });
+    await page.evaluate(async (project) => {
+      const api = window.eco!;
+      const workflow = await api.getWorkflowSettings();
+      await api.saveWorkflowSettings({
+        ...workflow,
+        defaultOrchestrationSelection: {
+          mainModel: {
+            providerId: "mori-topic-fixture",
+            modelId: "topic-fixture-model",
+            candidateModelId: "topic-fixture-candidate",
+            apiCompat: "openai_responses",
+            thinkingEffort: "high",
+          },
+          mainPrompt: { mode: "builtin" },
+          subagents: { mode: "none" },
+        },
+      });
+      await api.openWorkspacePath(project);
+      // This native project has no subagent model/tool role in the scenario. Explicitly keep its approved
+      // role set empty via the real, versioned project setting; do not emulate or bypass a role-policy hook.
+      const roles = await api.getProjectSubagentSettings({ workspacePath: project, coreKind: "codex" });
+      if (roles.roles.some((r) => r.enabled))
+        await api.saveProjectSubagentSettings({
+          workspacePath: project,
+          coreKind: "codex",
+          expectedRevision: roles.revision,
+          roles: roles.roles.map((r) => ({ ...r, enabled: false })),
+        });
+      api.syncWorkspaceProjectList([{ path: project, name: "隔离样例项目" }]);
+      await api.moriOperatorSaveProjectProfile(
+        {
+          projectPath: project,
+          displayName: "隔离样例项目",
+          enabledForOperator: true,
+          defaultDispatchMode: "manual",
+          defaultCoreKind: "codex",
+          defaultProviderId: "mori-topic-fixture",
+          defaultModelId: "topic-fixture-model",
+        },
+        "personal",
+      );
+    }, project);
+    await send("在已打开的样例项目里核对本地提示，并打开原项目会话，我会在那里修改工作目标。");
+    await awaitFact(
+      (f) => f.some((x) => x.kind === "project_open"),
+      "authorized native project opened from assistant",
+      50_000,
+    );
+    const card = page.locator(".ma-project-goal");
+    await expect(card.getByRole("button", { name: /修改所属事项目标.*核对提示/ })).toBeVisible({
+      timeout: 20_000,
+    });
+    await card.getByRole("button", { name: /修改所属事项目标/ }).click();
+    await expect(card.getByRole("textbox")).toHaveValue("核对当前本地提示");
+    await card.getByRole("textbox").fill("同时核对英文提示");
+    await page.screenshot({ path: path.join(root, "project-original-edit.png") });
+    await card.getByRole("button", { name: "确认", exact: true }).click();
+    await expect(card.getByRole("textbox")).toHaveCount(0);
+    await fs.writeFile(path.join(root, "release-project"), "ok");
+    const consumed = await awaitFact(
+      (f) => f.some((x) => x.kind === "project_amendment_consumed"),
+      "original native project reads revised goal",
+      40_000,
+    );
+    expect(consumed.filter((x) => x.kind === "project_open")).toHaveLength(1);
+    expect(consumed.filter((x) => x.kind === "project_amendment_consumed")).toHaveLength(1);
+    expect(consumed.find((x) => x.kind === "project_amendment_consumed")?.thread).toBe(
+      consumed.find((x) => x.kind === "project_native_started")?.thread,
+    );
+    const op = new DatabaseSync(path.join(profile, "mori-personal.sqlite"), { readOnly: true });
+    const rows = op
+      .prepare("SELECT title,spec_revision,objective,topic_business_state FROM assistant_work_items")
+      .all();
+    op.close();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.spec_revision).toBe(2);
+    expect(rows[0]!.objective).toBe("同时核对英文提示");
+    const db = new DatabaseSync(path.join(profile, "eco-coding.sqlite"), { readOnly: true });
+    const messages = db
+      .prepare("SELECT meta_kind,status,COUNT(*) AS count FROM session_messages GROUP BY meta_kind,status")
+      .all();
+    db.close();
+    expect(
+      messages.filter((x) => x.meta_kind === "endpoint.append").reduce((n, x) => n + Number(x.count), 0),
+    ).toBe(1);
+    await page.screenshot({ path: path.join(root, "project-original-updated.png") });
+    await fs.writeFile(
+      path.join(root, "project-reconciliation.json"),
+      JSON.stringify({ rows, messages }, null, 2),
+    );
+    console.log(
+      "PASS real user composer → topic → native original project; goal edited in project UI, same logical version & one native follow-up.",
+    );
+    return;
   }
   await send("一起研究 Codex、Claude 和 Pi 的命令行工具。三个目标分别推进，完成后我再验收。");
   const initial = await awaitFact(

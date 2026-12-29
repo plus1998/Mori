@@ -11,6 +11,23 @@ if (!root.includes("/mori-topic-ui-dev-")) throw Error("Run only in a disposable
 const names = ["Codex", "Claude", "Pi"],
   title = (x) => x + " 命令行调研";
 const send = (v) => process.stdout.write(JSON.stringify(v) + "\n");
+const pendingDynamic = new Map();
+function callDynamic(tool, args) {
+  const id = "dynamic-" + randomUUID();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingDynamic.delete(id);
+      reject(Error("Native desktop action did not return"));
+    }, 18000);
+    pendingDynamic.set(id, (m) => {
+      clearTimeout(timer);
+      if (m.error || !m.result?.success)
+        reject(Error("Desktop action failed: " + small(JSON.stringify(m.error || m.result))));
+      else resolve(m.result);
+    });
+    send({ id, method: "item/tool/call", params: { threadId: thread, callId: id, tool, arguments: args } });
+  });
+}
 const log = (kind, fields = {}) =>
   fs.appendFileSync(logFile, JSON.stringify({ kind, ...fields, at: Date.now() }) + "\n");
 const argv = process.argv.slice(2);
@@ -19,7 +36,26 @@ if (argv.includes("--version")) {
   process.exit(0);
 }
 if (argv[0] === "debug" && argv[1] === "models") {
-  console.log(JSON.stringify({ models: [] }));
+  console.log(
+    JSON.stringify({
+      models: [
+        {
+          slug: "topic-fixture-model",
+          display_name: "Local project fixture",
+          priority: 1,
+          visibility: "list",
+          supported_in_api: true,
+          apply_patch_tool_type: "freeform",
+          shell_type: "shell_command",
+          context_window: 32768,
+          max_context_window: 32768,
+          default_reasoning_level: "high",
+          supported_reasoning_levels: [{ effort: "high", description: "Fixture" }],
+          input_modalities: ["text"],
+        },
+      ],
+    }),
+  );
   process.exit(0);
 }
 const processId = randomUUID();
@@ -136,6 +172,54 @@ async function run(turn, text) {
     const x = await call("mori_topic_catalog", {});
     return Array.isArray(x) ? x : (x?.items ?? x?.topics ?? []);
   };
+  if (text.includes("在已打开的样例项目里核对本地提示") && tools) {
+    const projects = await call("mori_list_projects", {});
+    const project = (projects.projects || []).find(
+      (x) => typeof x === "string" && x.endsWith("/topic-project-fixture"),
+    );
+    if (!project) throw Error("Authorized local project not found");
+    const t = await call("mori_topic_select", {
+      title: "样例项目",
+      summary: "核对本地提示",
+      actionKey: "choose-project",
+    });
+    const i = await call("mori_topic_create_item", {
+      topicId: t.id,
+      title: "核对提示",
+      objective: "核对当前本地提示",
+      actionKey: "project-goal",
+    });
+    const ack = await call("mori_start_task", {
+      workItemId: i.id,
+      actionKey: "native-project",
+      projectPath: project,
+      prompt: "原项目样例：核对当前本地提示",
+      coreKind: "codex",
+      providerId: "mori-topic-fixture",
+      modelId: "topic-fixture-model",
+    });
+    if (!ack.nativeId) throw Error("No native project receipt: " + small(JSON.stringify(ack)));
+    await callDynamic("mori_open_thread", { threadId: ack.nativeId });
+    log("project_open", { native: ack.nativeId });
+    finish(turn, "已打开样例项目，可以在原事项修改目标。");
+    return;
+  }
+  if (text.includes("原项目样例：核对当前本地提示") && !text.includes("已绑定执行会话")) {
+    log("project_native_started", { thread, turn: turn.id });
+    turn.timer = setInterval(() => {
+      if (fs.existsSync(path.join(root, "release-project"))) finish(turn, "已核对原来要求的本地提示。");
+    }, 100);
+    return;
+  }
+  if (
+    text.includes("同时核对英文提示") &&
+    !text.includes("已绑定执行会话") &&
+    !text.includes("当前授权话题与事项候选")
+  ) {
+    log("project_amendment_consumed", { thread, turn: turn.id });
+    finish(turn, "英文提示已一并核对。");
+    return;
+  }
   if (text.includes("一起研究 Codex、Claude 和 Pi") && tools) {
     const t = await call("mori_topic_select", {
       title: "命令行工具调研",
@@ -210,9 +294,31 @@ async function run(turn, text) {
 }
 rl.createInterface({ input: process.stdin }).on("line", (line) => {
   const m = JSON.parse(line);
+  if (!m.method && pendingDynamic.has(m.id)) {
+    const done = pendingDynamic.get(m.id);
+    pendingDynamic.delete(m.id);
+    done(m);
+    return;
+  }
   if (!m.method || m.method === "initialized") return;
   let r = {};
-  if (m.method === "model/list") r = { data: [{ model: "topic-fixture-model" }] };
+  if (m.method === "skills/list")
+    r = { data: (m.params?.cwds ?? []).map((cwd) => ({ cwd, skills: [], errors: [] })) };
+  if (m.method === "model/list")
+    r = {
+      data: [
+        {
+          id: "topic-fixture-model",
+          model: "topic-fixture-model",
+          displayName: "Local fixture",
+          description: "Local integration fixture",
+          defaultReasoningEffort: "high",
+          supportedReasoningEfforts: [{ reasoningEffort: "high", description: "Local" }],
+          isDefault: true,
+        },
+      ],
+      nextCursor: null,
+    };
   if (m.method === "thread/start" || m.method === "thread/resume") {
     thread = m.params.threadId || thread;
     binding = {
@@ -241,7 +347,7 @@ rl.createInterface({ input: process.stdin }).on("line", (line) => {
     const text = (m.params.input ?? []).map((x) => x.text || "").join("\n");
     const turn = { id: "turn-" + processId + "-" + ++seq, closed: false };
     active = turn;
-    send({ id: m.id, result: { turn: { id: turn.id } } });
+    send({ id: m.id, result: { turn: { id: turn.id, items: [], status: "inProgress" } } });
     log("turn_start", { thread, text: small(text), effort: m.params.effort });
     run(turn, text).catch((err) => finish(turn, String(err.message), true));
     return;
