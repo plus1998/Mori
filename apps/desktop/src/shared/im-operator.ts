@@ -241,8 +241,9 @@ export interface TriageDecision {
 
 export interface OperatorPolicyBundle {
   version: 1;
-  /** Mandatory first-gate model before enabling IM channels (SystemOne/Jev or LLM). */
+  /** Optional lightweight JEV signals. Neither a requirement for enabling a channel nor a business router. */
   triageModel: ApprovalModelSelection | null;
+  /** Historical v1 templates/thresholds, read-only for persisted traces and pending legacy records. */
   llmPrompt: {
     systemTemplate: string;
     userTemplate: string;

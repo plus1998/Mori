@@ -1,3 +1,4 @@
+import { currentAssistantSettingsInput } from "./mori-retired-settings";
 import { readQueueControl, readQueueEdit, readQueueReorder } from "../shared/mori-queue-control";
 import { isPromptImageAttachmentRecord, PromptImageFileStore } from "./prompt-image-file-store";
 import path from "node:path";
@@ -180,7 +181,7 @@ export class MoriAssistantHost {
     };
     handle(C.snapshot, (cursor?: string, includeFeed?: boolean) => this.service.snapshot(cursor, includeFeed === true));
     handle(C.saveSettings, async (value) => {
-      await this.service.saveSettings(value);
+      await this.service.saveSettings(currentAssistantSettingsInput(value, this.service.settings));
       return this.service.snapshot();
     });
     const promptImages = new PromptImageFileStore(deps.dataDir);

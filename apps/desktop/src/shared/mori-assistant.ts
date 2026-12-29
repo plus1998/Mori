@@ -43,6 +43,7 @@ export interface MoriAssistantNotice {
 
 export interface MoriAssistantSettings {
   agent: import("./assistant-subtask").AssistantAgent;
+  /** Read-only legacy values preserved for migration and already-bound work. Not an independent configuration surface. */
   subtaskAgent: import("./assistant-subtask").AssistantAgent | "inherit";
   subtasksEnabled: boolean;
   subtaskLimit: number;
@@ -88,7 +89,7 @@ export interface MoriAssistantSettings {
   roleTitle: string;
   /** Short role responsibility description. */
   roleDescription: string;
-  /** Inbound routing strategy: direct into Agent vs Gate 1 triage first. */
+  /** Historical v1 setting. New normal requests enter the durable assistant inbox. */
   routingMode: AssistantRoutingMode;
   /** Project visibility scope: "all" (personal default) vs "allowlist" (work default). */
   projectScopeMode: AssistantProjectScopeMode;

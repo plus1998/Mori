@@ -1197,6 +1197,10 @@ export class MoriAssistantService {
       (!this.followUpQueuePaused && this.queuedTurns.length > 0)
     );
   }
+  hasActiveModelBinding(providerId:string,candidateId:string,modelId?:string):boolean {
+    return this.subtasks.hasActiveModelBinding(providerId,candidateId,modelId);
+  }
+
   get settings(): MoriAssistantSettings {
     return this.store.state.settings;
   }

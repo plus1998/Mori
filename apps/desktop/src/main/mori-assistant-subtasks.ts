@@ -243,6 +243,14 @@ export class AssistantSubtasks {
     );
   }
 
+  /** Historical profile preferences are not model references. Only the actual bound work can need it. */
+  hasActiveModelBinding(providerId: string, candidateId: string, modelId?: string): boolean {
+    return [...this.tasks.values()].some(task =>
+      (!["completed","cancelled","failed"].includes(task.status) || task.review==="pending") &&
+      task.binding.modelSource==="custom" && task.binding.providerId===providerId &&
+      (task.binding.model===candidateId || (!!modelId && task.binding.model===modelId)));
+  }
+
   forThread(threadId?: string) {
     const result: SubtaskView[] = [];
     let waiting = 0;

@@ -1,3 +1,4 @@
+import { currentPolicyInput } from "./mori-retired-settings";
 import fs from "node:fs";
 import { sanitizeInboundFileName } from "./feishu-im-adapter";
 import { dispatchRecommendation, recommendedToDispatchSelection, selectDispatch, type DispatchProbe } from "./operator-dispatch-selection";
@@ -2188,7 +2189,8 @@ export class OperatorHost {
   }
 
   savePolicyDraft(bundle: unknown, changeNote = ""): OperatorPolicyRevisionRecord {
-    const draft = this.store.savePolicyDraft(bundle, changeNote);
+    const previous = this.store.getDraftPolicy()?.bundle ?? this.store.getPublishedPolicy().bundle;
+    const draft = this.store.savePolicyDraft(currentPolicyInput(bundle,previous), changeNote);
     this.notifyChanged();
     return draft;
   }
@@ -2198,8 +2200,9 @@ export class OperatorHost {
     requireTriageModel?: boolean;
     changeNote?: string;
   }): OperatorPolicyRevisionRecord {
+    const previous = this.store.getDraftPolicy()?.bundle ?? this.store.getPublishedPolicy().bundle;
     const published = this.store.publishPolicy(
-      options?.bundle,
+      options?.bundle === undefined ? undefined : currentPolicyInput(options.bundle,previous),
       options?.changeNote ?? "",
       { requireTriageModel: options?.requireTriageModel ?? false },
     );

@@ -1,3 +1,4 @@
+import { currentAssistantSettingsInput } from "./mori-retired-settings";
 import { readQueueControl, readQueueEdit, readQueueReorder } from "../shared/mori-queue-control";
 import { actOnTopicItem, listTopicActivity } from "./mori-topic-activity";
 import { knowledgeLines } from "./operator-knowledge-service";
@@ -1202,7 +1203,7 @@ export class MoriAssistantManager {
         provider === providerId && !!model && (model === id || model === modelId);
       const { store } = instance.operator;
       for (const policy of [store.getPublishedPolicy().bundle, store.getDraftPolicy()?.bundle]) {
-        if (policy?.triageModel?.candidateModelId === id) references.push(profile.name + " · 分诊");
+        if (policy?.triageModel?.candidateModelId === id) references.push(profile.name + " · 收件轻判别");
         if (uses(policy?.dispatchDefaults?.providerId, policy?.dispatchDefaults?.modelId) ||
             policy?.dispatchDefaults?.additionalCandidates?.some(c => uses(c.providerId, c.modelId))) {
           references.push(profile.name + " · 派发");
@@ -1215,8 +1216,8 @@ export class MoriAssistantManager {
       if (settings.modelSource === "custom" && uses(settings.providerId, settings.model)) {
         references.push(profile.name + " · 主模型");
       }
-      if (settings.subtaskProfiles.some((worker) => worker.modelSource === "custom" && uses(worker.providerId, worker.model))) {
-        references.push(profile.name + " · 分身");
+      if (instance.service.hasActiveModelBinding(providerId,id,modelId)) {
+        references.push(profile.name + " · 在办事项");
       }
     }
     return references;
@@ -1629,7 +1630,7 @@ export class MoriAssistantManager {
     });
     this.handle(M.saveSettings, async (value: unknown, assistantId?: unknown) => {
       const inst = this.requireInstance(typeof assistantId === "string" ? assistantId : undefined);
-      await inst.service.saveSettings(value);
+      await inst.service.saveSettings(currentAssistantSettingsInput(value, inst.service.settings));
       return inst.service.snapshot();
     });
     this.handle(M.topicActivity, (id, threadId) => {
