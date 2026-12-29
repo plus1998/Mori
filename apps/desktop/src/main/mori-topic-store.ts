@@ -483,7 +483,7 @@ export class MoriTopicStore {
         }
         mapped.set(session.threadId, { topicId, auth });
       }
-      const allItems = this.rows("SELECT id,parent_id,topic_id FROM assistant_work_items");
+      const allItems = this.rows("SELECT id,parent_id,topic_id,notify_channel FROM assistant_work_items");
       const linked = allItems.filter((item) => !item.topic_id);
       const candidates = new Map<string, { topicId: string; auth: TopicAuthority }>();
       for (const item of linked) {
@@ -551,6 +551,24 @@ export class MoriTopicStore {
           continue;
         }
         this.bindWorkItem({ topicId: only.topicId, itemId: item.id, auth: only.auth });
+        // Only an independently verified local owner + exact desktop source can
+        // automatically retain a desktop return route. Never repoint Feishu/WeChat
+        // or unknown historical targets to whatever desktop chat is selected.
+        const localScope = this.getScope(only.auth.scopeId);
+        if (item.notify_channel === "desktop" && localScope?.platform === "desktop") {
+          this.subscribeReply({
+            topicId: only.topicId,
+            itemId: item.id,
+            requestRef: "legacy-desktop:" + item.id,
+            address: {
+              platform: "desktop",
+              channelId: localScope.channelId,
+              chatId: localScope.chatId,
+              threadKey: localScope.threadKey,
+            },
+            auth: only.auth,
+          });
+        }
         this.run(
           "UPDATE assistant_work_items SET topic_business_state='legacy_closed' WHERE id=? AND status IN ('done','cancelled')",
           item.id,
