@@ -139,6 +139,11 @@ export class MoriAssistantInbox {
     return Number(this.db.prepare(`UPDATE assistant_collaboration_grants SET state=?,result=COALESCE(?,result) WHERE id=? AND state IN (${expected.map(()=>"?").join(",")})`)
       .run(state,result??null,id,...expected).changes)>0;
   }
+  recoverCollaborationGrants():number {
+    // A crashed isolated runtime / returning Main may have actually consumed
+    // the input. Do not automatically recreate either physical turn.
+    return Number(this.db.prepare("UPDATE assistant_collaboration_grants SET state='unknown' WHERE state IN ('accepted','returning')").run().changes);
+  }
   listCollaborationResults<T>():CollaborationGrant<T>[] {
     return this.db.prepare("SELECT id FROM assistant_collaboration_grants WHERE state='result_ready'")
       .all().map(r=>this.getCollaboration<T>(String(r.id))!).filter(Boolean);
@@ -264,7 +269,7 @@ export class MoriAssistantInbox {
 
 /** Only host-verified, narrow collaboration grants are durable here. Delivery is
  * always the shared SessionMessageBus, not another queue. */
-export type CollaborationState="prepared"|"accepted"|"result_ready"|"returned"|"unknown"|"blocked";
+export type CollaborationState="prepared"|"accepted"|"result_ready"|"returning"|"returned"|"unknown"|"blocked";
 export interface CollaborationGrant<T=unknown>{
   id:string; sourceKey:string; actionKey:string; targetId:string; state:CollaborationState;
   expiresAt:number; payload:T; result?:string;

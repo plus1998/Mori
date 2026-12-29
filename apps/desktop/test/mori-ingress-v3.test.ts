@@ -11,6 +11,8 @@ import { IMChannelRegistry } from "../src/main/im-channel-registry";
 import { OperatorOutboxWorker } from "../src/main/operator-outbox-worker";
 import { FEISHU_CAPABILITIES } from "../src/main/feishu-im-adapter";
 import type { IMChannelAdapter,IMChannelHandlers,NormalizedInboundMessage,OutboundSendOptions } from "../src/shared/im-channel";
+import { MoriCollaborationCoordinator, type MoriCollaborationBus } from "../src/main/mori-collaboration";
+import type { ManagedAssistantInstance } from "../src/main/mori-assistant-manager";
 import { DEFAULT_FEISHU_CHANNEL_ID, OperatorHost } from "../src/main/operator-host";
 import { DEFAULT_OPERATOR_POLICY_BUNDLE } from "../src/shared/im-operator";
 import type { TriageModelRoute } from "../src/main/operator-triage-model-route";
@@ -136,9 +138,121 @@ describe("v3 channel intake",()=>{
       expect(inbox.setCollaborationState(a.id,["prepared"],"accepted")).toBe(false);
       expect(inbox.setCollaborationState(a.id,["accepted"],"result_ready","authorized result")).toBe(true);
       expect(inbox.listCollaborationResults().map(row=>row.id)).toEqual([a.id]);
-      expect(inbox.setCollaborationState(a.id,["result_ready"],"returned")).toBe(true);
+      expect(inbox.setCollaborationState(a.id,["result_ready"],"returning")).toBe(true);
+      expect(inbox.recoverCollaborationGrants()).toBe(1);
+      expect(inbox.getCollaboration(a.id)?.state).toBe("unknown");
+      expect(inbox.getCollaboration(a.id)?.result).toBe("authorized result");
       expect(inbox.listCollaborationResults()).toHaveLength(0);
     }finally{db.close();}
+  });
+  test("real host collaboration authenticates two app identities, restricts target input and only acknowledges when original Main consumes",async()=>{
+    const temp=mkdtempSync(join(tmpdir(),"mori-collaboration-fixture-"));
+    const channelId=DEFAULT_FEISHU_CHANNEL_ID;
+    const instances=new Map<string,ManagedAssistantInstance>();
+    const hosts:OperatorHost[]=[];
+    const observed:{body:string,target:string}[]=[];
+    const outcomes:string[]=[];
+    const errors:unknown[]=[];
+    let mainStarted=false, mainCount=0, targetRuns=0, finishMain!:()=>void;
+    let allowMain=new Promise<void>(r=>finishMain=r);
+    let release=finishMain;
+    const adapters=new Map<string,Parameters<MoriCollaborationBus["registerCollaborationAdapter"]>[2]>();
+    const deliveries=new Set<string>();
+    const bus:MoriCollaborationBus={
+      registerCollaborationAdapter:(source,target,adapter)=>{const id=source+":"+target;adapters.set(id,adapter);return()=>{adapters.delete(id);};},
+      dispatchCollaboration:async(source,target,input)=>{
+        const adapter=adapters.get(source+":"+target)!;
+        const id=source+":"+target+":"+input.actionKey;
+        const command={...input,assistantId:source+":"+target,from:{kind:"assistant",id:source},to:{kind:"assistant",id:target}};
+        if(!adapter.authorize(command))throw Error("coordinator refused command");
+        if(deliveries.has(id))return {busMessageId:id,state:"accepted"};
+        deliveries.add(id);
+        const ack=await adapter.deliver(command,{busMessageId:id});
+        return {busMessageId:id,state:ack.state};
+      },
+      recordEndpointReceipt:(_owner,id,ack)=>{outcomes.push(id+":"+ack.state);return {busMessageId:id,state:ack.state};},
+    };
+    const coordinator=new MoriCollaborationCoordinator(id=>instances.get(id),bus,e=>errors.push(e));
+    const settings=(name:string)=>({name,enabled:true,groupPeerCollaboration:{enabled:true,maxHops:2}});
+    async function setup(id:string,name:string,user:string){
+      const adapter:IMChannelAdapter={id:channelId,platform:"feishu",capabilities:FEISHU_CAPABILITIES,
+        start:async()=>{},stop:async()=>{},getStatus:()=>({channelId,platform:"feishu",state:"connected"}),
+        sendText:async()=>{throw Error("collaboration must not send to external IM");}};
+      const operator=new OperatorHost({assistantId:id,assistantKind:"work",dbPath:join(temp,id+".sqlite"),dataDir:temp,
+        desktopProjects:()=>[],secretCodec:{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},
+        broadcastChanged:()=>{},createFeishuAdapter:()=>adapter,onAcceptedBatch:async()=>{}});
+      hosts.push(operator);
+      await operator.saveFeishuChannel({config:{appId:id,domain:"feishu",processingMode:"active",
+        groupScopeMode:"allowlist",allowedChatIds:["shared-group"],groupRequireMention:true,directMessageMode:"owner_only"},appSecret:"fixture"});
+      await operator.toggleChannel({channelId,enabled:true});
+      operator.store.upsertSyncedMembers(channelId,"feishu",[{platformUserId:user,unionId:"same-human",tenantKey:"same-tenant",
+        rawName:"共同请求人",isExternalTenant:false,sourceChatIds:["shared-group"]}]);
+      const principal=operator.bindOwnerIdentity({channelId,platformUserId:user});
+      const service={settings:settings(name),
+        resolveOrCreateImSession:async()=>"original-main-thread",
+        send:async(body:string,_source:string,_id:string,_images:unknown,options:{topicId:string;targetThreadId:string})=>{
+          expect(id).toBe("source");mainStarted=true;mainCount++;
+          expect(options.targetThreadId).toBe("original-main-thread");
+          expect(body).toContain("已授权协作返回材料");
+          expect(body).toContain("公开结论 42");
+          await allowMain;
+        },
+        prepareColleagueSession:async()=>({settings:{},current:()=>true,create:async(config:{
+          tools:unknown[];onText:(id:string,text:string,final:boolean)=>void;callTool:()=>Promise<never>})=>{
+          expect(config.tools).toEqual([]);
+          await expect(config.callTool()).rejects.toThrow(/未授权/);
+          return {openThread:async()=>{},close:async()=>{},send:async(body:string)=>{
+            targetRuns++;observed.push({body,target:id});config.onText("answer","公开结论 42",true);
+          }};
+        }}),
+      };
+      instances.set(id,{id,kind:"work",operator,service} as unknown as ManagedAssistantInstance);
+      return {operator,principal};
+    }
+    const waitUntil=async (check:()=>boolean)=>{
+      for(let i=0;i<200&&!check();i++)await new Promise(r=>setTimeout(r,3));
+      expect(check()).toBe(true);
+    };
+    try{
+      const source=await setup("source","协同甲","app-a-human");
+      await setup("target","协同乙","app-b-human");
+      const message:NormalizedInboundMessage={platform:"feishu",channelId,platformEventId:"original-event",
+        platformMessageId:"original-message",senderType:"user",senderPlatformId:"app-a-human",mentionedBot:true,
+        text:"请协同乙协作核对公开数字 42",attachments:[],occurredAt:new Date().toISOString(),
+        rawMeta:{eventTenantKey:"same-tenant"},address:{platform:"feishu",channelId,chatId:"shared-group",chatType:"group",threadKey:"main"}};
+      const auth=source.operator.topicAuthority(message,source.principal);
+      const root=source.operator.store.stageInbound(message,{platform:"feishu",channelId,tenantKey:"same-tenant",
+        targetId:"source",sourceId:message.platformMessageId,scopeId:auth.scopeId,principalId:auth.principalId,authorityVersion:auth.authorityVersion});
+      const topic=source.operator.store.topics.createTopic({scopeId:auth.scopeId,title:"公开核对",summary:"不可出域的主助理私有摘要",auth});
+      const item=source.operator.store.createTopicWorkItem({topicId:topic.id,title:"核对",objective:"内部不共享目标",
+        auth,sourceKey:root.key,actionKey:"item"});
+      const request={targetAssistantId:"target",topicId:topic.id,itemId:item.id,objective:"私有目标不得复制",sourceKey:root.key,
+        actionKey:"delegation-1",materialSummary:"公开数字 42"};
+      await expect(coordinator.request("source",{...request,materialSummary:"私人材料"},auth)).rejects.toThrow(/共享范围/);
+      expect(targetRuns).toBe(0);
+      await coordinator.request("source",request,auth);
+      await waitUntil(()=>mainStarted);
+      expect(observed).toHaveLength(1);
+      expect(observed[0]!.body).toContain("公开数字 42");
+      expect(observed[0]!.body).not.toContain("私有目标");
+      expect(observed[0]!.body).not.toContain("私有摘要");
+      expect(outcomes.some(r=>r.endsWith("delegation-1:result:consumed"))).toBe(false);
+      await coordinator.request("source",request,auth);
+      expect(targetRuns).toBe(1);
+      expect(mainCount).toBe(1);
+      release();
+      await waitUntil(()=>outcomes.some(r=>r.endsWith("delegation-1:result:consumed")));
+      expect(errors).toHaveLength(0);
+      const next={...request,actionKey:"delegation-2"};
+      mainStarted=false;allowMain=new Promise<void>(r=>finishMain=r);release=finishMain;
+      await coordinator.request("source",next,auth);
+      await waitUntil(()=>mainStarted);
+      source.operator.unbindOwnerIdentity({channelId,platformUserId:message.senderPlatformId});
+      release();
+      await waitUntil(()=>outcomes.some(r=>r.endsWith("delegation-2:result:unknown")));
+      expect(outcomes.some(r=>r.endsWith("delegation-2:result:consumed"))).toBe(false);
+      expect(targetRuns).toBe(2);expect(mainCount).toBe(2);
+    }finally{release();coordinator.close();await Promise.all(hosts.map(host=>host.close()));rmSync(temp,{recursive:true,force:true});}
   });
   test("JEV only returns related/urgent/correction/risk hints; fallback cannot decide an action",async()=>{
     const route={kind:"system_one",modelId:"jev-test",provider:{baseUrl:"https://example.invalid",requestPath:"",version:"v1",apiKey:"test"}} as TriageModelRoute;
