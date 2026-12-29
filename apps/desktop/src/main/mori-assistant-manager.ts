@@ -4,7 +4,7 @@ import { actOnTopicItem, listTopicActivity } from "./mori-topic-activity";
 import { MoriCollaborationCoordinator, type MoriCollaborationRequest, type MoriCollaborationBus } from "./mori-collaboration";
 import { knowledgeLines } from "./operator-knowledge-service";
 import fs from "node:fs";
-import { requestsNoFeishuReply } from "./mori-feishu-reply";
+import { requestsNoFeishuReply,formatFeishuFollowUpFailureNotice } from "./mori-feishu-reply";
 import { readFeishuRooms } from "./feishu-rooms";
 import { pickNextBuiltinMascot } from "../shared/mori-avatar";
 import { parseAssistantSettings } from "./mori-assistant-store";
@@ -757,6 +757,7 @@ export class MoriAssistantManager {
         }
 
         const replies: string[] = [];
+        const failures:unknown[]=[];
         for (const group of groups.values()) {
           const prefix = trigger === "scheduled_scan" ? SCHEDULED_FOLLOW_UP_PREFIX : "work-followup-manual-";
           const item=group.entries[0]!.item;
@@ -828,15 +829,28 @@ export class MoriAssistantManager {
               operator.store.inbox.settle(claimed.key,claimed.attemptId!,{state:"consumed",receipt:commandId});
             } catch(error) {
               operator.store.inbox.settle(claimed.key,claimed.attemptId!,{state:"unknown",reason:String(error)});
-              // No direct failure message or automatic rerun when action/send effect is uncertain.
-              this.deps.reportError?.(error);
-              throw error;
+              const notice=formatFeishuFollowUpFailureNotice(item.title,error);
+              // Fact-only status notice through the same Outbox, never execute
+              // or publish an uncertain work result again.
+              try{operator.store.appendWorkItemLog({workItemId:item.id,actor:"assistant",eventType:"note",summary:notice});}
+              catch(logError){this.deps.reportError?.(logError);}
+              if(operator.verifyTopicAuthority(topicAuthority)){
+                try{await operator.sendFeishuScheduledNotification(group.feishu,notice,`followup-status:${occurrenceKey}`);}
+                catch(notifyError){this.deps.reportError?.(notifyError);}
+              }
+              operator.notifyChanged();failures.push(error);continue;
             }
           } else {
             const known=item.topicId&&group.authority?operator.store.topics.currentSession(item.topicId,group.authority):undefined;
             const options={displayBody,sourceKey:occurrenceKey,...(item.topicId?{topicId:item.topicId}:{}),
               ...(group.authority?{topicAuthority:group.authority}:{}),...(known?{targetThreadId:known.threadId}:{})};
-            await service.send(prompt,group.channel,commandId,[],options);
+            try{await service.send(prompt,group.channel,commandId,[],options);}
+            catch(error){
+              const notice=formatFeishuFollowUpFailureNotice(item.title,error);
+              try{operator.store.appendWorkItemLog({workItemId:item.id,actor:"assistant",eventType:"note",summary:notice});}
+              catch(logError){this.deps.reportError?.(logError);}
+              operator.notifyChanged();failures.push(error);continue;
+            }
           }
 
           const runReply = service.getRunAnswerText(commandId);
@@ -852,6 +866,7 @@ export class MoriAssistantManager {
             if (fallbackReply) replies.push(fallbackReply);
           }
         }
+        if(failures.length)throw failures[0];
         return { replyText: replies.join("\n\n") };
       },
       broadcastChanged: notifyOperatorChanged,

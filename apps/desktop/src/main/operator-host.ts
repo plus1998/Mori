@@ -353,7 +353,7 @@ export interface OperatorHostDeps {
     message: NormalizedInboundMessage;
     principal: PrincipalRecord;
     policy: OperatorPolicyBundle;
-  }) => Promise<string>;
+  }) => Promise<string | ReceptionResult>;
   /** Optional custom hook overriding default Gate 1 outcome handling. */
   onGate1Decision?: (
     batch: MessageBatchRecord,
@@ -753,6 +753,19 @@ export class OperatorHost {
               },
             }
           : {}),
+        deliverReviewedReply: async (job,text) => {
+          const address=job.originAddress;
+          if(job.ownerIdentity && this.store.findPrincipalByIdentity(job.ownerIdentity.channelId,job.ownerIdentity.platformUserId)?.role!=="owner")
+            throw new Error("原审批授权已撤销，请核对。");
+          const original=address.replyToMessageId?this.store.findInboundEventByPlatformMessageId(address.channelId,address.replyToMessageId):undefined;
+          const requester=original&&this.store.findPrincipalByIdentity(address.channelId,original.senderPlatformId);
+          if(!original || original.chatId!==address.chatId || original.threadKey!==address.threadKey || requester?.id!==job.principalId)
+            throw new Error("原请求受众无法核验，保留待审核状态。");
+          const auth=this.authorityFromImMeta({platform:address.platform,channelId:address.channelId,chatId:address.chatId,chatType:address.chatType,
+            platformMessageId:original.platformMessageId,senderPlatformId:original.senderPlatformId,inThread:Boolean(address.inThread)});
+          if(!auth)throw new Error("原请求授权已失效，保留待审核状态。");
+          return this.sendViaOutbox(address,"send_message",{text},{replyInThread:Boolean(address.inThread)},`reviewed-reply:${job.id}`,auth,true);
+        },
         notifyOwner: (payload) => this.notifyOwnerAlert(payload).then(() => undefined),
         onOutboxEnqueued: () => this.outboxWorker.triggerSoon(5_000),
         onChanged: () => this.notifyChanged(),
@@ -2228,6 +2241,7 @@ export class OperatorHost {
     chatType: "direct" | "group";
     chatId: string;
     threadKey: string;
+    clarificationOrigin?: {channelId:string;messageId:string};
     principal: PrincipalRecord;
     batchId: string;
     combinedText: string;
@@ -2272,12 +2286,13 @@ export class OperatorHost {
       });
 
     const isExternalTenant = input.principal.identities.some((i) => i.isExternalTenant);
-    const activeClarificationCard = !isOwner
+    const activeClarificationCard = !isOwner && input.clarificationOrigin
       ? this.findActiveClarificationCard(
           input.principal.id,
           input.chatId,
           input.threadKey,
           input.chatType,
+          input.clarificationOrigin,
         )
       : undefined;
 
@@ -2525,6 +2540,13 @@ export class OperatorHost {
    */
   async executeMoriImTool(name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta, capturedAuthority?:TopicAuthority): Promise<unknown> {
     if(capturedAuthority&&!this.verifyTopicAuthority(capturedAuthority))throw new Error("原请求授权已变化");
+    if(capturedAuthority && ["mori_im_send_message","mori_im_send_card","mori_im_update_card","mori_im_send_file","mori_im_send_image"].includes(name)){
+      const internalPattern=/\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|action|reply|subscription|lease|smsg|worker|execution|attempt)_[a-f\d-]{12,})\b/i;
+      const textFields=["text","title","markdownBody","fileName"];
+      const labels=Array.isArray(args.buttons)?args.buttons.map(b=>b&&typeof b==="object"?(b as Record<string,unknown>).label:undefined):[];
+      if([...textFields.map(k=>args[k]),...labels].some(value=>typeof value==="string"&&internalPattern.test(value)))
+        throw new Error("请用事项自然名称和真实进度描述，不要发送内部话题、工作事项或执行编号。");
+    }
     if (!this.store.getActivationState().enabled) {
       throw new Error("接线员功能尚未开通，请先在 Mori 界面点击「接线员」开通后再使用 IM 机器人工具。");
     }
@@ -3825,7 +3847,7 @@ export class OperatorHost {
   }
 
   private async sendViaOutbox(address:ChannelAddress,op:"send_message"|"send_card"|"send_image"|"send_file"|"send_direct",data:{text?:string;card?:OutboundCardSpec;image?:{path?:string;url?:string};file?:{path:string;fileName?:string};platformUserId?:string},
-    opts:OutboundSendOptions, sourceKey:string, authority?:TopicAuthority):Promise<{messageId:string;imageKey?:string;fileKey?:string;fileName?:string}> {
+    opts:OutboundSendOptions, sourceKey:string, authority?:TopicAuthority, fixedAction=false):Promise<{messageId:string;imageKey?:string;fileKey?:string;fileName?:string}> {
     const local=data.file?.path??data.image?.path;
     let attachmentSha256:string|undefined;
     if(local){
@@ -3833,7 +3855,7 @@ export class OperatorHost {
       catch(error){throw markFeishuReplyNotDispatched(new Error("无法核验发送附件："+String(error)));}
     }
     const payload={address,...data,opts,...(attachmentSha256?{attachmentSha256}:{}),...(authority?{authority}:{})};
-    const intentKey=createHash("sha256").update(JSON.stringify([sourceKey,op,address,data,opts])).digest("hex");
+    const intentKey=createHash("sha256").update(JSON.stringify(fixedAction?[sourceKey,op,address]:[sourceKey,op,address,data,opts])).digest("hex");
     const queued=this.store.enqueueOutbox({channelId:address.channelId,opType:op,payload,intentKey});
     const receipt=await this.outboxWorker.deliverIntent(queued.id);
     if(receipt?.status!=="sent"||!receipt.messageId){
@@ -5178,6 +5200,7 @@ export class OperatorHost {
           chatType: batch.chatType,
           chatId: batch.chatId,
           threadKey: batch.threadKey,
+          ...(typeof message.rawMeta.parentId==="string"?{clarificationOrigin:{channelId:message.channelId,messageId:message.rawMeta.parentId}}:{}),
           principal,
           batchId: batch.id,
           combinedText: batch.combinedText,
@@ -5294,18 +5317,20 @@ export class OperatorHost {
     const resolvedProjectPath = application
       ? (bound.length === 1 ? bound[0]!.projectPath : "")
       : this.store.getProjectProfile(decision.targetProjectPath)?.enabledForOperator ? decision.targetProjectPath : "";
-    // 10-minute active clarification window: merge follow-up details into the pending RequestCard instead of creating duplicates.
-    const existingClarificationCard = this.findActiveClarificationCard(
+    // Legacy pending approvals can only be amended by an exact original-message reference,
+    // never by matching the chat, time window or a free-text guess alone.
+    const existingClarificationCard = typeof message.rawMeta.parentId === "string" ? this.findActiveClarificationCard(
       principal.id,
       message.address.chatId,
       message.address.threadKey,
       message.address.chatType,
-    );
-    if (!imOnly && existingClarificationCard && decision.workScope !== "ignore") {
+      {channelId:message.channelId,messageId:message.rawMeta.parentId},
+    ) : undefined;
+    if (!imOnly && existingClarificationCard && application) {
       const mergedRaw = `${existingClarificationCard.rawMessage}\n\n[补充澄清] ${batch.combinedText}`;
       const nextProjectPath = existingClarificationCard.projectPath || resolvedProjectPath;
       const nextMode =
-        existingClarificationCard.mode === "execute" || decision.workScope === "project_agent_mutate"
+        existingClarificationCard.mode === "execute" || application.mode === "execute"
           ? "execute"
           : "readonly";
       const updatedCard = this.store.saveRequestCard({
@@ -5676,7 +5701,7 @@ export class OperatorHost {
     if (this.deps.runExternalReception) {
       const reply = await this.deps.runExternalReception(input);
       verify();
-      return { reply };
+      return typeof reply === "string" ? { reply } : reply;
     }
     const llmRoute = this.resolveStatelessChatRoute(input.policy);
     const { batch, message } = input;
@@ -6084,6 +6109,7 @@ export class OperatorHost {
     chatId: string,
     threadKey: string,
     chatType: "direct" | "group",
+    origin: {channelId:string;messageId:string},
     windowMs = 10 * 60_000,
   ): RequestCardRecord | undefined {
     const nowMs = Date.now();
@@ -6091,7 +6117,9 @@ export class OperatorHost {
       .listRequestCards(50)
       .filter((card) => card.status === "pending_owner" && card.requesterPrincipalId === principalId && !this.store.imApproval(card.id));
     for (const card of pending) {
-      if (card.originAddress.chatId !== chatId) continue;
+      if (card.originAddress.channelId !== origin.channelId ||
+          card.originAddress.replyToMessageId !== origin.messageId ||
+          card.originAddress.chatId !== chatId) continue;
       if (chatType === "group" && card.originAddress.threadKey !== threadKey) continue;
       const updatedMs = Date.parse(card.updatedAt || card.createdAt);
       if (Number.isFinite(updatedMs) && nowMs - updatedMs <= windowMs) {

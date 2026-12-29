@@ -770,18 +770,17 @@ describe("Feishu outbound message formatting", () => {
     }
   });
 
-  test("keeps mentions separate from headings and preserves post on a 230072 reply retry", async () => {
+  test("keeps mentions separate from headings and refuses to widen a rejected original topic reply", async () => {
     const { adapter, sent } = fixture();
-    await adapter.sendText({ ...address, replyToMessageId: "om_parent", inThread: true }, "## 更新", {
+    await expect(adapter.sendText({ ...address, replyToMessageId: "om_parent", inThread: true }, "## 更新", {
       mentions: [{ platformUserId: "ou_test", displayName: "小林" }],
-    });
-    expect(sent.map((data) => data.reply_in_thread)).toEqual([true, false]);
-    expect(sent[1]).toEqual({ ...sent[0], reply_in_thread: false });
+    })).rejects.toThrow();
+    expect(sent.map((data) => data.reply_in_thread)).toEqual([true]);
     expect(sent[0]?.msg_type).toBe("post");
     expect(parseFeishuMessageContent("post", sent[0]!.content).text).toBe('<at user_id="ou_test">小林</at>\n\n## 更新');
   });
 
-  test("uploads local images and sends image messages (chat, reply with 230072 retry, DM) while surfacing validation and permission errors", async () => {
+  test("uploads local images and sends image messages (chat, strict reply, DM) while surfacing validation and permission errors", async () => {
     const { adapter, sent } = fixture();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-img-send-"));
     const pngPath = path.join(tmpDir, "preview.png");
@@ -828,22 +827,21 @@ describe("Feishu outbound message formatting", () => {
       });
 
       // 2. Reply with image in thread -> retries reply_in_thread=false on 230072
-      const replyRes = await adapter.sendImage(
+      await expect(adapter.sendImage(
         { ...address, replyToMessageId: "om_parent", inThread: true },
         { path: pngPath },
-      );
-      expect(replyRes).toEqual({ messageId: "om_test", imageKey: "img_v3_uploaded_2" });
-      expect(sent.slice(1).map((item) => item.reply_in_thread)).toEqual([true, false]);
-      expect(sent[2]).toEqual({
+      )).rejects.toThrow();
+      expect(sent.slice(1).map((item) => item.reply_in_thread)).toEqual([true]);
+      expect(sent[1]).toEqual({
         msg_type: "image",
         content: JSON.stringify({ image_key: "img_v3_uploaded_2" }),
-        reply_in_thread: false,
+        reply_in_thread: true,
       });
 
       // 3. Direct message image to user
       const dmRes = await adapter.sendDirectToUser("ou_target", { image: { path: pngPath } });
       expect(dmRes).toEqual({ messageId: "om_test", imageKey: "img_v3_uploaded_3" });
-      expect(sent[3]).toEqual({
+      expect(sent[2]).toEqual({
         receive_id: "ou_target",
         msg_type: "image",
         content: JSON.stringify({ image_key: "img_v3_uploaded_3" }),
@@ -1054,7 +1052,7 @@ describe("Feishu outbound message formatting", () => {
         content: JSON.stringify({ file_key: "file_v3_uploaded_1" }),
       });
 
-      // 2. Reply with .csv in thread -> retries reply_in_thread=false on 230072
+      // 2. Reply with .csv in thread -> 230072 must not widen its audience
       const fakeMsgApi = (adapter as unknown as {
         client: { im: { v1: { message: { reply: (req: { data: Record<string, unknown> }) => Promise<unknown> } } } };
       }).client.im.v1.message;
@@ -1068,28 +1066,23 @@ describe("Feishu outbound message formatting", () => {
         }
         return { data: { message_id: "om_file_reply_fallback" } };
       };
-      const replyRes = await adapter.sendFile(
+      await expect(adapter.sendFile(
         { ...address, replyToMessageId: "om_parent", inThread: true },
         { path: csvPath, fileName: "daily-metrics.csv" },
-      );
-      fakeMsgApi.reply = origReply;
-      expect(replyRes).toEqual({
-        messageId: "om_file_reply_fallback",
-        fileKey: "file_v3_uploaded_2",
-        fileName: "daily-metrics.csv",
-      });
+      )).rejects.toThrow();
+      fakeMsgApi.reply=origReply;
       expect(uploaded[1]?.file_type).toBe("stream");
       expect(uploaded[1]?.file_name).toBe("daily-metrics.csv");
-      expect(sent.slice(1).map((item) => item.reply_in_thread)).toEqual([true, false]);
+      expect(sent.slice(1).map((item) => item.reply_in_thread)).toEqual([true]);
 
       // 3. Direct message file to user
       const dmRes = await adapter.sendDirectToUser("ou_target", { file: { path: xlsxPath } });
       expect(dmRes).toEqual({
-        messageId: "om_file_4",
+        messageId: "om_file_3",
         fileKey: "file_v3_uploaded_3",
         fileName: "sales.xlsx",
       });
-      expect(sent[3]).toEqual({
+      expect(sent[2]).toEqual({
         receive_id: "ou_target",
         msg_type: "file",
         content: JSON.stringify({ file_key: "file_v3_uploaded_3" }),

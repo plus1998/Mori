@@ -151,6 +151,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
         },
       }),
       triageFetcher: fakeJevMutateFetch(),
+      runExternalReception: async () => ({ projectRequest:{mode:"execute",scope:"支付回调重试间隔变更"} }),
       projectDispatch: {
         startProjectThread: async (req) => {
           threadSeq += 1;
@@ -187,7 +188,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
 
     try {
       await host.initialize();
-      host.saveProjectProfile({ projectPath: "/work/pay", displayName: "Pay", enabledForOperator: true });
+      host.saveProjectProfile({ projectPath: "/work/pay", displayName: "Pay", enabledForOperator: true, boundChatIds:["oc_ext_group"] });
       await host.saveFeishuChannel({
         config: {
           appId: "cli_m3",
@@ -286,7 +287,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
         .rejects.toThrow(/未接入接线员/);
       expect(host.store.getRequestCard("RC-001")?.status).toBe("pending_owner");
       expect(todos.get("todo_1")?.status).toBe("pending");
-      host.saveProjectProfile({ projectPath: "/work/pay", displayName: "Pay", enabledForOperator: true });
+      host.saveProjectProfile({ projectPath: "/work/pay", displayName: "Pay", enabledForOperator: true, boundChatIds:["oc_ext_group"] });
 
       // Owner clicks "同意（完成后审草稿）" via Feishu card action
       const cardResp = await adapter.handlers!.onCardAction!({
@@ -306,7 +307,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
       expect(updatedCard.status).toBe("approved_review");
       expect(updatedCard.dispatchJobId).toBeTruthy();
 
-      // Work thread finishes -> todo becomes completed, job waits for draft review
+      // Work thread finishes -> todo remains in progress until human acceptance and platform receipt
       threads.set("thr_m3_1", {
         ...threads.get("thr_m3_1")!,
         status: "completed",
@@ -314,7 +315,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
       });
       await host.onThreadChanged("thr_m3_1");
 
-      expect(todos.get("todo_1")?.status).toBe("completed");
+      expect(todos.get("todo_1")?.status).toBe("in_progress");
       const snap = host.getSnapshot();
       expect(snap.pendingDraftJobs.length).toBe(1);
       expect(snap.pendingDraftJobs[0]?.id).toBe(updatedCard.dispatchJobId);
@@ -326,11 +327,9 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
         editedReplyText: "已调整支付回调重试间隔为 5 秒并验证通过。",
       });
       expect(sentJob.status).toBe("completed");
-      expect(
-        adapter.patchedCards.some((p) =>
-          p.card.markdownBody.includes("已调整支付回调重试间隔为 5 秒并验证通过。"),
-        ),
-      ).toBe(true);
+      expect(todos.get("todo_1")?.status).toBe("completed");
+      expect(adapter.sentTexts.filter(p=>p.text==="已调整支付回调重试间隔为 5 秒并验证通过。")
+        .map(p=>p.address.replyToMessageId)).toEqual(["om_ext_req_1"]);
     } finally {
       await host.close();
     }
@@ -504,7 +503,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
     }
   });
 
-  test("merges follow-up clarification within 10-minute window into existing RequestCard and supports first-card quick role promotion", async () => {
+  test("merges only an explicitly referenced, authorized clarification into pending RequestCard and supports first-card quick role promotion", async () => {
     let adapter!: RecordingFeishuAdapter;
     const host = new OperatorHost({
       dataDir: "/tmp",
@@ -535,6 +534,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
         },
       }),
       triageFetcher: fakeJevMutateFetch(),
+      runExternalReception: async () => ({ projectRequest:{mode:"execute",scope:"核实支付回调异常"} }),
     });
 
     try {
@@ -608,7 +608,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
       const firstOwnerCard = adapter.directMessages[0]?.card;
       expect(firstOwnerCard?.buttons?.some((b) => b.actionName === "promote_principal")).toBe(true);
 
-      // 2. Follow-up message in same thread within 10 minutes merges into RC-001 instead of creating RC-002
+      // 2. Follow-up explicitly references the original pending approval.
       await adapter.handlers!.onMessage({
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
         platform: "feishu",
@@ -627,7 +627,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
         text: "补充一下：复现条件是金额超过 10000 元时",
         attachments: [],
         occurredAt: new Date().toISOString(),
-        rawMeta: {},
+        rawMeta: {parentId:"om_first_1"},
       });
       await new Promise((r) => setTimeout(r, 30));
 

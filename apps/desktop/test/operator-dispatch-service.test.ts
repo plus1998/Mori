@@ -72,7 +72,7 @@ const SAMPLE_ADDRESS: ChannelAddress = {
 };
 
 describe("OperatorDispatchService", () => {
-  test("auto-isolates execute tasks in Git Worktree with allow_all and patches Feishu card on completion", async () => {
+  test("isolates execute tasks in Git Worktree and marks actual execution ended as awaiting business review", async () => {
     const store = new OperatorStore(":memory:", createTestSecretCodec());
     const registry = new IMChannelRegistry({
       onMessage: async () => {},
@@ -149,11 +149,12 @@ describe("OperatorDispatchService", () => {
       await dispatcher.onThreadChanged("thr_work_1");
 
       const finished = store.getDispatchJob(job.id);
-      expect(finished?.status).toBe("completed");
+      expect(finished?.status).toBe("awaiting_reply_review");
+      expect(finished?.resultSummary).toContain("已修复支付回调超时");
       expect(adapter.patchedCards.length).toBe(1);
-      expect(adapter.patchedCards[0]?.card.tone).toBe("green");
-      expect(adapter.patchedCards[0]?.card.markdownBody).toContain("已修复支付回调超时");
-      expect(adapter.reactions.map((r) => r.emoji)).toEqual(["eyes", "done"]);
+      expect(adapter.patchedCards[0]?.card.tone).toBe("orange");
+      expect(adapter.patchedCards[0]?.card.markdownBody).not.toContain("已修复支付回调超时");
+      expect(adapter.reactions.map((r) => r.emoji)).toEqual(["eyes"]);
     } finally {
       store.close();
     }

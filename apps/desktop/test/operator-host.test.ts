@@ -1760,8 +1760,8 @@ describe("OperatorHost", () => {
       expect(batch4.status).toBe("failed");
       expect(adapter.sentTexts).toHaveLength(3);
       expect(adapter.sentTexts[2]!.text).toContain("上游超时");
-      expect(adapter.sentTexts[1]!.text).toContain("[REDACTED]");
-      expect(adapter.sentTexts[1]!.text).not.toContain("secret_abc_123");
+      expect(adapter.sentTexts[2]!.text).toContain("[REDACTED]");
+      expect(adapter.sentTexts[2]!.text).not.toContain("secret_abc_123");
 
       // 4. FeishuReplyDelivery failure (e.g. missing im:resource permission + no follow-up sent) also notifies Feishu chat with redacted URL
       nextError = new Error(
@@ -1785,9 +1785,9 @@ describe("OperatorHost", () => {
       );
       const batch5 = await waitBatch("owner_img_perm_fail");
       expect(batch5.status).toBe("failed");
-      expect(adapter.sentTexts).toHaveLength(3);
-      expect(adapter.sentTexts[2]!.text).toContain("im:resource");
-      expect(adapter.sentTexts[2]!.text).not.toContain("open.feishu.cn");
+      expect(adapter.sentTexts).toHaveLength(4);
+      expect(adapter.sentTexts[3]!.text).toContain("im:resource");
+      expect(adapter.sentTexts[3]!.text).not.toContain("open.feishu.cn");
     } finally {
       await host.close();
     }

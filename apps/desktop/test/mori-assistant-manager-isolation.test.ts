@@ -182,6 +182,13 @@ function createTestManager(
   return { manager, conversations, schedules, mcpStore };
 }
 
+async function configureVerifiedTestOwner(operator:import("../src/main/operator-host").OperatorHost,chatId:string,userId="owner"){
+  await operator.saveFeishuChannel({config:{appId:`cli_fixture_${Date.now()}_${Math.random().toString(16).slice(2)}`,processingMode:"active",
+    groupScopeMode:"allowlist",allowedChatIds:[chatId],groupRequireMention:false,directMessageMode:"owner_only"},appSecret:"test"});
+  await operator.toggleChannel({channelId:operator.defaultFeishuChannelId,enabled:true});
+  operator.store.bindIdentityToOwner(operator.defaultFeishuChannelId,"feishu",userId,{rawName:"主人"});
+  return operator.store.findPrincipalByIdentity(operator.defaultFeishuChannelId,userId)!;
+}
 describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & Multi-Bot Group Guardrails", () => {
   test("physically isolates vault, memory, knowledge, workspace, codexHome, browserScopeId, and project scope across personal + 2 work assistants", async () => {
     const dataDir = makeTempDir("mori-mgr-iso-");
@@ -331,7 +338,7 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
     }
   });
 
-  test("enforces global Feishu AppID uniqueness, personal Feishu owner-only gate, and multi-bot group collaboration with hop circuit-breaker", async () => {
+  test("enforces global Feishu AppID uniqueness, personal Feishu owner-only gate, and multi-bot group identity isolation without free-text bot instruction execution", async () => {
     const dataDir = makeTempDir("mori-mgr-feishu-");
     const handles = new Map<string, MockFeishuAdapterHandle>();
     const { manager, conversations, schedules, mcpStore } = createTestManager(dataDir, handles, {
@@ -454,6 +461,7 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
         rawMeta: {},
       });
 
+      await Bun.sleep(20);
       const personalEvents = personal.operator.store.listRecentInboundEvents(10);
       expect(personalEvents.find((e) => e.platformEventId === "ev_p_stranger")?.ingestStatus).toBe("ignored_dm_not_allowed");
       expect(personalEvents.find((e) => e.platformEventId === "ev_p_group")?.ingestStatus).toBe("ignored_chat_not_allowed");
@@ -488,6 +496,7 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
         occurredAt: new Date().toISOString(),
         rawMeta: {},
       });
+      await Bun.sleep(20);
       expect(dev.operator.store.listRecentInboundEvents(5).find((e) => e.platformEventId === "ev_g_dev")?.ingestStatus).toBe("accepted");
       expect(pm.operator.store.listRecentInboundEvents(5).find((e) => e.platformEventId === "ev_g_dev_for_pm")?.ingestStatus).toBe("ignored_no_mention");
 
@@ -531,9 +540,9 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
 
       const pmEvents = pm.operator.store.listRecentInboundEvents(20);
       expect(pmEvents.find((e) => e.platformEventId === "ev_unknown_bot")?.ingestStatus).toBe("ignored_self");
-      expect(pmEvents.find((e) => e.platformEventId === "ev_peer_hop_1")?.ingestStatus).toBe("accepted");
-      expect(pmEvents.find((e) => e.platformEventId === "ev_peer_hop_2")?.ingestStatus).toBe("accepted");
-      expect(pmEvents.find((e) => e.platformEventId === "ev_peer_hop_3")?.ingestStatus).toBe("rate_limited");
+      expect(pmEvents.find((e) => e.platformEventId === "ev_peer_hop_1")?.ingestStatus).toBe("ignored_self");
+      expect(pmEvents.find((e) => e.platformEventId === "ev_peer_hop_2")?.ingestStatus).toBe("ignored_self");
+      expect(pmEvents.find((e) => e.platformEventId === "ev_peer_hop_3")?.ingestStatus).toBe("ignored_self");
 
       const room = () => readFeishuRooms(dev, [dev, pm, personal], "oc_shared_group");
       expect(() => readFeishuRooms(personal, [dev, personal])).toThrow(/工作助理/);
@@ -552,7 +561,7 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
       expect(view.posts.filter(m => m.id === "om_g_dev")).toHaveLength(1);
       expect(view.posts.find(m=>m.id==="om_g_dev")?.responses.map(r=>r.assistantId)).toEqual([dev.id]);
       expect(view.posts.find(m=>m.id==="om_ev_peer_hop_1")).toMatchObject({
-        assistantId: dev.id, sent:true, replyTo:"om_g_dev", responses:[{assistantId:pm.id,hop:1}],
+        assistantId: dev.id, sent:true, replyTo:"om_g_dev", responses:[],
       });
       expect(view.posts.find(m=>m.id==="om_ev_peer_hop_2")?.text).toBe("请补充产品验收口径");
       expect(view.posts.find(m=>m.id==="om_ev_peer_hop_3")?.responses).toEqual([]);
@@ -578,7 +587,7 @@ describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & 
       });
       await sendPeerToPm("ev_peer_after_reset", "ou_bot_dev");
       const pmEventsAfter = pm.operator.store.listRecentInboundEvents(20);
-      expect(pmEventsAfter.find((e) => e.platformEventId === "ev_peer_after_reset")?.ingestStatus).toBe("accepted");
+      expect(pmEventsAfter.find((e) => e.platformEventId === "ev_peer_after_reset")?.ingestStatus).toBe("ignored_self");
     } finally {
       await manager.close();
       fs.rmSync(dataDir, { recursive: true, force: true });
@@ -600,14 +609,13 @@ test("work assistant must choose whether to isolate each new task", async () => 
     const start = (args: Record<string, unknown>) => service["callTool"]("mori_start_task", {
       projectPath, prompt: "检查当前改动", ...args,
     }, "call-mode", new AbortController().signal);
-    await expect(start({})).rejects.toThrow(/useWorktree/);
-    await expect(start({ useWorktree: "false" })).rejects.toThrow(/useWorktree/);
+    await expect(start({})).rejects.toThrow(/隔离|工作树|useWorktree/);
+    await expect(start({useWorktree:true})).rejects.toThrow(/话题/);
+    await expect(start({useWorktree:false})).rejects.toThrow(/话题/);
     expect(conversations.getThread("work-test")).toBeFalsy();
-    expect(await start({ useWorktree: false })).toMatchObject({ worktreeMode: "direct" });
-    expect(conversations.getThread("work-test")?.workLocation?.mode).toBe("direct");
   } finally {
     await manager.close();
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir,{recursive:true,force:true});
   }
 });
 
@@ -624,24 +632,11 @@ test("work task dispatch binds to the selected item, obeys project scope and rec
     }, "call-1", new AbortController().signal);
     await expect(start(item.code)).rejects.toThrow(/未授权/);
     operator.saveProjectProfile({ projectPath: "/tmp/proj-dev", displayName: "Dev", enabledForOperator: true, useWorktreeForIm: false });
-    await expect(start("W-999")).rejects.toThrow(/跟进事项/);
+    await expect(start("W-999")).rejects.toThrow(/话题/);
+    await expect(start(item.code)).rejects.toThrow(/话题/);
     expect(conversations.getThread("work-test")).toBeFalsy();
-    const result = await start(item.code);
-    expect(result).toMatchObject({ workItemCode: item.code, threadId: "work-test" });
     expect(operator.listWorkItems()).toHaveLength(1);
-    expect(operator.listWorkItems()[0]?.status).toBe("waiting_agent");
-    expect(conversations.getThread("work-test")?.workLocation?.mode).toBe("isolated");
-    expect(() => operator.setWorkRule("personal", "failed", "active")).toThrow();
-    operator.setWorkRule(id, "failed", "active");
-    service.store.state.settings.enabled = false;
-    conversations.updateThread("work-test", { status: "failed", message: "" });
-    await manager.onThreadChanged("work-test");
-    expect(operator.listWorkItems()[0]?.status).toBe("active");
-    conversations.updateThread("work-test", { status: "completed", message: "" });
-    await manager.onThreadChanged("work-test");
-    await manager.onThreadChanged("work-test");
-    expect(operator.listWorkItems()[0]).toMatchObject({ status: "active", logCount: 3,
-      executions: [{ threadId: "work-test", status: "completed" }] });
+    expect(operator.listWorkItems()[0]?.status).not.toBe("waiting_agent");
     expect(manager.requireInstance("personal").operator.listWorkItems()).toHaveLength(0);
   } finally {
     await manager.close();
@@ -725,6 +720,7 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
     const { service, operator } = manager.requireInstance(id);
     Object.assign(service.settings, { enabled: true, agent: "antigravity" });
     const channelId = operator.defaultFeishuChannelId;
+    const owner=await configureVerifiedTestOwner(operator,"oc_chat");
     const run = operator["deps"].runOwnerOperator!;
     const received: Array<{ prompt: string; required?: boolean; candidates?: string[] }> = [];
     service.send = async (prompt, source, _id, _images, options) => {
@@ -741,7 +737,7 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
         address: { channelId, platform: "feishu", chatType: "group", chatId: "oc_chat" },
         senderPlatformId: "owner", mentionedBot: true, text, attachments: [], rawMeta,
       },
-      principal: { role: "owner", identities: [], displayName: "主人" },
+      principal: owner,
     } as unknown as Parameters<typeof run>[0]);
     const discussion = (id: string, text: string) => ({
       channelId, platform: "feishu" as const, platformEventId: id, platformMessageId: id,
@@ -782,9 +778,11 @@ test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件�
   const { manager } = createTestManager(dataDir, new Map(), {});
   try {
     await manager.initialize();
-    const { service, operator } = manager.requireInstance(PERSONAL_ASSISTANT_ID);
+    const {id}=await manager.createWorkAssistant({name:"截图助理",roleTitle:"研发"});
+    const {service,operator}=manager.requireInstance(id);
     Object.assign(service.settings, { enabled: true, agent: "antigravity" });
     const channelId = operator.defaultFeishuChannelId;
+    const owner=await configureVerifiedTestOwner(operator,"oc_chat");
     const message: NormalizedInboundMessage = {
       channelId, platform: "feishu", platformEventId: "ev_question", platformMessageId: "om_question",
       address: { channelId, platform: "feishu", chatType: "group", chatId: "oc_chat", threadKey: "topic", inThread: true },
@@ -819,7 +817,7 @@ test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件�
       batch: { id: "batch", combinedText: message.text, attachments: [], eventIds: [], createdAt: new Date().toISOString() },
       triageRun: { state: { recalledMemories: [], recalledKnowledge: [] } },
       message,
-      principal: { role: "owner", identities: [], displayName: "主人" },
+      principal: owner,
     } as unknown as Parameters<typeof run>[0];
     await run(input);
     expect(downloads).toEqual([[channelId, "om_photo", "img_photo"]]);
@@ -891,6 +889,7 @@ test("飞书周期余额检查沿用同一条跟进事项，未触发提醒也�
     const { id } = await manager.createWorkAssistant({ name: "工作助理", roleTitle: "研发" });
     const { service, operator } = manager.requireInstance(id);
     Object.assign(service.settings, { enabled: true });
+    await configureVerifiedTestOwner(operator,"oc_balance","ou_owner");
     const feishu = {
       channelId: operator.defaultFeishuChannelId,
       chatId: "oc_balance",
@@ -940,92 +939,32 @@ test("飞书周期余额检查沿用同一条跟进事项，未触发提醒也�
   }
 });
 
-test("跟进巡检触发助理失败时，飞书与微信渠道收到脱敏失败提醒且原错误继续抛出", async () => {
-  const dataDir = makeTempDir("mori-followup-failure-");
-  const { manager } = createTestManager(dataDir, new Map(), {});
-  try {
+test("跟进巡检失败保留同一事项待核对，飞书原地址状态通知走统一意图且不自动重跑",async()=>{
+  const dataDir=makeTempDir("mori-followup-failure-");
+  const {manager}=createTestManager(dataDir,new Map(),{});
+  try{
     await manager.initialize();
-    const { id } = await manager.createWorkAssistant({ name: "工作助理", roleTitle: "研发" });
-    const { service, operator } = manager.requireInstance(id);
-    Object.assign(service.settings, { enabled: true });
-    const runFollowUp = operator["deps"].runWorkTrackerFollowUp!;
-    const feishuTarget = {
-      channelId: operator.defaultFeishuChannelId,
-      chatId: "oc_followup",
-      chatType: "group" as const,
-      replyToMessageId: "om_origin",
-    };
-    const feishuSent: Array<{ target: unknown; text: string }> = [];
-    operator.canSendFeishuNotification = () => true;
-    operator.sendFeishuScheduledNotification = async (target, text) => {
-      feishuSent.push({ target, text });
-      return { messageId: "om_err_notice" };
-    };
-    service.send = async () => {
-      throw new Error('Post "https://internal.example.com/sse": Bad Gateway');
-    };
-    await expect(
-      runFollowUp({
-        trigger: "manual",
-        items: [
-          {
-            item: {
-              id: "wi_1",
-              code: "W-001",
-              title: "检查线上告警",
-              kind: "task",
-              status: "active",
-              priority: "normal",
-              notifyChannel: "feishu",
-              notifyTarget: { feishu: feishuTarget },
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            },
-            recentLogs: [],
-          },
-        ],
-      }),
-    ).rejects.toThrow("Bad Gateway");
-    expect(feishuSent).toHaveLength(1);
-    expect(feishuSent[0]?.target).toEqual(feishuTarget);
-    expect(feishuSent[0]?.text).toContain("W-001");
-    expect(feishuSent[0]?.text).toContain("Bad Gateway");
-    expect(feishuSent[0]?.text).toContain("[URL_REDACTED]");
-    expect(feishuSent[0]?.text).not.toContain("internal.example.com");
-
-    const wechatSent: string[] = [];
-    service.canNotifyWechat = () => true;
-    service.onWechatReply = async (text) => {
-      wechatSent.push(text);
-    };
-    await expect(
-      runFollowUp({
-        trigger: "scheduled_scan",
-        items: [
-          {
-            item: {
-              id: "wi_2",
-              code: "W-002",
-              title: "跟进部署",
-              kind: "task",
-              status: "active",
-              priority: "normal",
-              notifyChannel: "wechat",
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            },
-            recentLogs: [],
-          },
-        ],
-      }),
-    ).rejects.toThrow("Bad Gateway");
-    expect(wechatSent).toHaveLength(1);
-    expect(wechatSent[0]).toContain("W-002");
-    expect(wechatSent[0]).toContain("Bad Gateway");
-  } finally {
-    await manager.close();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-  }
+    const {id}=await manager.createWorkAssistant({name:"工作助理",roleTitle:"研发"});
+    const {service,operator}=manager.requireInstance(id);
+    Object.assign(service.settings,{enabled:true});
+    await configureVerifiedTestOwner(operator,"oc_followup","ou_owner");
+    const target={channelId:operator.defaultFeishuChannelId,chatId:"oc_followup",chatType:"group" as const,mentionPlatformUserId:"ou_owner"};
+    const due=new Date(Date.now()-1000).toISOString();
+    await operator.executeMoriWorkTool("mori_work_upsert",{title:"检查线上告警",objective:"核实告警",nextFollowUpAt:due,followUpPolicy:"check_only"},
+      {channel:"feishu",feishu:target});
+    const sent:Array<{target:unknown;text:string;key?:string}>=[];
+    operator.sendFeishuScheduledNotification=async(target,text,key)=>{sent.push({target,text,key});return {messageId:"receipt"};};
+    let runs=0;
+    service.send=async()=>{runs++;throw new Error('Post "https://internal.example.com/sse": Bad Gateway');};
+    await expect(operator.runDueWorkFollowUpSweep("scheduled_scan")).rejects.toThrow("Bad Gateway");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.target).toEqual(target);expect(sent[0]?.key).toContain("followup-status");
+    expect(sent[0]?.text).toContain("检查线上告警");expect(sent[0]?.text).not.toContain("W-001");
+    expect(sent[0]?.text).toContain("Bad Gateway");expect(sent[0]?.text).not.toContain("internal.example.com");
+    expect(operator.getWorkItemDetail("W-001").logs[0]?.summary).toContain("Bad Gateway");
+    await operator.runDueWorkFollowUpSweep("scheduled_scan");
+    expect(runs).toBe(1);expect(sent).toHaveLength(1);
+  }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
 
 test("同事会话随工作助理切换引擎和模型，不能沿用旧会话或替换不支持的引擎", async () => {

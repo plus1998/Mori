@@ -10,7 +10,9 @@ import { OperatorStore } from "../src/main/operator-store";
 import { IMChannelRegistry } from "../src/main/im-channel-registry";
 import { OperatorOutboxWorker } from "../src/main/operator-outbox-worker";
 import { FEISHU_CAPABILITIES } from "../src/main/feishu-im-adapter";
-import type { IMChannelAdapter,OutboundSendOptions } from "../src/shared/im-channel";
+import type { IMChannelAdapter,IMChannelHandlers,NormalizedInboundMessage,OutboundSendOptions } from "../src/shared/im-channel";
+import { DEFAULT_FEISHU_CHANNEL_ID, OperatorHost } from "../src/main/operator-host";
+import { DEFAULT_OPERATOR_POLICY_BUNDLE } from "../src/shared/im-operator";
 import type { TriageModelRoute } from "../src/main/operator-triage-model-route";
 
 const item=(id:number,targetId="shell"):InboxAcceptInput=>({
@@ -65,6 +67,77 @@ describe("v3 channel intake",()=>{
       inbox.recall(done.identity,"original-chat",[done.scopeId]);
       expect(inbox.get(done.key)?.state).toBe("consumed");
       expect(inbox.get(done.key)?.receipt).toBe("completed-turn");
+    }finally{db.close();}
+  });
+  test("adapter ACK follows durable original receipt and does not wait for a busy assistant", async()=>{
+    const temp=mkdtempSync(join(tmpdir(),"mori-intake-ack-"));
+    let handlers:IMChannelHandlers|undefined, starts=0, finish!:()=>void;
+    const blocked=new Promise<void>(resolve=>finish=resolve);
+    let entered!:()=>void;
+    const inModel=new Promise<void>(resolve=>entered=resolve);
+    const channelId=DEFAULT_FEISHU_CHANNEL_ID;
+    const adapter:IMChannelAdapter={id:channelId,platform:"feishu",capabilities:FEISHU_CAPABILITIES,
+      start:async value=>{handlers=value;},stop:async()=>{},
+      getStatus:()=>({channelId,platform:"feishu",state:"connected"}),sendText:async()=>({messageId:"unused"})};
+    const host=new OperatorHost({dbPath:join(temp,"receipt.sqlite"),dataDir:temp,desktopProjects:()=>[],
+      secretCodec:{isAvailable:()=>true,encrypt:value=>value,decrypt:value=>value},
+      broadcastChanged:()=>{},createFeishuAdapter:()=>adapter,
+      onAcceptedBatch:async()=>{starts++;entered();await blocked;}});
+    const message:NormalizedInboundMessage={platform:"feishu",channelId,platformEventId:"event-original",
+      platformMessageId:"original",senderType:"user",senderPlatformId:"verified-owner",mentionedBot:false,
+      text:"检查当前进度",attachments:[],occurredAt:new Date().toISOString(),rawMeta:{},
+      address:{platform:"feishu",channelId,chatId:"owner-dm",chatType:"direct",threadKey:"dm",replyToMessageId:"original"}};
+    try{
+      await host.saveFeishuChannel({config:{appId:"fake-app",domain:"feishu",processingMode:"active",
+        groupScopeMode:"allowlist",allowedChatIds:[],directMessageMode:"owner_only",groupRequireMention:true},appSecret:"fixture"});
+      host.bindOwnerIdentity({channelId,platformUserId:"verified-owner"});
+      host.publishPolicy({bundle:{...DEFAULT_OPERATOR_POLICY_BUNDLE,flowControl:{...DEFAULT_OPERATOR_POLICY_BUNDLE.flowControl,
+        debounceWindowMs:0,debounceMaxWaitMs:0}},requireTriageModel:false});
+      await host.toggleChannel({channelId,enabled:true});
+      expect(handlers).toBeDefined();
+      const ack=await Promise.race([handlers!.onMessage(message).then(()=>"ack"),new Promise(resolve=>setTimeout(()=>resolve("timeout"),250))]);
+      expect(ack).toBe("ack");
+      const source=host.store.findInboundEventByPlatformMessageId(channelId,"original")!;
+      expect(source).toBeDefined();
+      const persisted=host.store.inbox.getBySourceRef(source.id)!;
+      expect(persisted).toBeDefined();
+      expect(persisted.identity.sourceId).toBe("original");
+      expect(["pending","claimed"]).toContain(persisted.state);
+      await Promise.race([inModel,new Promise((_,reject)=>setTimeout(()=>reject(Error("model not entered")),300))]);
+      await handlers!.onMessage({...message,platformEventId:"transport-duplicate"});
+      expect(starts).toBe(1);
+      expect(host.store.inbox.get(persisted.key)?.state).toBe("claimed");
+      finish();
+      for(let i=0;i<100&&host.store.inbox.get(persisted.key)?.state!=="consumed";i++)await new Promise(resolve=>setTimeout(resolve,3));
+      expect(host.store.inbox.get(persisted.key)?.state).toBe("consumed");
+      expect(starts).toBe(1);
+      const auth=host.topicAuthority(message,host.store.findPrincipalByIdentity(channelId,"verified-owner")!);
+      for(const [name,args] of [
+        ["mori_im_send_message",{text:"已完成 topic_25f79891-117e-4eef-9415-1d7bc6e05a61"}],
+        ["mori_im_send_card",{title:"事项 W-001",markdownBody:"已完成"}],
+        ["mori_im_send_card",{title:"进度",markdownBody:"reply_25f79891-117e-4eef-9415-1d7bc6e05a61"}]
+      ] as const){
+        await expect(host.executeMoriImTool(name,args,undefined,auth)).rejects.toThrow(/自然名称/);
+      }
+    }finally{finish();await host.close();rmSync(temp,{recursive:true,force:true});}
+  });
+  test("structured collaboration grants have root budget, stable action+target and fenced result receipt",()=>{
+    const db=new DatabaseSync(":memory:"), inbox=new MoriAssistantInbox(db);
+    const base={sourceKey:"original-private-command",actionKey:"specific-delegation",targetId:"team-helper",
+      payload:{scopeId:"authorized-public",material:"public subset"},budget:2,expiresAt:Date.now()+1000};
+    try {
+      const a=inbox.reserveCollaboration(base);
+      expect(inbox.reserveCollaboration(base).id).toBe(a.id);
+      expect(()=>inbox.reserveCollaboration({...base,payload:{...base.payload,material:"private secret"}})).toThrow(/授权/);
+      const b=inbox.reserveCollaboration({...base,targetId:"other-helper"});
+      expect(b.id).not.toBe(a.id);
+      expect(()=>inbox.reserveCollaboration({...base,actionKey:"third"})).toThrow(/预算/);
+      expect(inbox.setCollaborationState(a.id,["prepared"],"accepted")).toBe(true);
+      expect(inbox.setCollaborationState(a.id,["prepared"],"accepted")).toBe(false);
+      expect(inbox.setCollaborationState(a.id,["accepted"],"result_ready","authorized result")).toBe(true);
+      expect(inbox.listCollaborationResults().map(row=>row.id)).toEqual([a.id]);
+      expect(inbox.setCollaborationState(a.id,["result_ready"],"returned")).toBe(true);
+      expect(inbox.listCollaborationResults()).toHaveLength(0);
     }finally{db.close();}
   });
   test("JEV only returns related/urgent/correction/risk hints; fallback cannot decide an action",async()=>{

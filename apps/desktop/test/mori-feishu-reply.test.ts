@@ -80,7 +80,7 @@ test("failure notice formatters redact URLs, local paths, tokens and preserve ac
   expect(notice).toContain("[URL_REDACTED]");
   expect(notice).not.toContain("daily-cloudcode-pa.googleapis.com");
   expect(notice).not.toContain("/Users/dev/secret");
-  expect(notice).toContain("继续触发");
+  expect(notice).toContain("无需重复发送");
 
   expect(sanitizeFeishuFailureReason("")).toBe("未知错误");
   expect(sanitizeFeishuFailureReason("x".repeat(400)).endsWith("…")).toBe(true);
