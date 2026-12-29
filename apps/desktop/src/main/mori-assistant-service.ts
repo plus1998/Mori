@@ -585,7 +585,17 @@ export const QUIET_FOLLOW_UP_REPLY = "本次巡检无需提醒。";
 
 // Follow-up runs have their own deduplication key, but no inbound WeChat message.
 function wechatReplyMessageId(commandId: string | undefined): string | undefined {
-  return commandId && isWorkFollowUp(commandId) ? undefined : commandId;
+  if(!commandId||isWorkFollowUp(commandId))return;
+  return commandId; // pairing-qualified IDs are resolved only by the actual channel adapter.
+}
+function wechatPairedCommand(id:string,pairingKey?:string):string {
+  if(!pairingKey)return id;
+  if(!/^[a-f0-9]{64}$/.test(pairingKey))throw new Error("微信配对身份无效。");
+  return "wx:"+pairingKey+":"+id;
+}
+function wechatSessionKey(pairingKey?:string):string {return "wechat::owner"+(pairingKey?":"+pairingKey:"");}
+export function isWechatDecisionReply(text:string):boolean {
+  return /^(?:允许|拒绝|回答)\s+[0-9A-F]{8}(?:\s|$)/i.test(text.trim());
 }
 
 function wechatOrigin(commandId: string | undefined) {
@@ -612,6 +622,7 @@ class AssistantRuntimeLane {
   activity: string | undefined;
   activeTools = new Map<string, string>();
   pendingInput: MoriAssistantPendingInput | undefined;
+  pendingWechatDecisionCode:string|undefined;
   pendingAnswer: { resolve(answer: string): void; reject(error: Error): void } | undefined;
   pendingVaultSaveValue: { id: string; value: string } | undefined;
   liveMessages = new Map<string, ConversationMessage>();
@@ -857,6 +868,74 @@ export class MoriAssistantService {
 
   get pendingInputRevision(): number {
     return this.pendingInputRevisionCounter;
+  }
+
+  /** A platform approval cannot be borrowed from the active desktop selection. */
+  get isWaitingForWechatInput():boolean {
+    return [...this.lanes.values()].some(lane=>lane.activeSource==="wechat"&&
+      !!lane.pendingInput&&!!lane.pendingAnswer&&!!lane.runId);
+  }
+
+  async respondWechatPending(text:string,originalId:string,pairingKey:string):Promise<boolean> {
+    const commandId=wechatPairedCommand(originalId,pairingKey);
+    const threadId=this.store.state.imSessionByKey?.[wechatSessionKey(pairingKey)];
+    const lane=threadId?this.lanes.get(threadId):undefined;
+    const input=lane?.pendingInput;
+    if(!lane||!input||!lane.pendingAnswer||!lane.runId||lane.activeThreadId!==threadId||
+       lane.activeSource!=="wechat"||lane.activeCommand!==commandId||this.assistantKind!=="personal")return false;
+    if(this.topicStore){
+      const auth=lane.topicAuthority;
+      if(!auth||this.topicStore.getScope(auth.scopeId)?.platform!=="wechat")return false;
+      this.assertTopicAuthority(auth);
+    }
+    const match=/^(允许|拒绝|回答)\s+([0-9A-F]{8})(?:\s+([\s\S]+))?$/i.exec(text.trim());
+    if(!match||match[2]!.toUpperCase()!==lane.pendingWechatDecisionCode)return false;
+    if(input.kind==="vault_save")throw new Error("请在电脑端安全录入密码箱，不接受微信文本。");
+    if(input.kind==="approval"&&(match[1]==="回答"||match[3]))return false;
+    if(input.kind==="question"&&(match[1]!=="回答"||!match[3]?.trim()))return false;
+    await this.respond(input.id,input.kind==="approval"?match[1]!:match[3]!.trim(),"wechat");
+    return true;
+  }
+
+  /** Resume only an existing durable receipt. Absence/unknown may never become
+   * a new native attempt after interruption. */
+  async resumeWechatReceipt(id:string,pairingKey:string,signal?:AbortSignal):Promise<MoriAssistantWechatReply> {
+    const commandId=wechatPairedCommand(id,pairingKey),runId="mori-run-"+commandId;
+    const threadId=this.store.state.imSessionByKey?.[wechatSessionKey(pairingKey)];
+    const v2=this.deps.conversations.conversationV2();
+    const started=Date.now();
+    while(!this.closed){
+      signal?.throwIfAborted();
+      const record=this.inbox?.getBySourceRef("mori-user-"+commandId);
+      if(!record||record.recalledAt||!threadId||record.identity.platform!=="wechat"||
+         record.identity.sourceId!==commandId||record.identity.targetId!==this.assistantId||
+         !v2.hasConversation(threadId)||v2.getMessage(threadId,record.sourceRef)?.role!=="user"||
+         !["pending","claimed","accepted","consumed"].includes(record.state))
+        throw new Error("原微信消息执行结果待核对，已保留原记录，不会重复执行。");
+      const scope=this.topicStore?.getScope(record.scopeId);
+      const version=this.desktopAuthorityVersion();
+      if(!scope||scope.platform!=="wechat"||record.principalId!==OWNER_PRINCIPAL_ID||
+         record.authorityVersion!==version||scope.chatId!==threadId)
+        throw new Error("原微信授权已改变，消息待核对。");
+      this.assertTopicAuthority({scopeId:record.scopeId,principalId:OWNER_PRINCIPAL_ID,authorityVersion:version,contextFingerprint:version,isOwner:true});
+      if(record.state==="consumed"){
+        const message=v2.getMessage(threadId,record.sourceRef);
+        const run=v2.getRun(threadId,runId);
+        if(record.receipt!==runId||!message||message.isDeleted||run?.status!=="completed")
+          throw new Error("原微信回复缺少完整执行回执，待核对。");
+        const reply=v2.readHandoffSourceItems(threadId,message.createdSeq).messages.filter(m=>m.runId===runId&&
+          m.role==="assistant"&&m.channel==="answer"&&m.status==="final").map(m=>m.body.trim()).filter(Boolean).join("\n\n");
+        if(!reply)throw new Error("原微信执行已确认，但没有可恢复的最终文字回复。");
+        return {runId,reply,unconfirmedSteerCommandIds:[]};
+      }
+      const lane=this.lanes.get(threadId);
+      const continuing=this.queuedTurns.some(item=>item.inboxKey===record.key)||
+        (lane?.activeTurnRunning&&lane.sourceKey===record.key);
+      if(!continuing&&Date.now()-started>2000)
+        throw new Error("未能恢复原微信队列的授权、附件或运行实例，消息待核对，不会重新执行。");
+      await new Promise<void>(resolve=>setTimeout(resolve,100));
+    }
+    throw new Error("助手已停止，原微信消息保留待核对。");
   }
 
   /** Cheap, session-local final-answer counts (no conversation-store scan). */
@@ -1768,7 +1847,13 @@ export class MoriAssistantService {
     value: unknown,
     commandId: string,
     images: readonly PersistedPromptImage[] = [],
+    pairingKey?:string,
   ): Promise<MoriAssistantWechatReply> {
+    const originalId=commandId;
+    if(this.topicStore&&pairingKey){
+      commandId=wechatPairedCommand(commandId,pairingKey);
+      if(this.inbox?.getBySourceRef("mori-user-"+commandId))return this.resumeWechatReceipt(originalId,pairingKey);
+    }
     const steered = this.topicStore?{status:"not_steerable" as const,reason:"按来源排队"}:await this.trySteerWechat(value, commandId, images);
     if (steered.status === "steered") {
       await steered.completion;
@@ -1787,7 +1872,7 @@ export class MoriAssistantService {
     if (steered.status === "duplicate") {
       return this.formatRunReply(`mori-run-${commandId}`);
     }
-    const key="wechat::owner";
+    const key=wechatSessionKey(this.topicStore?pairingKey:undefined);
     let target=this.store.state.imSessionByKey?.[key];
     if(this.topicStore&&!target){
       target=await this.resolveOrCreateImSession(key,"微信对话","wechat");
@@ -1898,6 +1983,7 @@ export class MoriAssistantService {
     commandId: string,
     images: readonly PersistedPromptImage[] = [],
   ): Promise<MoriAssistantWechatSteerResult> {
+    if(this.topicStore)return Promise.resolve({status:"not_steerable",reason:"普通微信消息按来源排队。"});
     return this.trySteer(value, "wechat", commandId, images);
   }
 
@@ -3473,6 +3559,11 @@ export class MoriAssistantService {
     return this.assistantKind === "work" ? WORK_ASSISTANT_TOOLS : MORI_ASSISTANT_TOOLS;
   }
 
+  private externalTopicSchedule(auth:TopicAuthority|undefined):boolean {
+    if(!this.topicStore||!auth)return false;
+    return this.topicStore.getScope(auth.scopeId)?.platform!=="desktop";
+  }
+
   private assistantTools() {
     const browserEnabled = this.settings.builtInBrowserEnabled && Boolean(this.deps.callBrowserTool) &&
       this.deps.browserSettings?.().agentIntegrationEnabled !== false;
@@ -3492,6 +3583,8 @@ export class MoriAssistantService {
       if (!knowledgeEnabled && MORI_KNOWLEDGE_TOOL_NAME_SET.has(tool.name)) return false;
       if ((!workTrackerEnabled || this.topicStore) && MORI_WORK_TOOL_NAME_SET.has(tool.name)) return false;
       if(this.topicStore&&["mori_set_thread_account","mori_update_thread_model"].includes(tool.name))return false;
+      if(this.externalTopicSchedule(this.lane.topicAuthority)&&isMoriSchedulingTool(tool.name)&&
+        !["mori_create_assistant_schedule","mori_preview_schedule"].includes(tool.name))return false;
       if (!computerEnabled && tool.name.startsWith("mori_computer_")) return false;
       if (this.assistantKind !== "personal") {
         if (tool.name === "mori_send_wechat") return false;
@@ -3499,8 +3592,15 @@ export class MoriAssistantService {
       }
       return true;
     });
+    const scopedTools=this.topicStore&&this.lane.topicAuthority?baseTools.map(t=>{
+      if(!isMoriSchedulingTool(t.name))return t;
+      const description=this.externalTopicSchedule(this.lane.topicAuthority)&&t.name==="mori_create_assistant_schedule"?
+        "仅在当前已授权原消息渠道设置一次性 reminder，不得选择其他通知渠道或独立执行；持续跟进用 mori_topic_create_item 和 mori_topic_schedule_item。":
+        t.description.replaceAll("mori_work_upsert","mori_topic_create_item 和 mori_topic_schedule_item");
+      return {...t,description};
+    }):baseTools;
     return {
-      tools: browserEnabled ? [...baseTools, ...MORI_BROWSER_TOOLS] : baseTools,
+      tools: browserEnabled ? [...scopedTools, ...MORI_BROWSER_TOOLS] : scopedTools,
       capabilities: [browserEnabled, computerEnabled, operatorEnabled, knowledgeEnabled, workTrackerEnabled],
     };
   }
@@ -4022,6 +4122,7 @@ export class MoriAssistantService {
     const pending = this.pendingAnswer;
     this.pendingAnswer = undefined;
     this.pendingInput = undefined;
+    lane.pendingWechatDecisionCode=undefined;
     const threadId = this.activeThreadId;
     if (isQuestion && threadId && this.runId) {
       const messageId = `mori-question-answer-${id}`;
@@ -5294,6 +5395,17 @@ export class MoriAssistantService {
       }
     }
     if (isMoriSchedulingTool(name)) {
+      const authority=worker?worker.origin.topicWork?.auth:this.lane.topicAuthority;
+      if(this.externalTopicSchedule(authority)){
+        const scope=this.topicStore!.getScope(authority!.scopeId)!;
+        this.assertTopicAuthority(authority!);
+        if(name!=="mori_preview_schedule"){
+          if(name!=="mori_create_assistant_schedule"||(args.action as {type?:string}|undefined)?.type!=="reminder"||
+             args.channel!==undefined||notification.channel!==scope.platform||!sourceThreadId||
+             (scope.platform==="feishu"&&(!notification.feishu||notification.feishu.channelId!==scope.channelId||notification.feishu.chatId!==scope.chatId)))
+            throw new Error("当前消息范围仅允许原渠道一次性提醒；不能读取或更改其他会话的全局定时任务。");
+        }
+      }
       const context = origin ? { ...notification, threadId: origin.threadId } : undefined;
       return this.scheduling.call(name, args, signal, context);
     }
@@ -6636,12 +6748,14 @@ export class MoriAssistantService {
     this.emit();
     try {
       if ((origin ? origin.source : this.activeSource) === "wechat" && this.onWechatReply) {
+        const code=randomUUID().replaceAll("-","").slice(0,8).toUpperCase();
+        this.lane.pendingWechatDecisionCode=code;
         const text =
           input.kind === "approval"
-            ? `${input.title}\n${input.detail ?? ""}\n请回复「允许」或「拒绝」。`
+            ? `${input.title}\n${input.detail ?? ""}\n${this.topicStore?`请回复「允许 ${code}」或「拒绝 ${code}」。`:"请回复「允许」或「拒绝」。"}`
             : input.kind === "vault_save"
               ? `${input.title}${input.detail ? `\n${input.detail}` : ""}\n请回到电脑端 Mori 窗口安全录入，切勿在微信中直接发送密码或密钥。`
-              : input.title;
+              : this.topicStore?`${input.title}\n请回复「回答 ${code} 你的回答」。`:input.title;
         await this.onWechatReply(text, wechatReplyMessageId(origin ? origin.commandId : this.activeCommand), `mori-question-${input.id}`);
       }
       return await answer;
@@ -6650,6 +6764,7 @@ export class MoriAssistantService {
       if (this.pendingInput?.id === input.id) {
         this.pendingInput = undefined;
         this.pendingAnswer = undefined;
+        this.lane.pendingWechatDecisionCode=undefined;
       }
       if (this.pendingVaultSaveValue?.id === input.id) {
         this.pendingVaultSaveValue = undefined;

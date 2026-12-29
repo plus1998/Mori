@@ -27,6 +27,8 @@ interface WechatMessage {
   contextToken: string;
   text: string;
   images?: WechatInboundImage[];
+  /** Never re-dispatch raw input after an uncertain host attempt. */
+  resumeOnly?:boolean;
   status: "queued" | "running" | "done" | "failed";
   error?: string;
 }
@@ -107,6 +109,7 @@ export type WechatSteerResult =
 
 interface ActiveWechatBatch {
   generation: number;
+  originalMessageId:string;
   userId: string;
   steeredMessages: WechatMessage[];
   latestContextToken: string;
@@ -137,8 +140,10 @@ export class MoriAssistantWechat {
     private readonly file: string,
     private readonly deps: {
       changed(): void;
-      receive(text: string, id: string, images: PersistedPromptImage[]): Promise<string | WechatReceiveResult>;
-      respondIfPending?(text: string): Promise<boolean>;
+      receive(text: string, id: string, images: PersistedPromptImage[],pairingKey:string): Promise<string | WechatReceiveResult>;
+      scopedQueue?():boolean;
+      resumeMessage?(id:string,pairingKey:string,signal:AbortSignal):Promise<WechatReceiveResult>;
+      respondIfPending?(text: string,id:string,originalId:string|undefined,pairingKey:string): Promise<boolean>;
       steerIfRunning?(text: string, id: string, images: PersistedPromptImage[]): Promise<WechatSteerResult>;
       canSendFollowNotification?(threadId: string, requestId: string | undefined): boolean;
       typingDiagnostic?: WechatTypingDiagnostic;
@@ -171,17 +176,30 @@ export class MoriAssistantWechat {
         throw new Error("微信通知回执无效，原文件已保留。");
       if (state.baseUrl) validateWechatBaseUrl(state.baseUrl);
       this.state = state;
+      let changed=false;
       for (const message of this.state.inbox) {
-        if (message.text === "[此消息没有可处理的文字]") message.text = "";
+        if (message.text === "[此消息没有可处理的文字]") {message.text = "";changed=true;}
         if (message.status === "running") {
-          message.status = "failed";
-          message.error = "应用退出中断了处理；为避免重复执行任务，请重新发送指令。";
-          delete message.images;
+          changed=true;
+          if(this.deps.scopedQueue?.()&&this.deps.resumeMessage&&!this.isDecisionReply(message.text)){
+            message.status="queued";message.resumeOnly=true;
+          }else{
+            message.status = "failed";
+            message.error = "应用退出中断了处理；原消息和附件保留，执行结果待核对，不会重复执行。";
+          }
         }
       }
+      if(changed)await this.save();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+  }
+
+  private pairingKey(userId:string):string {
+    return createHash("sha256").update(userId).digest("hex");
+  }
+  private isDecisionReply(text:string):boolean {
+    return /^(?:允许|拒绝|回答)\s+[0-9A-F]{8}(?:\s|$)/i.test(text.trim());
   }
 
   private save(): Promise<void> {
@@ -535,15 +553,29 @@ export class MoriAssistantWechat {
           if (this.deps.respondIfPending) {
             for (const message of this.state.inbox) {
               // A picture or caption must not be consumed as an answer to a pending approval.
-              if (message.status !== "queued" || !message.text.trim() || message.images?.length) continue;
+              if (message.status !== "queued" || !message.text.trim() || message.images?.length||message.resumeOnly) continue;
+              const scoped=this.deps.scopedQueue?.()===true;
+              const batch=this.activeBatch;
+              if(scoped&&(!batch||batch.userId!==message.userId||message.userId!==this.state.userId||
+                 batch.generation!==this.generation||!this.isDecisionReply(message.text)))continue;
               this.answeringMessageId = message.id;
               let answered = false;
+              if(scoped){message.status="running";await this.save();}
               try {
-                answered = await this.deps.respondIfPending(message.text);
+                answered = await this.deps.respondIfPending(message.text,message.id,batch?.originalMessageId,this.pairingKey(message.userId));
+              } catch(error){
+                if(!scoped)throw error;
+                message.status="failed";
+                message.error="这项确认没有得到有效授权或送达回执，未自动重试。";
+                this.state.outbox.push({id:"mori-error-"+message.id,userId:message.userId,contextToken:message.contextToken,text:message.error});
+                await this.save();
+                continue;
               } finally {
                 this.answeringMessageId = undefined;
               }
-              if (answered) {
+              if (answered||scoped) {
+                if(!answered)this.state.outbox.push({id:"mori-error-"+message.id,userId:message.userId,contextToken:message.contextToken,
+                  text:"这项确认已结束、确认码不匹配或不属于当前微信请求，未执行任何操作。"});
                 message.status = "done";
                 await this.save();
                 break;
@@ -586,7 +618,7 @@ export class MoriAssistantWechat {
   }
 
   private scheduleSteer(signal: AbortSignal): void {
-    if (!this.deps.steerIfRunning || !this.draining || !this.activeBatch || this.waitingForInput) return;
+    if (this.deps.scopedQueue?.()||!this.deps.steerIfRunning || !this.draining || !this.activeBatch || this.waitingForInput) return;
     if (this.steerWork) return;
     const work = this.steerQueuedMessages(signal).finally(() => {
       if (this.steerWork === work) this.steerWork = undefined;
@@ -743,23 +775,30 @@ export class MoriAssistantWechat {
         typing?.setWaiting(this.waitingForInput);
         const batch: ActiveWechatBatch = {
           generation,
+          originalMessageId:message.id,
           userId: message.userId,
           steeredMessages: [],
           latestContextToken: message.contextToken,
         };
         let cleanup: Promise<void> | undefined;
+        const scoped=this.deps.scopedQueue?.()===true;
+        let dispatched=false;
         try {
-          const images = this.downloadedImages.get(message.id) ?? (await this.downloadMessageImages(message, signal));
+          const images = message.resumeOnly?[]:this.downloadedImages.get(message.id) ?? (await this.downloadMessageImages(message, signal));
           this.downloadedImages.delete(message.id);
           if (generation !== this.generation) return;
           if (images.length) signal.throwIfAborted();
-          delete message.images;
-          if (supported) {
+          if (!scoped)delete message.images;
+          if (supported||message.resumeOnly) {
             this.activeBatch = batch;
             if (!this.waitingForInput) this.scheduleSteer(signal);
           }
-          const received = supported
-            ? await this.deps.receive(message.text, message.id, images)
+          if(message.userId!==this.state.userId)throw new Error("原微信配对身份已改变，原消息待核对。");
+          dispatched=true;
+          const received = message.resumeOnly
+            ? await (this.deps.resumeMessage?.(message.id,this.pairingKey(message.userId),signal) ??
+              Promise.reject(new Error("原微信消息缺少恢复入口，待核对。")))
+            : supported ? await this.deps.receive(message.text, message.id, images,this.pairingKey(message.userId))
             : "Mori 暂不支持这类微信消息，请发送文字、图片或微信已转写的语音。";
           this.activeBatch = undefined;
           const reply = typeof received === "string" ? received : received.reply;
@@ -767,13 +806,15 @@ export class MoriAssistantWechat {
           cleanup = typing?.stop("reply-ready");
           if (generation !== this.generation) return;
           if (!reply.trim()) throw new Error("助手没有生成可发送的文字回复，请在桌面端检查任务状态。");
-          this.state.outbox.push({
-            id: `mori-${message.id}`,
+          const replyId=`mori-${message.id}`;
+          if(!this.hasSentNotification(replyId)&&!this.state.outbox.some(item=>item.id===replyId))this.state.outbox.push({
+            id: replyId,
             userId: message.userId,
             contextToken: batch.latestContextToken,
             text: reply,
           });
           message.status = "done";
+          delete message.images;delete message.resumeOnly;
           for (const steered of batch.steeredMessages) {
             if (!unconfirmed.has(steered.id)) steered.status = "done";
           }
@@ -793,12 +834,13 @@ export class MoriAssistantWechat {
           this.activeBatch = undefined;
           cleanup = typing?.stop("processing-failed");
           if (generation !== this.generation) return;
-          if (signal.aborted && message.images?.length) {
+          if (signal.aborted && (scoped||message.images?.length)) {
             message.status = "queued";
+            if(scoped&&dispatched)message.resumeOnly=true;
             await this.save();
             return;
           }
-          delete message.images;
+          if(!scoped)delete message.images;
           this.downloadedImages.delete(message.id);
           message.status = "failed";
           message.error = error instanceof Error ? error.message : String(error);
@@ -946,9 +988,12 @@ export class MoriAssistantWechat {
     if (this.hasSentNotification(id)) return;
     if (!this.enabled) throw new Error("微信渠道未在线，请连接后重试。");
     const generation = this.generation;
+    const qualified=messageId? /^wx:([a-f0-9]{64}):(.+)$/.exec(messageId):undefined;
+    if(qualified&&(!this.state.userId||this.pairingKey(this.state.userId)!==qualified[1]))
+      throw new Error("原微信配对身份已改变，不向其他会话发送。");
     const original = messageId
-      ? this.state.inbox.find((item) => item.id === messageId)
-      : this.state.inbox.at(-1);
+      ? this.state.inbox.find((item) => item.id === (qualified?qualified[2]:messageId)&&item.userId===this.state.userId)
+      : this.state.inbox.findLast(item=>item.userId===this.state.userId);
     if (!original || !this.state.token) throw new Error("没有可回复的微信会话，请先从微信向 Mori 发消息。");
     const latest = this.state.inbox.findLast((item) => item.userId === original.userId) ?? original;
     const text = notification.text?.trim() ?? "";

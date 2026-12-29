@@ -5,7 +5,7 @@ import path from "node:path";
 import { BrowserWindow, dialog, ipcMain, type NativeImage } from "electron";
 import { MORI_ASSISTANT_CHANNELS as C, type MoriAssistantNotice } from "../shared/mori-assistant";
 import type { MoriPetHitMap } from "../shared/mori-pet";
-import { type MoriAssistantDeps, MoriAssistantService } from "./mori-assistant-service";
+import { type MoriAssistantDeps, MoriAssistantService, isWechatDecisionReply } from "./mori-assistant-service";
 import type { WechatNotification } from "./mori-assistant-wechat";
 import { MoriAssistantWechat } from "./mori-assistant-wechat";
 import { MoriAssistantWindows } from "./mori-assistant-windows";
@@ -45,7 +45,7 @@ export class MoriAssistantHost {
     const changed = () => {
       if (this.closed) return;
       this.service?.scheduledActions.reconcileWechatNotifications(id => this.wechat.hasSentNotification(id));
-      this.wechat.setWaitingForInput(this.service.isWaitingForInput);
+      this.wechat.setWaitingForInput(this.service.topicStore?this.service.isWaitingForWechatInput:this.service.isWaitingForInput);
       this.service.wechatStatus = this.wechat.status;
       const wechatStatus = this.wechat.status.status;
       const retryWechat =
@@ -81,16 +81,12 @@ export class MoriAssistantHost {
         appendUpstreamLogLine(
           `[mori-wechat-typing] ${JSON.stringify({ time: new Date().toISOString(), pid: process.pid, event, ...fields })}\n`,
         ),
-      receive: async (text, id, images) => {
-        const before = await this.service.snapshot();
-        if (before.pendingInput && !images.length) {
-          if (before.pendingInput.kind === "vault_save") {
-            return "请回到电脑端 Mori 窗口安全录入密码箱条目，切勿在微信中直接发送密码或密钥。";
-          }
-          await this.service.respond(before.pendingInput.id, text, "wechat");
-          return "已收到回答，Mori 将继续处理。";
-        }
-        const result = await this.service.sendWechat(text, id, images);
+      scopedQueue:()=>!!this.service.topicStore,
+      resumeMessage: (id,pairingKey,signal)=>this.service.resumeWechatReceipt(id,pairingKey,signal),
+      receive: async (text, id, images, pairingKey) => {
+        if(this.service.topicStore&&isWechatDecisionReply(text)&&!images.length)
+          return "这项确认已结束、未送达或不属于当前微信请求，未执行任何操作。";
+        const result = await this.service.sendWechat(text, id, images,pairingKey);
         return {
           reply: result.reply,
           ...(result.unconfirmedSteerCommandIds.length
@@ -98,7 +94,11 @@ export class MoriAssistantHost {
             : {}),
         };
       },
-      respondIfPending: async (text) => {
+      respondIfPending: async (text,_id,originalId,pairingKey) => {
+        if(this.service.topicStore){
+          if(!originalId||!pairingKey)return false;
+          return this.service.respondWechatPending(text,originalId,pairingKey);
+        }
         const snapshot = await this.service.snapshot();
         if (!snapshot.pendingInput) return false;
         if (snapshot.pendingInput.kind === "vault_save") {
@@ -108,6 +108,7 @@ export class MoriAssistantHost {
         return true;
       },
       steerIfRunning: async (text, id, images) => {
+        if(this.service.topicStore)return {status:"not_steerable"};
         const result = await this.service.trySteerWechat(text, id, images);
         if (result.status === "steered") return { status: "steered" };
         if (result.status === "duplicate") return { status: "duplicate" };
@@ -126,11 +127,11 @@ export class MoriAssistantHost {
     });
     this.service.canNotifyWechat = () => this.wechat.canNotify;
     this.service.onWechatReply = (text, messageId, id) => {
-      this.wechat.setWaitingForInput(this.service.isWaitingForInput);
+      this.wechat.setWaitingForInput(this.service.topicStore?this.service.isWaitingForWechatInput:this.service.isWaitingForInput);
       return this.wechat.enqueueNotification(text, messageId, id);
     };
     this.service.onWechatNotification = (notification, messageId, id) => {
-      this.wechat.setWaitingForInput(this.service.isWaitingForInput);
+      this.wechat.setWaitingForInput(this.service.topicStore?this.service.isWaitingForWechatInput:this.service.isWaitingForInput);
       return this.wechat.enqueueMediaNotification(notification, messageId, id);
     };
     const initialThreads = deps.conversations.listThreads();

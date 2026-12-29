@@ -418,6 +418,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   else if(text.endsWith('SCHEDULE_WAIT'))return;
   else if(text==='tool')send({id:'tool-request',method:'item/tool/call',params:{threadId:thread,callId:'call-'+turn,tool:'mori_list_projects',arguments:{}}});
   else if(text==='ask-question')send({id:'tool-request',method:'item/tool/call',params:{threadId:thread,callId:'call-'+turn,tool:'mori_ask_user',arguments:{question:'请提供要记录的文字'}}});
+  else if(text.startsWith('v3-ask:'))send({id:'tool-request',method:'item/tool/call',params:{threadId:thread,callId:'ask-'+epoch+'-'+turn,tool:'mori_ask_user',arguments:{question:JSON.parse(text.slice('v3-ask:'.length).split('\\n')[0])}}});
   else if(text==='private-task')send({id:'tool-request',method:'item/tool/call',params:{threadId:thread,callId:'call-'+turn,tool:'mori_start_task',arguments:{projectPath:process.cwd(),prompt:'must not start'}}});
   else if(text==='quota-failure')send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:'usage_limit_reached'}}}});
   else if(text==='quota-first'&&accountId==='chatgpt-a')send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:'usage_limit_reached'}}}});
@@ -5944,3 +5945,70 @@ test("v3 scheduled desktop recovery binds a fresh exact original scope without c
     expect(f.operator.topics.getTopicScopeForThread(target)?.id).toBe(f.auth.scopeId);
   }finally{await f.close();}
 });
+
+test("v3 paired WeChat ordinary messages queue in their source lane; only an exact delivered question code can answer",async()=>{
+  const f=await scopedWorkerFixture({assistantKind:"personal"});
+  const pairing="a".repeat(64);
+  const prompt=(question:string)=>"v3-ask:"+JSON.stringify(question);
+  try{
+    let sent="";
+    f.service.onWechatReply=async(text,id)=>{expect(id).toBe("wx:"+pairing+":wx-original");sent=text;};
+    const desk=f.service.send(prompt("仅桌面确认的问题"),"desktop","desktop-question",[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
+    void desk.catch(()=>{});
+    for(let n=0;n<300&&!(await f.service.snapshot()).pendingInput;n++)await Bun.sleep(10);
+    const desktopInput=(await f.service.snapshot()).pendingInput!;
+    expect(desktopInput.title).toContain("仅桌面");
+    expect(f.service.isWaitingForWechatInput).toBe(false);
+    expect(await f.service.respondWechatPending("回答 12345678 wrong","wx-original",pairing)).toBe(false);
+    const first=f.service.sendWechat(prompt("微信原问题"),"wx-original",[],pairing);
+    void first.catch(()=>{});
+    for(let n=0;n<300&&!sent;n++)await Bun.sleep(10);
+    const code=/回答 ([0-9A-F]{8})/.exec(sent)?.[1];
+    expect(code).toBeTruthy();
+    expect(f.service.isWaitingForWechatInput).toBe(true);
+    expect(await f.service.trySteerWechat("不要插入","old-steer")).toMatchObject({status:"not_steerable"});
+    expect(await f.service.respondWechatPending("回答 "+code+" wrong","other-original",pairing)).toBe(false);
+    expect(await f.service.respondWechatPending("回答 "+code+" wrong","wx-original","b".repeat(64))).toBe(false);
+    expect(await f.service.respondWechatPending("回答 DEADBEEF wrong","wx-original",pairing)).toBe(false);
+    const second=f.service.sendWechat("新消息排队","wx-next",[],pairing);void second.catch(()=>{});
+    const wxCommand="wx:"+pairing+":wx-next";
+    for(let n=0;n<200&&!f.service.inbox?.getBySourceRef("mori-user-"+wxCommand);n++)await Bun.sleep(10);
+    expect(f.service.inbox?.getBySourceRef("mori-user-"+wxCommand)?.state).toBe("pending");
+    const wxThread=f.service.store.state.imSessionByKey?.["wechat::owner:"+pairing]!;
+    expect(wxThread).not.toBe(f.threadId);
+    expect(f.conversations.conversationV2().getRun(wxThread,"mori-run-"+wxCommand)).toBeUndefined();
+    expect((await f.service.snapshot()).pendingInput?.id).toBe(desktopInput.id);
+    expect(await f.service.respondWechatPending("回答 "+code+" 正确微信回复","wx-original",pairing)).toBe(true);
+    const result=await first;
+    await second;
+    expect(result.reply).toBeTruthy();
+    expect(f.service.inbox?.getBySourceRef("mori-user-"+wxCommand)?.state).toBe("consumed");
+    expect((await f.service.snapshot()).pendingInput?.id).toBe(desktopInput.id);
+    const replay=await f.service.resumeWechatReceipt("wx-original",pairing);
+    expect(replay.reply).toBe(result.reply);
+    await expect(f.service.resumeWechatReceipt("unknown-original",pairing)).rejects.toThrow("待核对");
+    await f.service.respond(desktopInput.id,"桌面明确回复");
+    await desk;
+  }finally{await f.close();}
+},35000);
+
+test("v3 external scopes cannot enumerate or modify global schedules; same-origin one-time reminder remains available",async()=>{
+  const f=await scopedWorkerFixture({assistantKind:"personal"});
+  const pairing="c".repeat(64);
+  try{
+    const privateArgs={requestId:"desktop-secret",name:"隐私定时任务",prompt:"私有合成内容",action:{type:"reminder"},delaySeconds:600};
+    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_create_assistant_schedule",args:privateArgs}),"desktop","schedule-private",[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
+    const before=f.commands.filter(c=>c.channel===IPC_CHANNELS.schedulingList).length;
+    const send=(name:string,args:unknown,id:string)=>f.service.sendWechat("mcp-tool:"+JSON.stringify({name,args}),id,[],pairing);
+    await expect(send("mori_list_schedules",{},"schedule-list")).rejects.toThrow("未知");
+    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.schedulingList)).toHaveLength(before);
+    await send("mori_create_assistant_schedule",{...privateArgs,requestId:"bad-channel",channel:"desktop"},"schedule-override");
+    await send("mori_create_assistant_schedule",{...privateArgs,requestId:"wechat-reminder",name:"微信提醒",prompt:"测试提醒"},"schedule-good");
+    const creates=f.commands.filter(c=>c.channel===IPC_CHANNELS.schedulingCreate);
+    expect(creates).toHaveLength(2);
+    expect(creates[1]?.args[0]).toMatchObject({name:"微信提醒",notification:{channel:"wechat",messageId:"wx:"+pairing+":schedule-good"}});
+    const tools=(await fs.readFile(path.join(f.root,"runtime-workspaces.jsonl"),"utf8")).trim().split("\n").map(x=>JSON.parse(x));
+    const recent=tools.findLast(t=>t.schedulingTools?.includes("mori_create_assistant_schedule"));
+    expect(recent?.schedulingTools).toEqual(["mori_preview_schedule","mori_create_assistant_schedule"]);
+  }finally{await f.close();}
+},35000);
