@@ -5202,6 +5202,41 @@ export class ConversationV2Store {
   }
 
   /**
+   * The host has selected these exact durable user messages as the inputs for
+   * this physical run attempt. This is dispatch identity, not native steer
+   * consumption. Never infer it from the latest prompt or a later callback.
+   */
+  bindNativeRunInputs(conversationId:string,runId:string,messageIds:readonly string[]):void {
+    const run=this.getRun(conversationId,runId);
+    if(!run||run.status!=="running")throw new Error("Native input binding requires the current running attempt.");
+    for(const messageId of new Set(messageIds)){
+      const message=this.getMessage(conversationId,messageId);
+      if(!message||message.role!=="user"||message.status==="cancelled"||message.status==="failed")
+        throw new Error("Native input binding requires an accepted user message.");
+      const key="runtime:dispatch-input:"+stableHash([conversationId,runId,messageId]);
+      this.appendRuntime({conversationId,eventId:key,sourceEventKey:key,type:"run.input_appended",
+        runId,turnId:run.turnId,messageId,occurredAt:run.startedAt??new Date().toISOString(),
+        payload:{reason:"native.dispatch.input",messageId}});
+    }
+  }
+
+  /** A physical run can use its own turn_id. Resolve by the explicit immutable
+   * input receipt, not by timestamp, text, adjacency, or latest thread run. Each
+   * retry/phase records its own actual dispatch. An unrelated later run cannot
+   * replace the previously bound input's identity. */
+  runForAcceptedInput(conversationId:string,messageId:string):ConversationRun|undefined {
+    const message=this.getMessage(conversationId,messageId);
+    if(!message||message.role!=="user"||message.status==="cancelled"||message.status==="failed")return;
+    const row=this.db.prepare(`SELECT e.run_id FROM conversation_events_v2 e
+      JOIN conversation_runs_v2 r ON r.conversation_id=e.conversation_id AND r.run_id=e.run_id
+      WHERE e.conversation_id=? AND e.message_id=? AND e.type='run.input_appended'
+        AND json_extract(e.payload_json,'$.reason')='native.dispatch.input'
+        AND json_extract(e.payload_json,'$.messageId')=?
+      ORDER BY e.seq DESC LIMIT 1`).get(conversationId,messageId,messageId) as {run_id:string}|undefined;
+    return row?this.getRun(conversationId,row.run_id):this.getRunForTurn(conversationId,message.turnId);
+  }
+
+  /**
    * Recover a late runtime event's Eco run from an already persisted provider
    * event in the same Codex turn. The in-memory lifecycle can clear the active
    * attempt before a terminal item notification arrives, so the event itself

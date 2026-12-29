@@ -622,12 +622,11 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
           ...(input.runtimeConfig ? { runtimeConfig: input.runtimeConfig } : {}),
         };
         conversations.saveThread(thread);
-        if (options.realTaskMessages && options.assistantKind === "work") {
+        const first=options.realTaskMessages && options.assistantKind === "work"?
           conversations.conversationV2().sendMessage({
             principalId: "owner", conversationId: thread.id, clientCommandId: randomUUID(), text: input.prompt,
-          });
-        }
-        return { thread };
+          }):undefined;
+        return { thread,...(first?{messageId:first.messageId}:{}) };
       }
       if (channel === IPC_CHANNELS.threadUpdateRuntimeConfig) {
         const { threadId, runtimeConfig } = args[0] as { threadId: string; runtimeConfig: NonNullable<ThreadStartRequest["runtimeConfig"]> };
@@ -5340,9 +5339,10 @@ test("v3 project Bus uses existing native thread:start, queues conflicting direc
     expect(operator.topics.readExecutionFacts(second.id,topic.id,auth)).toHaveLength(0);
     const v2=f.conversations.conversationV2();
     const request=v2.getMessage(firstNative,v2.latestUserMessageId(firstNative)!)!;
-    const recordRun=(runId:string,turnId:string,complete:boolean)=>{
+    const recordRun=(runId:string,turnId:string,complete:boolean,bind=false)=>{
       const event={conversationId:firstNative,runId,turnId,occurredAt:new Date().toISOString()};
       v2.appendRuntime({...event,type:"run.started",eventId:randomUUID(),payload:{status:"running"}});
+      if(bind)v2.bindNativeRunInputs(firstNative,runId,[request.messageId]);
       if(complete){
         v2.appendRuntime({...event,type:"message.created",eventId:randomUUID(),messageId:"reply-"+runId,payload:{role:"assistant",channel:"answer",status:"final",body:"真正确认修复"}});
         v2.appendRuntime({...event,type:"run.completed",eventId:randomUUID(),payload:{status:"completed"}});
@@ -5353,7 +5353,11 @@ test("v3 project Bus uses existing native thread:start, queues conflicting direc
     await f.service.taskChanged(firstNative);
     expect(operator.topics.readExecutionFacts(first.id,topic.id,auth)[0]?.state).not.toBe("succeeded");
     expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(1);
-    recordRun("actual-native-run",request.turnId,true);
+    recordRun("actual-native-run","physical-native-attempt",true,true);
+    // A later unrelated physical run must not replace a proven input binding.
+    recordRun("later-unrelated-run","unrelated-later-turn",true);
+    expect(v2.latestRun(firstNative)?.runId).toBe("later-unrelated-run");
+    expect(v2.runForAcceptedInput(firstNative,request.messageId)?.runId).toBe("actual-native-run");
     await f.service.taskChanged(firstNative);
     expect(operator.topics.readExecutionFacts(first.id,topic.id,auth)[0]?.state).toBe("succeeded");
     expect(operator.topics.listWorkItems(topic.id,auth).find(i=>i.id===first.id)?.businessState).toBe("awaiting_review");
@@ -5364,8 +5368,9 @@ test("v3 project Bus uses existing native thread:start, queues conflicting direc
     expect(operator.topics.readExecutionFacts(second.id,topic.id,auth)).toHaveLength(1);
     const secondNative=f.service.store.state.taskIds.find(id=>id!==firstNative)!;
     const secondRequest=v2.getMessage(secondNative,v2.latestUserMessageId(secondNative)!)!;
-    const secondEvent={conversationId:secondNative,runId:"second-native-terminal",turnId:secondRequest.turnId,occurredAt:new Date().toISOString()};
+    const secondEvent={conversationId:secondNative,runId:"second-native-terminal",turnId:"second-native-physical-turn",occurredAt:new Date().toISOString()};
     v2.appendRuntime({...secondEvent,type:"run.started",eventId:randomUUID(),payload:{status:"running"}});
+    v2.bindNativeRunInputs(secondNative,secondEvent.runId,[secondRequest.messageId]);
     v2.appendRuntime({...secondEvent,type:"run.completed",eventId:randomUUID(),payload:{status:"completed"}});
     f.conversations.updateThread(secondNative,{status:"completed",message:""});
     await f.service.taskChanged(secondNative);

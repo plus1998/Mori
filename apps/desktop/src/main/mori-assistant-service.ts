@@ -4427,9 +4427,11 @@ export class MoriAssistantService {
       const effect={actionKey:attempt.busMessageId,payload:{project,prompt:c.body,core:input.coreKind,revision:item.specRevision}};
       const prior=bus.executionResources.beginEffect(lease,effect);
       if(prior.disposition!=="execute")return {state:"unknown",detail:"原项目会话请求待核对。"};
-      const result=await this.deps.invoke("thread:start",[{...input,workspacePath:project}],origin.source==="wechat"?"wechat":undefined) as {thread:ThreadSummary};
+      const result=await this.deps.invoke("thread:start",[{...input,workspacePath:project}],origin.source==="wechat"?"wechat":undefined) as {thread:ThreadSummary;messageId?:string};
       if(!result.thread?.id)throw new Error("工作会话创建未获原生回执。");
-      const native=result.thread,requestId=this.deps.conversations.conversationV2().latestUserMessageId(native.id);
+      const native=result.thread,requestId=result.messageId;
+      if(!requestId||this.deps.conversations.conversationV2().getMessage(native.id,requestId)?.role!=="user")
+        throw new Error("工作会话已创建但首条消息原生身份待核对，未自动重发。");
       const executionKey="thread:"+native.id+":"+item.specRevision+":"+attempt.busMessageId;
       this.store.state.topicProjectExecutions??={};
       this.store.state.topicProjectExecutions[native.id]={origin,executionKey,attempt:attempt.busMessageId,lease,...(requestId?{requestId}:{})};
@@ -4474,9 +4476,9 @@ export class MoriAssistantService {
     if(!entry)return;
     const w=entry.origin.topicWork!,bus=this.sessionBus;
     const v2=this.deps.conversations.conversationV2();
-    const run=v2.latestRun(thread.id);
     const message=entry.requestId?v2.getMessage(thread.id,entry.requestId):undefined;
-    if(!run||!message||run.turnId!==message.turnId||run.versionSeq<message.createdSeq)return;
+    const run=message?v2.runForAcceptedInput(thread.id,message.messageId):undefined;
+    if(!run||!message||run.versionSeq<message.createdSeq)return;
     const state:TopicExecutionState=run.status==="completed"&&thread.status==="completed"?"succeeded":
       run.status==="cancelled"?"cancelled":run.status==="failed"?"failed":thread.status==="blocked"||thread.status==="awaiting_plan"?"blocked":"running";
     if(state==="succeeded"||state==="cancelled"){
@@ -6685,6 +6687,10 @@ export class MoriAssistantService {
       key: "thread:" + thread.id, threadId: thread.id, status: thread.status, projectPath: thread.workspacePath,
       ...(tree ? { worktreePath: tree.worktreePath, branch: tree.branchName } : {}),
     };
+  }
+
+  hasTopicProjectExecution(id:string):boolean {
+    return !!this.store.state.topicProjectExecutions?.[id];
   }
 
   async taskChanged(id: string): Promise<void> {

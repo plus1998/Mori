@@ -2731,6 +2731,8 @@ export interface ThreadUpdateRuntimeConfigRequest {
 
 export interface ThreadStartResult {
   thread: ThreadSummary;
+  /** Exact accepted first user message, never the latest message after dispatch. */
+  messageId?: string;
 }
 
 export interface ThreadContinueResult {

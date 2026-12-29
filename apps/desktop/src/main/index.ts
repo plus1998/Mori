@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { sendGitInput } from "./git-stdin";
 import { QuotaPoolStore } from "./quota-pool-store";
 import type { QuotaPoolsState } from "../shared/quota-pool";
@@ -2739,6 +2740,11 @@ interface ThreadCoreStartRunInput {
   attachments?: PromptImageAttachment[];
   roleRoutes: readonly RuntimeRoleRouteConfig[];
 }
+
+// Host dispatch context is carried only across the native call begun for those
+// exact accepted messages. Each continuation supplies its own context, even
+// when empty; it cannot inherit a previous turn's prompt from another task.
+const nativeDispatchInputs=new AsyncLocalStorage<{threadId:string;messageIds:readonly string[]}>();
 
 const threadRuntimeCoordinator = new ThreadRuntimeCoordinator<
   ThreadCoreStartRunInput,
@@ -18896,6 +18902,9 @@ function runThreadRequestOnce(
     phase,
     runOnce: (context) => {
       planAttemptId = context.runAttemptId;
+      const input=nativeDispatchInputs.getStore();
+      if(input?.threadId===threadId&&input.messageIds.length)
+        conversationStore.conversationV2().bindNativeRunInputs(threadId,context.runAttemptId,input.messageIds);
       // Member turns launched from their own conversation use this same lifecycle.
       // The observer shares the dispatch lock, so do not await it from a host start.
       void multiAgentsService?.memberAttemptStarted(threadId, context.runAttemptId).catch((error) => {
@@ -23159,10 +23168,11 @@ async function startNewThread(
         throw new Error("这条 Codex 发送请求已被用于另一份配置；不会改变原会话。");
       const existing = conversationStore.getThread(prior.threadId);
       if (!existing) throw new Error("原 Codex 请求对应的对话已删除；不会自动重发。");
-      return { thread: existing };
+      return { thread: existing, ...(prior.messageId?{messageId:prior.messageId}:{}) };
     }
   }
   let firstMessageId: string | undefined;
+  let initialMessageId:string|undefined;
   // One local transaction owns the new conversation, frozen project revision,
   // accepted text/imageRefs and the stable Codex turn intent. It does not send.
   conversationStore.saveThread(thread, (db) => {
@@ -23226,6 +23236,7 @@ async function startNewThread(
       firstMessageId ? [firstMessageId] : scheduledAccepted ? [scheduledAccepted.messageId] : undefined,
       { finalizeAcceptedMessages: !firstDispatchId, ...(options.origin ? { origin: options.origin } : {}) },
     );
+    initialMessageId=recorded.messageIds[0];
     const attachmentsForRuntime = await loadPromptAttachmentsForRuntime(
       recorded.storedAttachments ?? (firstDispatchId ? sealedInitialAttachments : attachmentsForHandOff),
     );
@@ -23252,7 +23263,7 @@ async function startNewThread(
       if (coreKind !== "acp" && !options.scheduled && !usesChatGptLogin(thread)) {
         scheduleThreadTitleSummary(thread.id);
       }
-      void threadRuntimeCoordinator
+      void nativeDispatchInputs.run({threadId:thread.id,messageIds:recorded.messageIds},()=>threadRuntimeCoordinator
         .start(coreKind, {
           ...(options.origin ? { deliveryHint: deliveryHint(options.origin, false) } : {}),
           thread,
@@ -23265,7 +23276,7 @@ async function startNewThread(
           ...(canAuthorizeSubagent ? { projectSubagentUserText: prompt,
             ...(projectSubagentPickedRoleId ? { projectSubagentPickedRoleId } : {}),
             ...(projectSubagentPickedRoleIds ? { projectSubagentPickedRoleIds } : {}) } : {}),
-        })
+        }))
         .catch((error) => {
           if (firstDispatchId) settleCodexLoginDispatch(firstDispatchId, thread.id);
           conversationStore.failQueuedPlanExecution(thread.id, errorMessage(error));
@@ -23274,7 +23285,7 @@ async function startNewThread(
         });
     }
 
-    return { thread };
+    return { thread, ...(initialMessageId?{messageId:initialMessageId}:{}) };
   } catch (error) {
     if (firstDispatchId) {
       settleCodexLoginDispatch(firstDispatchId, thread.id);
@@ -23283,7 +23294,8 @@ async function startNewThread(
       publishPlanExecutionChanges(thread.id);
       // After local acceptance the caller stays on this same conversation,
       // rather than restoring a landing draft and opening a second thread.
-      return { thread: conversationStore.getThread(thread.id) ?? thread };
+      const acceptedMessageId=initialMessageId??firstMessageId;
+      return { thread: conversationStore.getThread(thread.id) ?? thread, ...(acceptedMessageId?{messageId:acceptedMessageId}:{}) };
     }
     conversationStore.failQueuedPlanExecution(thread.id, errorMessage(error));
     updateThread(thread.id, { status: "failed", message: errorMessage(error) });
@@ -23481,11 +23493,11 @@ async function startPreparedThreadContinuation(
     }
     // Queue recovery and immediate dispatch both use the exact accepted message, never the latest thread source.
     const hint = threadDeliveryHint(thread.id, input.v2AcceptedMessageIds?.[0], input.deliveryOrigin);
-    return await threadRuntimeCoordinator.continue(thread.coreKind, {
+    return await nativeDispatchInputs.run({threadId:thread.id,messageIds:input.v2AcceptedMessageIds??[]},()=>threadRuntimeCoordinator.continue(thread.coreKind!, {
       ...input,
       ...(hint ? { deliveryHint: hint } : {}),
       ...(currentTarget ? { rewindTarget: currentTarget } : {}),
-    });
+    }));
   } catch (error) {
     armedHandoff?.markFailed({ error });
     throw error;
@@ -29760,6 +29772,7 @@ function scheduleThreadRunProjectionUpdated(threadId: string, options?: { stream
 interface RecordedUserPromptResult {
   line?: ThreadActivityLine;
   storedAttachments?: PromptImageAttachment[];
+  messageIds: readonly string[];
 }
 
 async function recordUserPrompt(
@@ -29924,6 +29937,7 @@ async function recordUserPrompt(
   return {
     ...(resolvedLine ? { line: resolvedLine } : {}),
     ...(storedAttachments?.length ? { storedAttachments } : {}),
+    messageIds: acceptedIds.length?acceptedIds:precomputedV2MessageId?[precomputedV2MessageId]:[],
   };
 }
 
