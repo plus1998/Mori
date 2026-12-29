@@ -1775,7 +1775,32 @@ test("owner activity pending IPC opens and processes an exact non-selected deskt
     await act(owner,inst.id,command);
     expect(store.getCurrentWorkItem(a.item.id,a.auth)?.businessState).toBe("accepted");
     expect(service.store.state.currentThreadId).toBe(b.threadId);
-    await expect(Promise.resolve(act(owner,inst.id,command))).rejects.toThrow("原事项授权");
+    const done=await read(owner,inst.id,a.threadId,a.topic.id,a.item.id) as typeof at;
+    expect(done.topics[0]!.items[0]).toMatchObject({stage:"done",actions:[]});
+    await expect(Promise.resolve(act(owner,inst.id,command))).rejects.toThrow("事项状态已改变");
+    // The sidebar must preserve exact non-primary controls, not only reviews.
+    const received=inst.operator.store.createTopicWorkItem({topicId:a.topic.id,title:"收到的待跟进事项",objective:"整理计划",auth:a.auth,sourceKey:"received-synthetic",actionKey:"create"});
+    const dest=store.createTopic({scopeId:a.auth.scopeId,title:"同一范围的合法话题",auth:a.auth});
+    inst.operator.store.createTopicWorkItem({topicId:dest.id,title:"不得投影的另一个事项",objective:"仅此目的话题可见详情",auth:a.auth,sourceKey:"dest-only",actionKey:"create"});
+    store.updateWorkFollowUp({topicId:a.topic.id,itemId:received.id,expectedRevision:received.revision,expectedSpecRevision:received.specRevision,
+      nextFollowUpAt:"2030-01-01T00:00:00.000Z",sourceKey:"set-future",actionKey:"schedule",auth:a.auth});
+    const detail=await read(owner,inst.id,a.threadId,a.topic.id,received.id) as typeof at;
+    const receivedRow=detail.topics.find(t=>t.id===a.topic.id)!.items[0]!;
+    expect(receivedRow.stage).toBe("received");
+    expect(receivedRow.actions).toEqual(expect.arrayContaining(["revise","append","cancel_future","move"]));
+    expect(detail.topics.find(t=>t.id===dest.id)).toMatchObject({title:dest.title,summary:"",items:[]});
+    expect(JSON.stringify(detail)).not.toContain("不得投影的另一个事项");
+    const cancel={threadId:a.threadId,topicId:a.topic.id,itemId:received.id,expectedRevision:receivedRow.revision,expectedSpecRevision:receivedRow.specRevision,
+      commandId:"confirmed-future-only",action:"cancel_future"};
+    await act(owner,inst.id,cancel);
+    expect(inst.operator.store.getWorkItem(received.id)?.nextFollowUpAt).toBeUndefined();
+    const freshRow=(await read(owner,inst.id,a.threadId,a.topic.id,received.id) as typeof at).topics[0]!.items[0]!;
+    expect(freshRow.actions).not.toContain("cancel_future");
+    const move={...cancel,commandId:"confirmed-move",action:"move",expectedRevision:freshRow.revision,targetTopicId:dest.id};
+    await expect(Promise.resolve(act(owner,inst.id,{...move,targetTopicId:b.topic.id}))).rejects.toThrow("事项状态已改变");
+    await act(owner,inst.id,move);
+    expect(store.getCurrentWorkItem(received.id,a.auth)?.topicId).toBe(dest.id);
+    expect(service.store.state.currentThreadId).toBe(b.threadId);
     const stale=await make("授权变化事项");
     const staleView=await read(owner,inst.id,stale.threadId,stale.topic.id,stale.item.id) as import("../src/shared/assistant-topic-activity").TopicActivityView;
     const seen=staleView.topics[0]!.items[0]!;

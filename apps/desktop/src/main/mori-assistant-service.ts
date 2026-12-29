@@ -4513,7 +4513,7 @@ export class MoriAssistantService {
     return this.desktopAuthority(threadId);
   }
 
-  getDesktopTopicAuthority(threadId:string,allowSidebar=false): TopicAuthority | undefined {
+  getDesktopTopicAuthority(threadId:string,allowSidebar=false,readHistory=false): TopicAuthority | undefined {
     const store=this.topicStore;
     if ((!allowSidebar&&this.store.state.currentThreadId!==threadId) || !store?.getTopicScopeForThread(threadId)) return;
     const auth=this.existingDesktopTopicAuthority(threadId);
@@ -4523,7 +4523,7 @@ export class MoriAssistantService {
     // and stale grants never become a new owner authorization.
     const binding=store.topicSessionByThread(threadId);
     const current=binding&&store.currentSession(binding.topicId,auth);
-    if(!binding||binding.state!=="current"||current?.threadId!==threadId||
+    if(!binding||(!readHistory&&(binding.state!=="current"||current?.threadId!==threadId))||
       binding.principalId!==auth.principalId||binding.authorityVersion!==auth.authorityVersion||
       binding.contextFingerprint!==auth.contextFingerprint)return;
     return auth;

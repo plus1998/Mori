@@ -13,7 +13,7 @@ import type { OperatorStore } from "./operator-store";
 
 /** Only the authenticated desktop host resolves authority. No IPC or model may supply one. */
 interface ActivityRuntime {
-  getDesktopTopicAuthority(threadId: string,allowSidebar?:boolean): TopicAuthority | undefined;
+  getDesktopTopicAuthority(threadId: string,allowSidebar?:boolean,readHistory?:boolean): TopicAuthority | undefined;
   getDesktopWorkItemControls(threadId: string, topicId: string, itemId: string,allowSidebar?:boolean): TopicActivityRuntimeFacts;
   controlWorkItem(command: TopicActivityCommand,allowSidebar?:boolean): Promise<unknown>;
 }
@@ -113,7 +113,7 @@ export function listTopicActivity(
   exactSidebarItem?:{topicId:string;itemId:string},
 ): TopicActivityView {
   const allowSidebar=!!exactSidebarItem;
-  const auth = service.getDesktopTopicAuthority(threadId,allowSidebar);
+  const auth = service.getDesktopTopicAuthority(threadId,allowSidebar,allowSidebar);
   if (!auth) {
     if(allowSidebar)throw Error("原事项授权已改变，请重新打开。");
     return {topics:[]};
@@ -123,7 +123,9 @@ export function listTopicActivity(
     topic:e.topic,items:e.items.filter(item=>item.id===exactSidebarItem.itemId&&store.topics.canReadWorkItemEvidence(item.id,e.topic.id,auth))
   })).filter(e=>e.items.length):all;
   if(allowSidebar&&!catalog.length)throw Error("原事项授权已改变，请重新打开。");
-  return {
+  const editableSidebar=allowSidebar&&!!service.getDesktopTopicAuthority(threadId,true);
+  const moveNames=new Map<string,string>();
+  const result:TopicActivityView={
     topics: catalog.map(({ topic, items }) => ({
       id: topic.id,
       title: topic.title,
@@ -144,8 +146,8 @@ export function listTopicActivity(
         const reviewed = store.topics.readReviewResult(item.id, topic.id, auth);
         const row = activityItem(item, facts, reviewed ? { ...runtime, result: reviewed } : runtime, detail);
         const candidates =
-          topic.lifecycle === "open"
-            ? catalog
+          topic.lifecycle === "open" && (!allowSidebar||(!detail?.item.parentId&&!detail?.children.length))
+            ? all
                 .filter(
                   ({ topic: t }) =>
                     t.id !== topic.id &&
@@ -155,15 +157,31 @@ export function listTopicActivity(
                 )
                 .map((e) => e.topic.id)
             : [];
-        if (!allowSidebar&&candidates.length) {
+        if (candidates.length) {
           row.actions.push("move");
           row.moveTargets = candidates;
         }
         if (detail?.item.nextFollowUpAt) row.actions.push("cancel_future");
+        if(allowSidebar){
+          if(!editableSidebar||topic.lifecycle!=="open"||row.stage==="historical")row.actions=[];
+          else if(row.stage==="done"||item.businessState==="cancelled")row.actions=row.actions.filter(a=>a==="cancel_future");
+          else if(row.stage==="reconcile")row.actions=row.actions.filter(a=>a==="recover"||a==="cancel_future");
+          if(row.actions.includes("move")){
+            for(const destination of all.filter(e=>candidates.includes(e.topic.id)&&store.topics.canReadTopicContent(e.topic.id,auth)))
+              moveNames.set(destination.topic.id,destination.topic.title);
+            row.moveTargets=candidates.filter(id=>moveNames.has(id));
+            if(!row.moveTargets.length)row.actions=row.actions.filter(a=>a!=="move");
+          }
+          if(!row.actions.includes("move"))delete row.moveTargets;
+          if(!row.actions.length)delete row.decision;
+        }
         return row;
       }),
     })),
   };
+  // Only names of authorized destinations; never their summaries or items.
+  if(allowSidebar)for(const [id,title] of moveNames)result.topics.push({id,title,summary:"",open:true,items:[]});
+  return result;
 }
 
 export async function actOnTopicItem(
@@ -184,9 +202,15 @@ export async function actOnTopicItem(
     actionKey: command.action,
     auth,
   };
+  if(allowSidebar){
+    const target=listTopicActivity(store,service,command.threadId,{topicId:command.topicId,itemId:command.itemId})
+      .topics.find(t=>t.id===command.topicId)?.items[0];
+    if(!target?.actions.includes(command.action)||
+      (command.action==="move"&&!target.moveTargets?.includes(command.targetTopicId!)))
+      throw Error("事项状态已改变，请查看最新进度。");
+  }
   // Both methods are scoped, atomic and idempotent, including a receipt after the original move.
   if (command.action === "move") {
-    if(allowSidebar)throw Error("此待处理入口不更改话题归属。");
     if (
       !(
         store.topics.canReadWorkItemEvidence(command.itemId, command.topicId, auth) ||

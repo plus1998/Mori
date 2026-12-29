@@ -6,6 +6,7 @@ import type { TopicActivityCommand,TopicActivityControl,TopicActivityItem,TopicA
 import type { PendingActivityApproval,PendingActivityApprovalCommand,PendingActivityApprovalResult,PendingActivityApprovalSnapshot } from "../shared/mori-activity-pending";
 import { SettingsButton,SettingsInput,SettingsSelect,SettingsTextarea } from "./components/SettingsControls";
 import { moriOperatorUiText as ui } from "./mori-ui-copy";
+import { stageText } from "./AssistantTopicActivity";
 import "./mori-activity-pending.css";
 
 type TopicPending={topicId:string;itemId:string;threadId?:string;topicTitle:string;title:string;stage:TopicActivityStage;platform?:string};
@@ -198,13 +199,14 @@ function ApprovalContent({entry,snapshot,stale,busy,onSubmit,notice}:{
 
 const topicActionLabels:Partial<Record<TopicActivityControl,string>>={
   approve:"仅允许此次操作",reject:"拒绝此次操作",answer:"提交回答",review:"确认验收通过",append:"补充要求",
-  revise:"修订事项目标",recover:"核对后恢复",resume:"继续事项",stop:"停止当前工作",cancel_future:"取消后续跟进",
+  revise:"修订事项目标",recover:"核对后恢复",resume:"继续事项",stop:"停止当前工作",cancel_future:"取消后续跟进",move:"更正所属话题",
 };
 function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:string;row:TopicPending;busy:boolean;onBusyChange:(b:boolean)=>void}){
   const [data,setData]=useState<TopicActivityView>();
   const [error,setError]=useState(""),[notice,setNotice]=useState("");
   const [selection,setSelection]=useState<{action:TopicActivityControl;revision:number;specRevision:number;token?:string}>();
   const [text,setText]=useState("");
+  const [destination,setDestination]=useState("");
   const serial=useRef(0),inflight=useRef(false),attempt=useRef<{shape:string;commandId:string}|undefined>(undefined);
   const live=useRef(true);
   const reload=useCallback(async()=>{
@@ -218,13 +220,13 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
     }
   },[assistantId,row.threadId,row.topicId,row.itemId]);
   useEffect(()=>{
-    live.current=true;void reload();
-    const queue=()=>void reload();
+    live.current=true;void reload();let timer:number|undefined;
+    const queue=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>void reload(),100);};
     const off=window.eco?.onMoriOperatorChanged?.(id=>{if(!id||id===assistantId)queue();});
     const offA=window.eco?.onMoriAssistantsChanged?.(e=>{if(e.assistantId===assistantId)queue();});
     const offC=window.eco?.onMoriAssistantChanged?.(queue);
     window.addEventListener("focus",queue);
-    return()=>{live.current=false;++serial.current;off?.();offA?.();offC?.();window.removeEventListener("focus",queue);};
+    return()=>{live.current=false;++serial.current;window.clearTimeout(timer);off?.();offA?.();offC?.();window.removeEventListener("focus",queue);};
   },[assistantId,reload]);
   if(!row.threadId)return <div>
     <p>{natural(row.topicTitle)} · {natural(row.title)}</p>
@@ -232,52 +234,74 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
       row.platform==="wechat"?"请在原微信会话处理此事项，不能借用本机身份代为授权。":"原可处理会话暂不可核验，保留事项待核对。")}</p>
   </div>;
   const item=data?.topics.find(t=>t.id===row.topicId)?.items.find(i=>i.id===row.itemId);
-  const available=(i:TopicActivityItem)=>i.actions.filter(a=>topicActionLabels[a]&&
+  const destinations=data?.topics.filter(t=>item?.moveTargets?.includes(t.id))??[];
+  const available=(i:TopicActivityItem)=>i.actions.filter(a=>topicActionLabels[a]&&(a!=="move"||destinations.length>0)&&
     (!["approve","reject","answer"].includes(a)||!!i.decision?.token));
   const current=Boolean(item&&selection&&available(item).includes(selection.action)&&
     item.revision===selection.revision&&item.specRevision===selection.specRevision&&
     (!["approve","reject","answer"].includes(selection.action)||item.decision?.token===selection.token));
   const needsText=selection&&["answer","append","revise","recover"].includes(selection.action);
   const submit=async()=>{
-    if(!item||!selection||!current||!row.threadId||inflight.current||!window.eco)return;
+    if(!item||!selection||!current||!row.threadId||inflight.current||!window.eco||
+      (selection.action==="move"&&!destinations.some(t=>t.id===destination)))return;
     inflight.current=true;onBusyChange(true);setNotice("");setError("");
     const args:Omit<TopicActivityCommand,"commandId">={threadId:row.threadId,topicId:row.topicId,itemId:row.itemId,action:selection.action,
       expectedRevision:selection.revision,expectedSpecRevision:selection.specRevision,
-      ...(selection.token?{decisionToken:selection.token}:{}),...(needsText&&text.trim()?{text:text.trim()}:{})};
+      ...(selection.token?{decisionToken:selection.token}:{}),...(needsText&&text.trim()?{text:text.trim()}:{}),
+      ...(selection.action==="move"?{targetTopicId:destination}:{})};
     const shape=JSON.stringify(args);
     if(!attempt.current||attempt.current.shape!==shape)attempt.current={shape,commandId:crypto.randomUUID()};
     try{
       await window.eco.moriAssistantActOnSidebarTopicItem(assistantId,{...args,commandId:attempt.current.commandId});
       attempt.current=undefined;
-      if(live.current){setNotice(ui("已提交处理，请以实际更新后的事项状态为准。"));setSelection(undefined);setText("");}
+      if(live.current){setNotice(ui("已提交处理，请以实际更新后的事项状态为准。"));setSelection(undefined);setText("");setDestination("");}
     }catch{if(live.current)setNotice(ui("处理未获确认，请核对最新事项，勿重复猜测。"));}
     finally{inflight.current=false;if(live.current){onBusyChange(false);await reload();}}
   };
   return <>
     {item?<>
       <div className="mori-pending-context"><small>{ui("原话题")}</small><span>{natural(row.topicTitle)}</span></div>
-      <p><strong>{ui(stages[item.stage]??"事项状态已改变")}</strong></p>
+      <p><strong>{ui(stageText[item.stage]??"事项状态已改变")}</strong></p>
       {item.objective&&<p>{item.objective}</p>}{item.progress&&<p>{item.progress}</p>}
       {item.decision&&<section className="mori-pending-content"><h4>{item.decision.prompt}</h4>{item.decision.detail&&<pre>{item.decision.detail}</pre>}</section>}
+      {item.nextFollowUpAt&&<p>{ui("下次跟进")} · {new Date(item.nextFollowUpAt).toLocaleString()}</p>}
       {item.result&&<section className="mori-pending-content"><h4>{ui("实际结果")}</h4><pre>{item.result}</pre></section>}
       {item.files?.length? <details><summary>{ui("关联文件")} ({item.files.length})</summary>{item.files.map((f,i)=><p key={i}>{f}</p>)}</details>:null}
       {item.timeline.length>0&&<details><summary>{ui("进展记录")} ({item.timeline.length})</summary>{item.timeline.map((x,i)=><p key={i}>{x.summary}</p>)}</details>}
       {!selection&&<div className="mori-pending-actions">{available(item).map(a=><SettingsButton key={a} type="button" disabled={busy}
         variant={["approve","answer","review"].includes(a)?"primary":"secondary"}
         onClick={()=>{setNotice("");setSelection({action:a,revision:item.revision,specRevision:item.specRevision,
-          ...(["approve","reject","answer"].includes(a)&&item.decision?{token:item.decision.token}:{})});setText(a==="revise"?item.objective:"");}}>{ui(topicActionLabels[a]!)}</SettingsButton>)}</div>}
+          ...(["approve","reject","answer"].includes(a)&&item.decision?{token:item.decision.token}:{})});setText(a==="revise"?item.objective:"");setDestination("");}}>{ui(topicActionLabels[a]!)}</SettingsButton>)}</div>}
       {selection&&<div className="mori-pending-confirm">
         <p>{ui(topicActionLabels[selection.action]!)}</p>
         {needsText&&<SettingsTextarea rows={3} value={text} disabled={!current||busy} onChange={e=>setText(e.target.value)}/>}
+        {selection.action==="move"&&<><SettingsSelect value={destination} disabled={!current||busy} onChange={e=>setDestination(e.target.value)}>
+          <option value="">{ui("选择同一对话中的话题")}</option>{destinations.map(t=><option key={t.id} value={t.id}>{natural(t.title,"话题")}</option>)}
+        </SettingsSelect><small>{ui("只更正事项归属。原执行、历史和回复地址保持不变。")}</small></>}
+        {selection.action==="stop"&&<small>{ui("只停止这次工作，不取消后续跟进。已发生的操作不能由停止撤销。")}</small>}
+        {selection.action==="cancel_future"&&<small>{ui("不再触发此事项的后续跟进。正在进行的工作不会因此停止。")}</small>}
+        {selection.action==="recover"&&<small>{ui("请核对已经执行的操作；如果仍不确定，先不要恢复。")}</small>}
         {!current&&<p role="alert">{ui("事项已更新，请重新选择操作。")}</p>}
         <SettingsButton type="button" variant="secondary" disabled={busy} onClick={()=>{setSelection(undefined);setText("");}}>{ui("返回")}</SettingsButton>
-        <SettingsButton type="button" variant="primary" disabled={!current||busy||(!!needsText&&selection.action!=="recover"&&!text.trim())}
+        <SettingsButton type="button" variant="primary" disabled={!current||busy||(!!needsText&&selection.action!=="recover"&&!text.trim())||(selection.action==="move"&&!destinations.some(t=>t.id===destination))}
           onClick={()=>void submit()}>{ui("确认")}</SettingsButton>
       </div>}
     </>:!error&&!notice?<p role="status">{ui("正在读取原事项…")}</p>:null}
     {error&&<p role="alert" className="mori-pending-warning">{error}</p>}
     {notice&&<p role="status" className="mori-pending-notice">{notice}</p>}
   </>;
+}
+
+/** The same scoped activity detail is available from any legitimate item
+ * row, without navigating or activating its native conversation. */
+export function MoriActivityItemDialog(props:TopicPending&{assistantId:string;onClose:()=>void}){
+  return <ActivityItemScope key={props.assistantId+":"+props.topicId+":"+props.itemId+":"+props.threadId} {...props}/>;
+}
+function ActivityItemScope({assistantId,onClose,...row}:TopicPending&{assistantId:string;onClose:()=>void}){
+  const [busy,setBusy]=useState(false);
+  return <PendingDialog title={natural(row.title,"事项详情")} busy={busy} onClose={onClose}>
+    <TopicPendingContent assistantId={assistantId} row={row} busy={busy} onBusyChange={setBusy}/>
+  </PendingDialog>;
 }
 
 export interface MoriActivityPendingProps {
@@ -315,12 +339,13 @@ function ActivityPendingScope({assistantId,pendingInput,view,onOpenPrimaryPendin
     window.addEventListener("focus",queue);
     return()=>{live.current=false;++request.current;window.clearTimeout(timer);off?.();window.removeEventListener("focus",queue);};
   },[assistantId,reload]);
+  const initialSnapshot=useRef<PendingActivityApprovalSnapshot|undefined>(undefined);
   const rows=buildActivityPendingRows(snapshot,pendingInput,view);
   const choose=(row:PendingRow)=>{
     if(row.kind==="primary"){onOpenPrimaryPending();return;}
-    setNotice("");setSelected(row);
+    initialSnapshot.current=row.kind==="approval"?snapshot:undefined;setNotice("");setSelected(row);
   };
-  const close=()=>{if(!busy){setSelected(undefined);setNotice("");}};
+  const close=()=>{if(!busy){setSelected(undefined);setNotice("");initialSnapshot.current=undefined;}};
   const action=async(command:ScopeAction)=>{
     if(!selected||selected.kind!=="approval"||!snapshot||inflight.current||
       !snapshot.approvals.some(a=>a.kind===selected.entry.kind&&a.ref===selected.entry.ref&&a.token===selected.entry.token&&a.actionable))return;
@@ -334,9 +359,6 @@ function ActivityPendingScope({assistantId,pendingInput,view,onOpenPrimaryPendin
   };
   const selectedApproval=selected?.kind==="approval"?selected.entry:undefined;
   const stale=Boolean(selectedApproval&&!snapshot?.approvals.some(r=>r.kind===selectedApproval.kind&&r.ref===selectedApproval.ref&&r.token===selectedApproval.token));
-  const initialSnapshot=useRef<PendingActivityApprovalSnapshot|undefined>(undefined);
-  if(selectedApproval&&!initialSnapshot.current)initialSnapshot.current=snapshot;
-  if(!selected)initialSnapshot.current=undefined;
   return <>
     <PendingActivityList rows={rows} loading={loading} error={error} onSelect={choose} onReload={()=>void reload()}/>
     {selected&&<PendingDialog title={selected.title} busy={busy} onClose={close}>
