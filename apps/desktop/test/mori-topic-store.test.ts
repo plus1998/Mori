@@ -393,4 +393,52 @@ describe("persistent Topic catalog", () => {
     });
     expect(o.getWorkItem(item.id)?.nextFollowUpAt).toBeUndefined();
   });
+  test("new physical attempt of the same worker supersedes only confirmed old terminal facts", () => {
+    const { o, s, scope } = fixture();
+    const { sc, auth } = scope();
+    const t = s.createTopic({ scopeId: sc.id, title: "Retry", auth });
+    const item = o.createTopicWorkItem({
+      topicId: t.id,
+      title: "Research",
+      objective: "same goal",
+      auth,
+      sourceKey: "m",
+      actionKey: "create",
+    });
+    const base = { topicId: t.id, itemId: item.id, specRevision: 1, auth };
+    const first = { ...base, executionKey: "subtask:worker:run1:1", attempt: "run1" };
+    s.registerExecution({
+      ...first,
+      execution: { key: first.executionKey, status: "queued", subtaskId: "worker" },
+    });
+    s.recordExecution({ ...first, state: "running" });
+    const second = { ...base, executionKey: "subtask:worker:run2:1", attempt: "run2" };
+    expect(() =>
+      s.registerExecution({
+        ...second,
+        execution: { key: second.executionKey, status: "queued", subtaskId: "worker" },
+      }),
+    ).toThrow();
+    s.recordExecution({ ...first, state: "failed" });
+    s.registerExecution({
+      ...second,
+      execution: { key: second.executionKey, status: "queued", subtaskId: "worker" },
+    });
+    expect(
+      s.readExecutionFacts(item.id, t.id, auth).find((f) => f.executionKey === first.executionKey)
+        ?.superseded,
+    ).toBeTrue();
+    s.recordExecution({ ...second, state: "succeeded", receipt: { result: "actual result" } });
+    s.reviewWorkItem({
+      itemId: item.id,
+      topicId: t.id,
+      expectedSpecRevision: 1,
+      state: "accepted",
+      evidence: "verified latest result",
+      auth,
+      sourceKey: "review",
+      actionKey: "accept",
+    });
+    expect(o.getWorkItem(item.id)?.topicBusinessState).toBe("accepted");
+  });
 });
