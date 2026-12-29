@@ -5809,3 +5809,21 @@ test("v3 direct work crash gap recovers exact durable Main turn into one factual
     expect(f.operator.topics.pendingDirectWork()).toHaveLength(0);
   }finally{await f.close();}
 });
+
+test("v3 scheduled desktop recovery binds a fresh exact original scope without changing unrelated selected conversation",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const original=f.operator.topics.currentSession(f.topic.id,f.auth)!;
+    f.operator.topics.markSessionInterrupted(f.topic.id,original.generation,true);
+    await f.service.newSession();
+    await f.service.send("unrelated newly selected desktop chat","desktop","another-scope");
+    const selected=f.service.store.state.currentThreadId!;
+    expect(selected).not.toBe(f.threadId);
+    const target=await f.service.createScopedDesktopDecisionSession(f.auth,"original scheduled follow-up",f.topic.id);
+    expect(target).not.toBe(selected);
+    expect(target).not.toBe(f.threadId);
+    expect(f.service.store.state.currentThreadId).toBe(selected);
+    expect(f.operator.topics.currentSession(f.topic.id,f.auth)?.threadId).toBe(target);
+    expect(f.operator.topics.getTopicScopeForThread(target)?.id).toBe(f.auth.scopeId);
+  }finally{await f.close();}
+});
