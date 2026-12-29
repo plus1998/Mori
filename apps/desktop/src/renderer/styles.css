@@ -5702,6 +5702,7 @@ button.sidebar-settings-meta {
 }
 
 .follow-up-bundle {
+  flex-shrink: 0;
   border: 1px solid color-mix(in srgb, var(--follow-up-card-text) 13%, transparent);
   background: color-mix(in srgb, var(--follow-up-card-text) 4%, transparent);
   border-radius: 10px;
