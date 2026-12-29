@@ -65,6 +65,22 @@ export interface TopicActivityGroup {
   open: boolean;
   items: TopicActivityItem[];
 }
+/** Minimum read view for an original project thread; key is an opaque stale-binding guard, not authority. */
+export interface BoundProjectGoal {
+  bindingKey: string;
+  topicTitle: string;
+  title: string;
+  objective: string;
+  revision: number;
+  specRevision: number;
+}
+export interface ProjectGoalRevision {
+  bindingKey: string;
+  expectedRevision: number;
+  expectedSpecRevision: number;
+  commandId: string;
+  text: string;
+}
 export interface TopicActivityView {
   topics: TopicActivityGroup[];
 }

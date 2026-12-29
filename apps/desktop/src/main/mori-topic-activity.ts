@@ -1,6 +1,7 @@
 import type { AssistantWorkItemDetail } from "../shared/im-operator";
 import type { TopicAuthority, TopicExecutionState, TopicWorkItem } from "../shared/mori-topic";
 import type {
+  BoundProjectGoal,
   TopicActivityCommand,
   TopicActivityRuntimeFacts,
   TopicActivityItem,
@@ -201,4 +202,38 @@ export async function actOnTopicItem(
   )
     throw new Error("原问题或审批已失效。");
   await service.controlWorkItem(command);
+}
+
+/** Re-resolve the exact native binding for each write, then use the same original desktop CAS and bus.
+ * No renderer-provided assistant, topic, item, recipient, or principal can select the target. */
+export async function reviseBoundProjectGoal(
+  store: OperatorStore,
+  service: ActivityRuntime & {
+    getDesktopProjectTopicBinding(projectThreadId: string):
+      | {
+          threadId: string;
+          topicId: string;
+          itemId: string;
+          view: BoundProjectGoal;
+        }
+      | undefined;
+  },
+  projectThreadId: string,
+  input: unknown,
+) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw Error("请核对事项内容。");
+  const request = input as Record<string, unknown>;
+  const current = service.getDesktopProjectTopicBinding(projectThreadId);
+  if (!current || current.view.bindingKey !== request.bindingKey) throw Error("事项关联已改变，请重新打开。");
+  const { threadId, topicId, itemId } = current;
+  await actOnTopicItem(store, service, {
+    threadId,
+    topicId,
+    itemId,
+    action: "revise",
+    text: request.text,
+    expectedRevision: request.expectedRevision,
+    expectedSpecRevision: request.expectedSpecRevision,
+    commandId: request.commandId,
+  });
 }

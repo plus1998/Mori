@@ -1,6 +1,6 @@
 import { currentAssistantSettingsInput } from "./mori-retired-settings";
 import { readQueueControl, readQueueEdit, readQueueReorder } from "../shared/mori-queue-control";
-import { actOnTopicItem, listTopicActivity } from "./mori-topic-activity";
+import { actOnTopicItem, listTopicActivity, reviseBoundProjectGoal } from "./mori-topic-activity";
 import { MoriCollaborationCoordinator, type MoriCollaborationRequest, type MoriCollaborationBus } from "./mori-collaboration";
 import { knowledgeLines } from "./operator-knowledge-service";
 import fs from "node:fs";
@@ -1599,6 +1599,17 @@ export class MoriAssistantManager {
       const inst = this.requireInstance(typeof assistantId === "string" ? assistantId : undefined);
       await inst.service.saveSettings(currentAssistantSettingsInput(value, inst.service.settings));
       return inst.service.snapshot();
+    });
+    this.handle(M.projectTopicGoal, (projectThreadId) => {
+      if (typeof projectThreadId !== "string" || !projectThreadId || projectThreadId.length>256) return null;
+      const inst=this.getInstance(this.registry.getActiveAssistantId());
+      return inst?.service.getDesktopProjectTopicBinding(projectThreadId)?.view ?? null;
+    });
+    this.handle(M.reviseProjectTopicGoal, async (projectThreadId, value) => {
+      if (typeof projectThreadId !== "string" || !projectThreadId || projectThreadId.length>256) throw Error("事项关联已改变，请重新打开。");
+      const inst=this.getInstance(this.registry.getActiveAssistantId());
+      if (!inst) throw Error("事项关联已改变，请重新打开。");
+      await reviseBoundProjectGoal(inst.operator.store,inst.service,projectThreadId,value);
     });
     this.handle(M.topicActivity, (id, threadId) => {
       if (typeof id !== "string" || !id || typeof threadId !== "string" || !threadId) throw new Error("请选择助理和对话。");

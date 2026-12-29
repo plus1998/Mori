@@ -23,3 +23,5 @@ fieldset.mori-op-wizard-field:has(.ma-config){min-inline-size:0;border:0;margin:
 .ma-text,.ma-decision pre{white-space:pre-wrap;overflow-wrap:anywhere}.ma-decision,.ma-item-control,.ma-result{padding:8px 10px;background:var(--ma-tint);border-radius:8px}.ma-decision pre{font:inherit;max-height:120px;overflow:auto}
 .ma-actions{justify-content:flex-end;flex-wrap:wrap;gap:5px}.ma-timeline{margin:4px 0;padding-left:18px}.ma-empty{padding:8px 12px}.ma-panel summary{cursor:pointer}
 @container(max-width:460px){.ma-fields{grid-template-columns:minmax(0,1fr)}.ma-config-section{padding:12px}.ma-task{padding-inline:3px}.ma-task-body{margin-inline:3px}}
+.ma-project-goal{margin:4px 12px;min-width:0}.ma-project-goal>button{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.ma-project-goal form{display:grid;gap:6px;padding:6px 10px;border:1px solid var(--border);border-radius:8px}.ma-project-goal form div{display:flex;justify-content:flex-end;gap:5px}

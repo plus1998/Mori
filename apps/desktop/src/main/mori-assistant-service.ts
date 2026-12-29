@@ -4739,6 +4739,39 @@ export class MoriAssistantService {
     void accepted.completion.catch(()=>{});
     return {state:"queued"};
   }
+  /** A local project tab is not itself a grant to its dispatching conversation. */
+  getDesktopProjectTopicBinding(projectThreadId: string) {
+    const selected = this.store.state.currentThreadId;
+    const store = this.topicStore;
+    if (!this.settings.enabled || !store || !selected || !projectThreadId) return;
+    const native = this.deps.conversations.getThread(projectThreadId);
+    const record = this.store.state.topicProjectExecutions?.[projectThreadId];
+    const work = record?.origin.topicWork;
+    if (!native || !record || !work || !this.projects().includes(path.resolve(native.workspacePath))) return;
+    // Only a *currently selected* desktop owner's grant can disclose or revise this business goal.
+    // Never accept a project ID, workspace path, or a historical authority envelope as that grant.
+    const auth = this.getDesktopTopicAuthority(selected);
+    if (!auth || this.topicPermissionKey(auth) !== this.topicPermissionKey(work.auth)) return;
+    try {
+      const item = store.getCurrentWorkItem(work.itemId, auth);
+      if (!item || !store.canReadWorkItemEvidence(item.id, item.topicId, auth) ||
+          ["cancelled", "legacy_closed"].includes(item.businessState) || this.projectForItem(item, auth)?.id !== native.id) return;
+      const topic = store.getTopic(item.topicId, auth);
+      const sub = store.getReplySubscription(work.subscriptionId, auth);
+      const scope = store.getScope(auth.scopeId);
+      if (topic.lifecycle !== "open" || sub.itemId !== item.id || sub.address.platform !== "desktop" ||
+          sub.address.channelId !== this.assistantId || sub.address.chatId !== scope?.chatId ||
+          sub.address.threadKey !== scope.threadKey) return;
+      const actual = store.readExecutionFacts(item.id, item.topicId, auth).some(f =>
+        f.executionKey === record.executionKey && f.attempt === record.attempt && !f.superseded);
+      if (!actual || !this.getDesktopWorkItemControls(selected, topic.id, item.id).actions.includes("revise")) return;
+      const bindingKey = createHash("sha256").update(JSON.stringify([this.assistantId, native.id,
+        item.id, topic.id, this.topicPermissionKey(auth), record.executionKey])).digest("hex");
+      return { threadId:selected, topicId:topic.id, itemId:item.id, view:{ bindingKey,
+        topicTitle:topic.title, title:item.title, objective:item.objective, revision:item.revision, specRevision:item.specRevision } };
+    } catch { return; }
+  }
+
   private projectForItem(item:TopicWorkItem,auth:TopicAuthority) {
     for(const [id,record] of Object.entries(this.store.state.topicProjectExecutions??{}).reverse()){
       const work=record.origin.topicWork;

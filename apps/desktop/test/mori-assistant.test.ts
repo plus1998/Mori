@@ -5606,3 +5606,65 @@ test("v3 background result wakes original authorized body and only the body send
     expect(f.operator.topics.getCurrentWorkItem(item.id,auth)?.businessState).toBe("awaiting_review");
   }finally{await f.close();}
 },35000);
+
+test("v3 original desktop project and assistant card revise one authorized goal with the same CAS", async () => {
+  const f=await fixture({assistantKind:"work",realTaskMessages:true});
+  const operator=new OperatorStore(":memory:",{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
+  const {SessionMessageStore}=await import("../src/main/session-message-store");
+  const {SessionMessageBus}=await import("../src/main/session-message-bus");
+  const {MoriAssistantInbox}=await import("../src/main/mori-assistant-inbox");
+  const {reviseBoundProjectGoal,actOnTopicItem}=await import("../src/main/mori-topic-activity");
+  const bus=new SessionMessageBus(new SessionMessageStore(f.db),{
+    listThreads:()=>[],getThread:()=>undefined,getThreadLiveState:()=>({busy:false,awaitingUser:false}),
+    spawnThread:async()=>{throw Error("Wrong native path");},deliverToThread:async()=>{throw Error("Wrong native path");},notifyChanged:()=>{}
+  });
+  try {
+    f.service.topicStore=operator.topics;
+    f.service.inbox=new MoriAssistantInbox(f.db);
+    f.service.createTopicWorkItem=x=>operator.createTopicWorkItem(x);
+    f.service.attachSessionBus(bus);
+    const project=await fs.realpath(await temp());
+    f.service["deps"].desktopProjects=()=>[{path:project,name:"隔离测试项目"}];
+    await f.service.send('mcp-tool:'+JSON.stringify({name:"mori_topic_select",args:{title:"开发工作",actionKey:"select-first"}}),"desktop","project-owner");
+    const thread=f.service.store.state.currentThreadId!;
+    const auth=f.service.getDesktopTopicAuthority(thread)!;
+    const topic=operator.topics.catalog(auth.scopeId,auth)[0]!.topic;
+    const item=operator.createTopicWorkItem({topicId:topic.id,title:"修正提示",objective:"核对当前提示",sourceKey:"p1",actionKey:"one",auth});
+    const args={projectPath:project,workItemId:item.id,actionKey:"start",prompt:"核对提示",coreKind:"pi",providerId:"custom",modelId:"custom-model",useWorktree:false};
+    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_task",args}),"desktop","project-dispatch",[],{targetThreadId:thread,topicAuthority:auth,topicId:topic.id});
+    const native=f.service.store.state.taskIds[0]!;
+    const binding=f.service.getDesktopProjectTopicBinding(native);
+    expect(binding?.view.title).toBe(item.title);
+    expect(binding?.view.objective).toBe("核对当前提示");
+    expect(f.service.getDesktopProjectTopicBinding("unrelated-project-thread")).toBeUndefined();
+    const seen=binding!.view;
+    const shared={expectedRevision:seen.revision,expectedSpecRevision:seen.specRevision,text:"同时核对英文提示"};
+    const wrong={...shared,bindingKey:"another-binding",commandId:randomUUID()};
+    await expect(reviseBoundProjectGoal(operator,f.service,native,wrong)).rejects.toThrow("事项关联已改变");
+    // Both entry points observed the same revision. Only one objective can win, and the native project receives it once.
+    const results=await Promise.allSettled([
+      reviseBoundProjectGoal(operator,f.service,native,{...shared,bindingKey:seen.bindingKey,commandId:randomUUID()}),
+      actOnTopicItem(operator,f.service,{...shared,itemId:item.id,topicId:topic.id,threadId:thread,action:"revise",text:"另一个过期目标",commandId:randomUUID()})
+    ]);
+    expect(results.map(r=>r.status)).toEqual(["fulfilled","rejected"]);
+    const latest=operator.topics.getCurrentWorkItem(item.id,auth)!;
+    expect(latest.specRevision).toBe(2);
+    expect(latest.objective).toBe(shared.text);
+    expect(operator.topics.listWorkItems(topic.id,auth)).toHaveLength(1);
+    const v2=f.conversations.conversationV2();
+    expect(f.db.prepare("SELECT status FROM session_messages WHERE meta_kind='endpoint.append'").all().map(x=>x.status)).toEqual(["queued"]);
+    const initial=v2.getMessage(native,v2.latestUserMessageId(native)!)!;
+    const ev={conversationId:native,runId:"project-first-turn",turnId:initial.turnId,occurredAt:new Date().toISOString()};
+    v2.appendRuntime({...ev,type:"run.started",eventId:randomUUID(),payload:{status:"running"}});
+    v2.appendRuntime({...ev,type:"message.created",eventId:randomUUID(),messageId:"project-first-output",payload:{role:"assistant",channel:"answer",status:"final",body:"仅核对旧要求"}});
+    v2.appendRuntime({...ev,type:"run.completed",eventId:randomUUID(),payload:{status:"completed"}});
+    f.conversations.updateThread(native,{status:"completed",message:""});
+    await f.service.taskChanged(native);
+    for(let n=0;n<400&&!v2.bootstrap(native).messages.some(m=>m.body===shared.text);n++){await bus.drainEndpoints(f.service.assistantId);await Bun.sleep(10);}
+    expect(v2.bootstrap(native).messages.filter(m=>m.body===shared.text)).toHaveLength(1);
+    expect(operator.topics.getCurrentWorkItem(item.id,auth)?.businessState).not.toBe("accepted");
+    f.service["deps"].desktopProjects=()=>[];
+    expect(f.service.getDesktopProjectTopicBinding(native)).toBeUndefined();
+    await expect(reviseBoundProjectGoal(operator,f.service,native,{...shared,bindingKey:seen.bindingKey,commandId:randomUUID()})).rejects.toThrow("事项关联已改变");
+  } finally {await f.service.close();bus.dispose();operator.close();f.db.close();}
+},25000);

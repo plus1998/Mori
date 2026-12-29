@@ -447,6 +447,12 @@ const api = {
   moriAssistantSaveSettings(settings: MoriAssistantSettings, assistantId?: string): Promise<MoriAssistantSnapshot> { return ipcRenderer.invoke(MORI.saveSettings, settings, assistantId); },
   moriAssistantSend(text: string, commandId: string, attachments?: PromptImageAttachment[], deliveryMode?: import("../shared/ipc").FollowUpDeliveryMode, assistantId?: string): Promise<{ accepted: true; delivery?: "steered" | "queued" }> { return ipcRenderer.invoke(MORI.send, { text, commandId, attachments, deliveryMode, ...(assistantId ? { assistantId } : {}) }); },
   moriAssistantCancel(assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.cancel, assistantId); },
+  moriProjectTopicGoal(projectThreadId:string):Promise<import("../shared/assistant-topic-activity").BoundProjectGoal|null>{
+    return ipcRenderer.invoke(MORI.projectTopicGoal,projectThreadId);
+  },
+  moriReviseProjectTopicGoal(projectThreadId:string,input:import("../shared/assistant-topic-activity").ProjectGoalRevision):Promise<void>{
+    return ipcRenderer.invoke(MORI.reviseProjectTopicGoal,projectThreadId,input);
+  },
   moriAssistantTopicActivity(assistantId: string, threadId: string): Promise<import("../shared/assistant-topic-activity").TopicActivityView> {
     return ipcRenderer.invoke(MORI.topicActivity, assistantId, threadId);
   },

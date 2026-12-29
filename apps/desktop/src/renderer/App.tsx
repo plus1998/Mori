@@ -3,6 +3,7 @@ import type { AntigravityAgentsViewRequest, AntigravityAgentsManagedView } from 
 import type { AntigravityRosterAction } from "./AntigravityAgentsRosterCardBody";
 import { ComposerAntigravityAgents } from "./ComposerAntigravityAgents";
 import { FileShareHost, ThreadShares, showShares } from "./FileSharePanel";
+import { ProjectTopicGoal } from "./ProjectTopicGoal";
 import { ConversationWorkspaceLayout } from "./ConversationWorkspaceLayout";
 import type { ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
 import { boundConversationFeedState } from "./conversation-v2-feed-window-state";
@@ -17466,6 +17467,7 @@ function App() {
                         onKeepMuted={() => void setActiveSessionMessageMuted(true, true)}
                       />
                     ) : null}
+                    {activeThread && <ProjectTopicGoal key={"goal:"+activeThread.id} threadId={activeThread.id}/>}
                     {activeThread && <ThreadShares key={activeThread.id} threadId={activeThread.id}/>}
                     {activeThread ? <PlanExecutionLinks threadId={activeThread.id} excludePlanId={showPlanApproval ? pendingPlan?.referenceId : undefined} onNavigate={threadId => void navigatePlanConversation(threadId)} /> : null}
                     <div
