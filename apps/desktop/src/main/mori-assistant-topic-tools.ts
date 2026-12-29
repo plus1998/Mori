@@ -6,7 +6,7 @@ function tool(name: string, description: string, properties: Record<string, unkn
 }
 /** Scope/authority never comes from tool parameters. Only the host can set them. */
 export const MORI_TOPIC_TOOLS = [
-  tool("mori_topic_catalog", "查询当前授权对话范围内的相关话题、事项目标、最新修订、执行进度和待验收工作。需要继续已有工作时先查询；内部引用不向用户展示。", { query: text }),
+  tool("mori_topic_catalog", "查询当前授权对话范围内的相关话题、事项目标、最新修订、执行进度和待验收工作。需要继续已有工作时先查询；内部引用不向用户展示。可用 offset / limit 翻页，未找到时换关键词并结合真实目标；不要只凭同名标题匹配。", { query: text,offset:{type:"integer",minimum:0},limit:{type:"integer",minimum:1,maximum:60} }),
   tool("mori_topic_select", "选择已有话题，或仅在明确新话题时创建。返回稳定话题引用。一个话题可以有多个独立事项，不按标题猜合并。", { topicId: text, title: text, summary: text, actionKey: text }, ["actionKey"]),
   tool("mori_topic_update", "更新当前授权话题的标题、摘要或建议归档；必须传最新 revision。", { topicId: text, expectedRevision: number, title: text, summary: text, lifecycle: { type: "string", enum: ["open", "archived", "closed"] }, actionKey:text }, ["topicId", "expectedRevision", "actionKey"]),
   tool("mori_topic_create_item", "在指定话题创建一个独立可追加、可停止、可验收的事项；独立调查各用一个不同的动作键。项目/分身执行随后绑定此事项。", { topicId: text, title: text, objective: text, actionKey: text }, ["topicId", "title", "objective", "actionKey"]),
