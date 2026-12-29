@@ -69,4 +69,3 @@ test("unmatched native tokens, plain text, settling and losing the native respon
   bad=true;expect(await tracker.steer("same body",ob)).toBe("unknown");
   tracker.close();expect(lost).toBe(2);expect(seen).toBe(0);
 });
-
