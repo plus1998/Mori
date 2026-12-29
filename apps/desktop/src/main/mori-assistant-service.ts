@@ -1140,6 +1140,22 @@ export class MoriAssistantService {
     return { channel: "desktop" };
   }
 
+  /** Exact V2 run completed but process died before the separate Topic transaction. Never
+   * invoke the model again to reconstruct a receipt; only reconcile actual durable evidence. */
+  private recoverDirectWorkReceipts():void {
+    const store=this.topicStore;if(!store)return;
+    const v2=this.deps.conversations.conversationV2();
+    for(const intent of store.pendingDirectWork()){
+      try{
+        this.assertTopicAuthority(intent.auth);
+        const run=v2.getRun(intent.threadId,intent.runId);
+        if(run?.status!=="completed")continue;
+        const answerIds=v2.bootstrap(intent.threadId).messages.filter(message=>message.runId===intent.runId&&message.role==="assistant"&&message.channel==="answer"&&message.status==="final"&&message.body.trim()).map(message=>message.messageId);
+        if(answerIds.length)store.finishDirectWork(intent.actionId,{threadId:intent.threadId,runId:intent.runId,answerIds},intent.auth);
+      }catch{/* A missing/stale grant or unproven final is pending review, never a retry. */}
+    }
+  }
+
   async initialize(): Promise<void> {
     const migrateTopics = this.topicStore && !this.topicStore.hasCompletedLegacyMigration();
     if (migrateTopics && existsSync(this.store.filePath)) {
@@ -1153,6 +1169,7 @@ export class MoriAssistantService {
         ...(this.store.state.imSessionByKey ? { imSessionByKey: this.store.state.imSessionByKey } : {}),
       }, OWNER_PRINCIPAL_ID, threadId => this.resolveDesktopTopicAuthorityForMigration(threadId));
     }
+    this.recoverDirectWorkReceipts();
     if (!this.topicStore && this.workTracking) {
       for (const id of this.store.state.taskIds) {
         const thread = this.deps.conversations.getThread(id);
@@ -2859,16 +2876,7 @@ export class MoriAssistantService {
         for(const direct of this.lane.directWorkCompletions.values()){
           try{
             this.assertTopicAuthority(direct.auth);
-            const current=this.topicStore.getCurrentWorkItem(direct.item.id,direct.auth);
-            if(!current||current.specRevision!==direct.item.specRevision)throw new Error("直接工作目标已变更。");
-            const key="direct:"+current.id+":"+runId;
-            const executed={runId,threadId,answerIds:answers.filter(a=>!a.interrupted&&a.body.trim()).map(a=>a.id),evidence:direct.evidence};
-            this.topicStore.registerExecution({executionKey:key,itemId:current.id,topicId:current.topicId,specRevision:current.specRevision,attempt:runId,auth:direct.auth,
-              execution:{key,status:"completed",sourceThreadId:threadId}});
-            this.topicStore.recordExecution({executionKey:key,itemId:current.id,topicId:current.topicId,specRevision:current.specRevision,attempt:runId,auth:direct.auth,state:"succeeded",receipt:executed});
-            this.topicStore.settleAction(direct.actionId,"committed",executed);
-            if(direct.review)this.topicStore.reviewWorkItem({itemId:current.id,topicId:current.topicId,expectedSpecRevision:current.specRevision,state:"accepted",
-              evidence:{review:direct.review.evidence,execution:executed},auth:direct.auth,sourceKey:direct.review.sourceKey,actionKey:direct.review.actionKey});
+            this.topicStore.finishDirectWork(direct.actionId,{runId,threadId,answerIds:answers.filter(a=>!a.interrupted&&a.body.trim()).map(a=>a.id)},direct.auth);
           }catch(error){this.error="直接工作记录待核对："+redactThreadError(error instanceof Error?error.message:String(error)).message;}
         }
       }
@@ -4307,6 +4315,8 @@ export class MoriAssistantService {
       const action=store.commitAction({sourceKey,actionKey,scopeId:auth.scopeId,topicId,itemId:item.id,intent:"direct_completion",targetRef:item.id,payload:{evidence:str("evidence")},expectedSpecRevision:item.specRevision,auth});
       if(action.status==="committed")return {state:"recorded"};
       if(action.status!=="prepared")throw new Error("原直接执行待核对。");
+      if(!this.activeThreadId||!this.runId)throw new Error("缺少实际本体回合");
+      store.prepareDirectWork({actionId:action.id,itemId:item.id,topicId:item.topicId,specRevision:item.specRevision,auth,threadId:this.activeThreadId,runId:this.runId,evidence:str("evidence")});
       this.lane.directWorkCompletions.set(item.id,{item,auth,actionId:action.id,evidence:str("evidence")});
       return {state:"awaiting_native_final",message:"原生本轮结束并持久保存真实答复后才能记为已执行。"};
     }
@@ -4315,7 +4325,9 @@ export class MoriAssistantService {
       const direct=this.lane.directWorkCompletions.get(str("itemId"));
       if(state==="accepted"&&direct&&direct.item.specRevision===Number(args.expectedSpecRevision)){
         if(!actionKey||!str("evidence"))throw new Error("验收缺少依据。");
+        if(!this.activeThreadId||!this.runId)throw new Error("缺少实际本体回合");
         direct.review={sourceKey,actionKey,evidence:str("evidence")};
+        store.prepareDirectWork({actionId:direct.actionId,itemId:direct.item.id,topicId:direct.item.topicId,specRevision:direct.item.specRevision,auth,threadId:this.activeThreadId,runId:this.runId,evidence:direct.evidence,review:direct.review});
         return {state:"awaiting_native_final",message:"已登记本体明确验收意图；真实本轮结束后才提交。"};
       }
       if(state!=="accepted"&&state!=="changes_requested"&&state!=="cancelled")throw new Error("未知验收状态。");
