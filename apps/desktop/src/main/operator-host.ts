@@ -6042,7 +6042,11 @@ export class OperatorHost {
           identities: [],
         };
 
-    const autoDeliverReply = input.action === "approve_direct";
+    // Historical cards may still carry the retired explicit "direct" action.
+    // Preserve the original approval choice in audit status, but the only live
+    // delivery path is a verified result review, not automatic direct output.
+    const legacyDirectApproval = input.action === "approve_direct";
+    const autoDeliverReply = false;
     const job = await this.dispatcher.enqueueAndMaybeStart({
       batchId: card.batchId,
       requestCardId: card.id,
@@ -6062,7 +6066,7 @@ export class OperatorHost {
       projectPath: targetProjectPath,
       ...(todoId ? { todoId } : {}),
       dispatchJobId: job.id,
-      status: autoDeliverReply ? "approved_direct" : "approved_review",
+      status: legacyDirectApproval ? "approved_direct" : "approved_review",
       ...(input.note?.trim() ? { resolutionNote: input.note.trim() } : {}),
       resolvedByPrincipalId: resolverId,
       resolvedAt: now,
@@ -6084,7 +6088,7 @@ export class OperatorHost {
       tone: "green",
       markdownBody: [
         `**请求人**：${approved.requesterName}`,
-        `**交付方式**：${autoDeliverReply ? "完成后直接发回原通道" : "完成后生成草稿等待主人审核"}`,
+        `**交付方式**：完成后等待结果验收`,
         `**目标项目**：\`${targetProjectPath}\``,
         `**调度任务**：\`${job.id}\`${job.threadId ? `（会话 \`${job.threadId}\`）` : ""}`,
         todoId ? `**关联待办**：\`${todoId}\`（已标记进行中）` : "",
