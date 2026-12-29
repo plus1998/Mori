@@ -11,6 +11,10 @@ import type {
   SessionEndpointAdapter,
   SessionEndpointAck,
 } from "../src/main/session-endpoint";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import type { ChildProcess } from "node:child_process";
+import { AcpAgentDriver } from "@eco/runtime/acp-agent-driver";
 import { SessionExecutionResources } from "../src/main/session-execution-resources";
 const host: SessionMessageHost = {
   listThreads: () => [],
@@ -424,3 +428,148 @@ test("an old durable queue consumes today's target wake budget on actual dispatc
     expect((await bus.dispatchEndpoint(cmds[0]!)).state).toBe("unknown");
   }finally{bus.dispose();db.close();}
 }));
+
+// Drive the original ACP JSON-RPC client through the same restricted SessionMessageBus
+// delivery boundary. No fake return value for driver.steer(), no live provider/account.
+test("ACP closing after the Bus capability probe preserves the original command for one native turn; a lost RPC is never retried",()=>fixture(async path=>{
+  const stdin=new PassThrough(),stdout=new PassThrough(),stderr=new PassThrough();
+  const child=new EventEmitter() as ChildProcess;
+  Object.assign(child,{stdin,stdout,stderr,killed:false,kill:()=>{Object.assign(child,{killed:true});child.emit("exit",0,null);return true;}});
+  const wire: Array<{id:number;method?:string;params?:{sessionId?:string;prompt?:Array<{type:string;text?:string}>}}>=[];
+  let buffer="";
+  stdin.on("data",chunk=>{
+    buffer+=String(chunk);
+    while(buffer.includes("\n")){
+      const end=buffer.indexOf("\n"),line=buffer.slice(0,end);buffer=buffer.slice(end+1);
+      if(line.trim())wire.push(JSON.parse(line));
+    }
+  });
+  const requests=(method:string)=>wire.filter(m=>m.method===method);
+  const emit=(r:object)=>stdout.write(JSON.stringify(r)+"\n");
+  const respond=(r:(typeof wire)[number],result:object)=>emit({jsonrpc:"2.0",id:r.id,result});
+  const waitFor=async(predicate:()=>boolean)=>{
+    const deadline=Date.now()+4000;
+    while(!predicate()){
+      if(Date.now()>deadline)throw Error("ACP fixture timed out while waiting for native request");
+      await new Promise(r=>setTimeout(r,2));
+    }
+  };
+  const driver=new AcpAgentDriver({spawnFn:()=>child});
+  const thread="agy";
+  const run=(body:string)=>Array.fromAsync(driver.run({threadId:thread,prompt:body,workspacePath:"/tmp/mori-acp-fixture",
+    acpAgentId:"antigravity",prepareAntigravity:async()=>({executable:"agy-fixture",args:["acp"],env:{},verifyStorage:async()=>{}})}));
+  let now=1000,closing=true,maybe=false,explicitReject=false;
+  const original=run("original active task");
+  let originalSettled=false;
+  void original.then(()=>{originalSettled=true;},()=>{originalSettled=true;});
+  const sawModes:string[]=[],nativeRejections:string[]=[],consumedPromptIds:number[]=[];
+  const retry=command("append",thread,"acp-finalization-race"),
+    refused=command("append",thread,"acp-positive-rpc-refusal"),
+    uncertain=command("append",thread,"acp-connection-lost");
+  refused.body="native explicitly rejected adjustment";uncertain.body="uncertain mutation";
+  const adapter=endpoint({
+    probe:()=>({busy:driver.hasInFlightTurn(thread),canSteer:driver.isMidTurnAccepting(thread),awaitingUser:false}),
+    deliver:async(c,attempt)=>{
+      sawModes.push(attempt.mode);
+      if(attempt.mode==="steer"){
+        if(closing){
+          closing=false;
+          // This is the race: the live capability probe passed, then the original
+          // native prompt reaches its actual terminal before entry to driver.steer.
+          expect(driver.isMidTurnAccepting(thread)).toBe(true);
+          respond(requests("session/prompt")[0]!,{stopReason:"end_turn"});
+          await original;
+          expect(originalSettled).toBe(true);
+        }
+        const before=requests("session/prompt").length;
+        const steer=driver.steer(thread,c.body);
+        if(explicitReject){
+          await waitFor(()=>requests("session/prompt").length===before+1);
+          const declined=requests("session/prompt")[before]!;
+          emit({jsonrpc:"2.0",id:declined.id,error:{code:-32603,message:"Failed to send user message: backend busy"}});
+        }
+        if(maybe){
+          await waitFor(()=>requests("session/prompt").length===before+1);
+          // The native provider may already have acted; only the connection was lost.
+          child.emit("exit",1,null);
+        }
+        const ack=await steer;
+        if(ack.ok)return {state:"accepted"};
+        nativeRejections.push(ack.reason);
+        expect(ack.retriable).toBe(!maybe);
+        expect(ack.deliveryUnknown).toBe(maybe);
+        return {state:ack.deliveryUnknown?"unknown":"not_delivered",detail:ack.reason};
+      }
+      const count=requests("session/prompt").length;
+      const result=run(c.body);
+      await waitFor(()=>requests("session/prompt").length===count+1);
+      const native=requests("session/prompt")[count]!;
+      expect(native.params?.prompt).toEqual([{type:"text",text:c.body}]);
+      // Do not report consumption from the write to stdin; wait for native terminal
+      // of the precisely correlated prompt request.
+      expect(h.store.getEndpoint("bud",attempt.busMessageId)?.receipt.state).toBe("unknown");
+      respond(native,{stopReason:"end_turn"});
+      const events=await result;
+      const terminal=events.find(e=>e.type==="run.terminal");
+      if(terminal?.payload && (terminal.payload as {status?:string}).status==="completed"){
+        consumedPromptIds.push(native.id);return {state:"consumed",nativeId:"agy-fixture-session:"+native.id};
+      }
+      return {state:"unknown"};
+    },
+  });
+  let h=open(path,adapter,()=>now);
+  try{
+    await waitFor(()=>requests("initialize").length===1);
+    respond(requests("initialize")[0]!,{protocolVersion:1,agentCapabilities:{loadSession:true},authMethods:[]});
+    await waitFor(()=>requests("session/new").length===1);
+    respond(requests("session/new")[0]!,{sessionId:"agy-fixture-session"});
+    await waitFor(()=>requests("session/prompt").length===1 && driver.isMidTurnAccepting(thread));
+    const first=await h.bus.dispatchEndpoint(retry);
+    expect(first.state).toBe("queued");
+    expect(nativeRejections[0]).toMatch(/No live Antigravity ACP turn is accepting|no longer accepting mid-turn input/);
+    expect(requests("session/prompt")).toHaveLength(1); // original revision never reached ACP
+    h.close();h=open(path,adapter,()=>now);now+=5000;
+    const duplicate=await h.bus.dispatchEndpoint(retry);
+    expect(duplicate.busMessageId).toBe(first.busMessageId);expect(duplicate.state).toBe("queued");
+    await h.bus.drainEndpoints("bud");
+    const delivered=await h.bus.dispatchEndpoint(retry);
+    expect(delivered.busMessageId).toBe(first.busMessageId);expect(delivered.state).toBe("consumed");
+    expect(sawModes).toEqual(["steer","next_turn"]);
+    expect(requests("session/prompt").filter(r=>r.params?.prompt?.some(p=>p.text===retry.body))).toHaveLength(1);
+    expect(h.store.getEndpoint("bud",first.busMessageId)?.command).toMatchObject(retry);
+
+    // Also exercise a real native JSON-RPC error response while the prior segment
+    // is live: unlike a disconnect, it proves the steering action was rejected.
+    now+=6000;
+    const other=run("another independent prompt");
+    await waitFor(()=>requests("session/prompt").length===3 && driver.isMidTurnAccepting(thread));
+    explicitReject=true;
+    const rejected=await h.bus.dispatchEndpoint(refused);explicitReject=false;
+    expect(rejected.state).toBe("queued");
+    expect(nativeRejections[1]).toContain("backend busy");
+    respond(requests("session/prompt")[2]!,{stopReason:"end_turn"});await other;
+    h.close();h=open(path,adapter,()=>now);now+=5000;
+    await h.bus.drainEndpoints("bud");
+    const resumed=await h.bus.dispatchEndpoint(refused);
+    expect(resumed.busMessageId).toBe(rejected.busMessageId);expect(resumed.state).toBe("consumed");
+    const matched=requests("session/prompt").filter(r=>r.params?.prompt?.some(p=>p.text===refused.body));
+    expect(matched).toHaveLength(2); // one explicit native refusal, one real completion
+    expect(matched.filter(r=>consumedPromptIds.includes(r.id))).toHaveLength(1);
+
+    now+=6000;
+    const active=run("an independent prompt with a late disconnect");
+    await waitFor(()=>requests("session/prompt").length===6 && driver.isMidTurnAccepting(thread));
+    maybe=true;
+    const lost=await h.bus.dispatchEndpoint(uncertain);
+    expect(lost.state).toBe("unknown");
+    await active;
+    expect(requests("session/prompt").filter(r=>r.params?.prompt?.some(p=>p.text===uncertain.body))).toHaveLength(1);
+    expect(sawModes).toEqual(["steer","next_turn","steer","next_turn","steer"]);
+    h.close();h=open(path,adapter,()=>now);now+=60000;
+    for(let i=0;i<4;i++)await h.bus.drainEndpoints("bud");
+    const persisted=await h.bus.dispatchEndpoint(uncertain);
+    expect(persisted.busMessageId).toBe(lost.busMessageId);expect(persisted.state).toBe("unknown");
+    expect(sawModes).toEqual(["steer","next_turn","steer","next_turn","steer"]);
+    expect(requests("session/prompt")).toHaveLength(7);
+  }finally{h.close();driver.disposeAll();}
+}),15000);
