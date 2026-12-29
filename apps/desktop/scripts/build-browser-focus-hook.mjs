@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -48,8 +48,9 @@ if (!profile) {
       renameSync(`${archive}.${process.pid}.tmp`, archive);
     }
     if (createHash("sha256").update(readFileSync(archive)).digest("hex") !== profile.sha256) throw new Error(`Frida Gum devkit checksum mismatch: ${archive}`);
-    // Windows 10+ ships bsdtar, which can read the official xz devkit too.
-    execFileSync("tar", ["-xJf", archive, "-C", cache, ...profile.members]);
+    if (!profile.members.every(member => existsSync(path.join(cache, member)))) {
+      extractDevkit(archive, cache, profile.members);
+    }
     mkdirSync(output, { recursive: true });
     const temporaryLibrary = `${library}.${process.pid}.tmp`;
     if (crossTools) {
@@ -81,4 +82,47 @@ if (!profile) {
     writeFileSync(stamp, key);
     console.log(`[browser-focus-hook] Built ${library}`);
   }
+}
+
+function findWindowsXz() {
+  const found = spawnSync("where.exe", ["xz"], { encoding: "utf8" });
+  const first = found.status === 0 ? found.stdout.split(/\r?\n/).find(line => line.trim())?.trim() : undefined;
+  if (first && existsSync(first)) return first;
+  const programFiles = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]].filter(Boolean);
+  for (const base of programFiles) {
+    for (const rel of ["Git\\mingw64\\bin\\xz.exe", "Git\\usr\\bin\\xz.exe"]) {
+      const candidate = path.win32.join(base, rel);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+function extractDevkit(archive, cache, members) {
+  if (process.platform === "win32") {
+    const version = spawnSync("tar", ["--version"], { encoding: "utf8" });
+    const hasLiblzma = version.status === 0 && /liblzma/i.test(version.stdout);
+    if (!hasLiblzma) {
+      // Newer Windows bsdtar omits liblzma and can hang or fail invoking "xz -d -qq"
+      // over a pipe; decompress to a temporary .tar file first.
+      const xz = findWindowsXz();
+      if (xz) {
+        const tempTar = path.join(cache, `devkit.${process.pid}.tar`);
+        const fd = openSync(tempTar, "w");
+        try {
+          const result = spawnSync(xz, ["-dkc", archive], { stdio: ["ignore", fd, "inherit"] });
+          if (result.status !== 0) throw new Error(`xz decompression failed (exit ${result.status})`);
+        } finally {
+          closeSync(fd);
+        }
+        try {
+          execFileSync("tar", ["-xf", tempTar, "-C", cache, ...members]);
+        } finally {
+          try { unlinkSync(tempTar); } catch {}
+        }
+        return;
+      }
+    }
+  }
+  execFileSync("tar", ["-xJf", archive, "-C", cache, ...members]);
 }

@@ -59,11 +59,31 @@ export interface DisplayWorker {
   dispose(): void;
 }
 
+// Windows CreateProcess limits command lines to 32,767 UTF-16 chars, so keep
+// -EncodedCommand to a tiny fixed-size bootstrap and stream the full worker
+// script over stdin as the first line before JSON requests.
+const WINDOWS_DISPLAY_BOOTSTRAP_COMMAND = Buffer.from(
+  [
+    "$ErrorActionPreference = 'Stop'",
+    "[Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)",
+    "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)",
+    "$script = [Console]::ReadLine()",
+    "if ($null -ne $script) {",
+    "  & ([scriptblock]::Create([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($script))))",
+    "}",
+  ].join("\n"),
+  "utf16le",
+).toString("base64");
+
+export type SpawnDisplayWorkerProcess = typeof spawn;
+
 export class WindowsDisplayWorker implements DisplayWorker {
   private child: ChildProcessWithoutNullStreams | undefined;
   private pending: { resolve(value: unknown): void; reject(error: Error): void } | undefined;
   private output = "";
   private stderr = "";
+
+  constructor(private readonly spawnProcess: SpawnDisplayWorkerProcess = spawn) {}
 
   private start(): ChildProcessWithoutNullStreams {
     if (this.child) return this.child;
@@ -74,14 +94,14 @@ export class WindowsDisplayWorker implements DisplayWorker {
       "v1.0",
       "powershell.exe",
     );
-    const child = spawn(
+    const child = this.spawnProcess(
       executable,
       [
         "-NoLogo",
         "-NoProfile",
         "-NonInteractive",
         "-EncodedCommand",
-        Buffer.from(WINDOWS_DISPLAY_SCRIPT, "utf16le").toString("base64"),
+        WINDOWS_DISPLAY_BOOTSTRAP_COMMAND,
       ],
       { windowsHide: true },
     );
@@ -120,6 +140,7 @@ export class WindowsDisplayWorker implements DisplayWorker {
         }
       }
     });
+    child.stdin.write(`${Buffer.from(WINDOWS_DISPLAY_SCRIPT, "utf8").toString("base64")}\n`);
     return child;
   }
 
