@@ -36,15 +36,6 @@ export function formatFeishuAssistantFailureNotice(error: unknown): string {
   return `本轮处理异常中断：${reason}\n原消息已保留；执行或投递结果未确认时请先核对事项状态，无需重复发送。`;
 }
 
-export function formatFeishuTaskSummaryFailureNotice(
-  taskTitle: string,
-  statusText: string,
-  error: unknown,
-): string {
-  const reason = sanitizeFeishuFailureReason(error);
-  return `工作会话「${taskTitle}」${statusText}，但助理整理结果时异常中断：${reason}\n请在原事项查看待核对状态；不要自动重做已执行的动作。`;
-}
-
 export function formatFeishuFollowUpFailureNotice(title: string, error: unknown): string {
   const reason = sanitizeFeishuFailureReason(error);
   return `跟进事项 ${title} 检查时异常中断：${reason}\n请在原事项查看待核对状态；不要自动重做已执行的动作。`;

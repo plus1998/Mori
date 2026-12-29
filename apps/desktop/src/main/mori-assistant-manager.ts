@@ -86,7 +86,6 @@ import { AssistantRegistry, type AssistantPaths } from "./assistant-registry";
 import { McpHubGateway } from "./mcp-hub-gateway";
 import type { MoriAssistantHost } from "./mori-assistant-host";
 import { MoriAssistantMcp } from "./mori-assistant-mcp";
-import { SubtaskReportBlocked } from "./mori-assistant-subtasks";
 import { type MoriAssistantDeps, MoriAssistantService, QUIET_FOLLOW_UP_REPLY, SCHEDULED_FOLLOW_UP_PREFIX } from "./mori-assistant-service";
 import type { McpStore } from "./mcp-store";
 import { OperatorHost, type OperatorHostDeps, type OperatorIpcMainLike } from "./operator-host";
@@ -933,13 +932,6 @@ export class MoriAssistantManager {
 
     // Wire this assistant's service ONLY to its own isolated operator/memory/knowledge/work-tracker instance.
     service.isOperatorActivated = () => operator.getActivation().enabled;
-    service.sendSubtaskReport = async (target, body) => {
-      const owner = target.mentionPlatformUserId && operator.store.findPrincipalByIdentity(target.channelId, target.mentionPlatformUserId);
-      if (!owner || owner.role !== "owner" || !operator.canSendFeishuNotification(target.channelId))
-        throw new SubtaskReportBlocked("原飞书主人或渠道已不可用，未发送任务通知。");
-      const receipt = await operator.sendFeishuScheduledNotification(target, body);
-      if (!receipt.messageId) throw new Error("飞书未返回消息编号，请核对原聊天。");
-    };
     service.canNotifyFeishu = (channelId) => operator.canSendFeishuNotification(channelId);
     service.onImToolCall = (name, args, meta, auth?:TopicAuthority) => operator.executeMoriImTool(name, args, meta,auth);
     service.onMemoryToolCall = (caller, name, args) => operator.executeMoriMemoryTool(caller, name, args);

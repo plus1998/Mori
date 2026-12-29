@@ -8418,9 +8418,9 @@ async function openThreadInMainWindow(threadId: string): Promise<void> {
 async function notifyMoriSchedule(threadId: string, target: import("../shared/mori-scheduled-action").MoriScheduledNotification, text: string, id: string): Promise<void> {
   if (target.channel === "feishu") {
     if (!target.feishu) throw new Error("飞书定时提醒缺少目标会话信息，无法发送。");
-    const owner = moriAssistantManager?.findBySessionThreadId(threadId) ?? moriAssistantManager?.personal;
-    if (!owner) throw new Error("未找到对应的 Mori 助理实例，无法发送飞书提醒。");
-    await owner.operator.sendFeishuScheduledNotification(target.feishu, text);
+    const owner = moriAssistantManager?.findBySessionThreadId(threadId);
+    if (!owner) throw new Error("原 Mori 助理会话归属待核对，未发送飞书提醒。");
+    await owner.operator.sendFeishuScheduledNotification(target.feishu, text, `schedule-notify:${id}`);
     return;
   }
   if (target.channel === "wechat") {

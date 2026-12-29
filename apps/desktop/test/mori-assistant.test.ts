@@ -5689,8 +5689,6 @@ test("v3 background result wakes original authorized body and only the body send
     f.operator.topics.bindSession({topicId:topic.id,threadId:thread,auth});
     const item=f.operator.createTopicWorkItem({topicId:topic.id,title:"原群事项",objective:"在原群汇报",sourceKey:"origin",actionKey:"item",auth});
     const outbound:Array<{args:Record<string,unknown>;auth:unknown}>=[];
-    let directLegacySends=0;
-    f.service.sendSubtaskReport=async()=>{directLegacySends++;};
     f.service.onImToolCall=async(name,args,_meta,actualAuth)=>{
       expect(name).toBe("mori_im_send_message");
       outbound.push({args,auth:actualAuth});
@@ -5700,7 +5698,7 @@ test("v3 background result wakes original authorized body and only the body send
       {topicId:topic.id,topicAuthority:auth,targetThreadId:thread,sourceKey:"origin",imMeta:{channelId,chatId,chatType:"group",platform:"feishu",senderIsOwner:true,senderPlatformId:"ou_owner",platformMessageId,inThread:true,requireFeishuReply:true}});
     for(let n=0;n<500&&outbound.length<2;n++)await Bun.sleep(10);
     expect(outbound).toHaveLength(2);
-    expect(directLegacySends).toBe(0);
+    expect("sendSubtaskReport" in f.service).toBe(false);
     for(const message of outbound){
       expect(message.args).toMatchObject({chatId,channelId,replyToMessageId:platformMessageId,replyInThread:true});
       expect(message.auth).toEqual(auth);

@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
-import { parseWorkReport } from "../src/main/mori-feishu-work";
 import {
   FeishuReplyDelivery,
   formatFeishuAssistantFailureNotice,
   formatFeishuFollowUpFailureNotice,
-  formatFeishuTaskSummaryFailureNotice,
   isFeishuReplyNotDispatchedError,
   markFeishuReplyNotDispatched,
   requestsNoFeishuReply,
@@ -86,15 +84,11 @@ test("failure notice formatters redact URLs, local paths, tokens and preserve ac
   expect(sanitizeFeishuFailureReason("x".repeat(400)).endsWith("…")).toBe(true);
   expect(sanitizeFeishuFailureReason("x".repeat(400)).length).toBeLessThanOrEqual(301);
 
-  const taskNotice = formatFeishuTaskSummaryFailureNotice("排查登录", "已完成", new Error("token=secret123 Bad Gateway"));
-  expect(taskNotice).toContain("排查登录");
-  expect(taskNotice).toContain("已完成");
-  expect(taskNotice).toContain("[REDACTED]");
-  expect(taskNotice).not.toContain("secret123");
-
-  const followUpNotice = formatFeishuFollowUpFailureNotice("W-001", new Error("Bad Gateway"));
-  expect(followUpNotice).toContain("W-001");
+  const followUpNotice = formatFeishuFollowUpFailureNotice("排查登录", new Error("token=secret123 Bad Gateway"));
+  expect(followUpNotice).toContain("排查登录");
   expect(followUpNotice).toContain("Bad Gateway");
+  expect(followUpNotice).toContain("[REDACTED]");
+  expect(followUpNotice).not.toContain("secret123");
 });
 
 test("pre-dispatch send failure (e.g. image upload missing im:resource) still allows one text-only follow-up reply", async () => {
@@ -174,12 +168,4 @@ test("只在原消息最终回复确认送达后回写验收，进度、无关�
   expect(applied).toEqual([]);
   await send([entry]);
   expect(applied).toEqual([{ updates: [entry], ref: expect.objectContaining({ messageId: "om_sent" }) }]);
-});
-
-test("飞书完工报告必须给出明确验收结论，不能将普通回复、缺少下一步或矛盾报告当成完成", () => {
-  const done = { text: "已合并并验证远端提交。", status: "done", nextAction: "" };
-  expect(parseWorkReport(JSON.stringify(done))).toEqual(done);
-  expect(() => parseWorkReport("已完成")).toThrow("格式错误");
-  expect(() => parseWorkReport(JSON.stringify({ ...done, nextAction: "真机测试" }))).toThrow("格式错误");
-  expect(() => parseWorkReport(JSON.stringify({ ...done, status: "waiting_owner" }))).toThrow("格式错误");
 });
