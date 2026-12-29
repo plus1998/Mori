@@ -133,8 +133,8 @@ export function AssistantAgentSettings({
       <section className="ma-config-section" aria-label={t("moriUi.assistant.mainLabel")}>
         <div className="ma-config-heading">
           <Bot size={17} aria-hidden />
-          <h3>{t("moriUi.assistant.main")}</h3>
-          <SettingsSelect
+          <h3>{conversationOwnsRoute?"推荐账号与自动轮换策略":t("moriUi.assistant.main")}</h3>
+          {!conversationOwnsRoute?<SettingsSelect
             aria-label={t("moriUi.assistant.mainAccountMode")}
             value={settings.accountMode}
             onChange={(event) => {
@@ -147,7 +147,7 @@ export function AssistantAgentSettings({
           >
             <option value="recommended">{t("moriUi.assistant.accountModeRecommended")}</option>
             <option value="manual">{t("moriUi.assistant.accountModeManual")}</option>
-          </SettingsSelect>
+          </SettingsSelect>:null}
           {settings.accountMode === "manual" && !conversationOwnsRoute && (
             <SettingsSelect
               aria-label={t("moriUi.assistant.mainAgent")}
@@ -158,8 +158,8 @@ export function AssistantAgentSettings({
             </SettingsSelect>
           )}
         </div>
-        {conversationOwnsRoute && settings.accountMode === "manual" && <div className="ma-hint">{t("moriUi.assistant.chooseRouteInChat")}</div>}
-        {settings.accountMode === "recommended" && (
+        {conversationOwnsRoute && <div className="ma-hint">{t("moriUi.assistant.chooseRouteInChat")} 推荐策略仅在对话中选择“推荐”时生效。</div>}
+        {(conversationOwnsRoute || settings.accountMode === "recommended") && (
           <RecommendedAccountsEditor
             value={settings.recommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY}
             onChange={(next) => patch("recommendedAccounts", next)}

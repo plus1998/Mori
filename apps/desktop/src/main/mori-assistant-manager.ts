@@ -1391,14 +1391,15 @@ export class MoriAssistantManager {
       throw new Error("内置个人助理不可删除。");
     }
     const inst = this.instances.get(id);
+    if(inst?.service.removalBlocked||inst?.operator.store.listRequestCards(100).some(c=>c.status==="pending_owner")||
+      inst?.operator.store.listOutboxByStatus(["pending","sending","unknown"],1).length)
+      throw new Error("该助理仍有运行、排队或待确认的工作，请先处理后再移除。");
     if (inst) {
       this.instances.delete(id);
       await inst.operator.close();
       await inst.service.close();
     }
-    const deleted = this.registry.deleteWorkAssistant(id, {
-      ...(input.deleteData !== undefined ? { deleteData: input.deleteData } : {}),
-    });
+    const deleted = this.registry.deleteWorkAssistant(id, {deleteData:input.deleteData===true});
     const activeAssistantId = this.registry.getActiveAssistantId();
     this.deps.broadcastAssistantChanged?.({ assistantId: activeAssistantId, reason: "registry" });
     const beforeUnread = this.trayPersisted.unreadThreadIds.length;
@@ -1628,7 +1629,12 @@ export class MoriAssistantManager {
     this.handle(A.list, () => this.listSummaries());
     this.handle(A.create, (input) => this.createWorkAssistant(input as CreateWorkAssistantInput));
     this.handle(A.updateMeta, (input) => this.updateAssistantMeta(input as UpdateAssistantProfileInput));
-    this.handle(A.delete, (input) => this.deleteWorkAssistant(input as DeleteWorkAssistantInput));
+    this.handle(A.delete, (input) => {
+      // The owner-facing management dialog removes only the registry entry, not stored data.
+      if(!input||typeof input!=="object"||(input as DeleteWorkAssistantInput).deleteData!==false)
+        throw Error("请在主窗口确认移除助理并保留其本地资料。");
+      return this.deleteWorkAssistant(input as DeleteWorkAssistantInput);
+    },true);
     this.handle(A.activeGet, () => this.registry.getActiveAssistantId());
     this.handle(A.activeSet, (assistantId) => {
       const next = this.registry.setActiveAssistantId(normalizeAssistantId(assistantId as string));
@@ -1644,6 +1650,13 @@ export class MoriAssistantManager {
     this.handle(M.saveSettings, async (value: unknown, assistantId?: unknown) => {
       const inst = this.requireInstance(typeof assistantId === "string" ? assistantId : undefined);
       await inst.service.saveSettings(currentAssistantSettingsInput(value, inst.service.settings));
+      // Both personal and work dialog saves own a single identity write. The personal host has
+      // a different settingsChanged callback, so synchronize its registry only after save succeeds.
+      const meta=this.registry.get(inst.id),settings=inst.service.settings;
+      if(meta&&(meta.name!==settings.name||meta.roleTitle!==settings.roleTitle||meta.description!==settings.roleDescription)){
+        this.registry.updateMeta({assistantId:inst.id,name:settings.name,roleTitle:settings.roleTitle,description:settings.roleDescription});
+        this.deps.broadcastAssistantChanged?.({assistantId:inst.id,reason:"registry"});
+      }
       return inst.service.snapshot();
     });
     this.handle(M.projectTopicGoal, (projectThreadId) => {

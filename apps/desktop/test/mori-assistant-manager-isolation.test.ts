@@ -1502,3 +1502,46 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
     await expect(Promise.resolve(open(owner,work.id,mine.thread,"conversation"))).rejects.toThrow("不可打开");
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
+
+test("assistant management refuses removing a work assistant with an existing active native project",async()=>{
+  const dataDir=makeTempDir("mori-manage-busy-");
+  const handlers=new Map<string,(e:unknown,...args:unknown[])=>unknown>(),owner={owner:true};
+  const {manager,conversations}=createTestManager(dataDir,new Map(),{},false,{
+    isOwnerDesktopFrame:e=>e===owner,ipcMain:{handle:(k,cb)=>{handlers.set(k,cb)},removeHandler:k=>{handlers.delete(k)}}
+  });
+  try{
+    await manager.initialize();
+    const entry=await manager.createWorkAssistant({name:"隔离在途样本",templateId:"developer"});
+    const instance=manager.requireInstance(entry.id);
+    const id="thr_"+crypto.randomUUID(),now=new Date().toISOString();
+    conversations.saveThread({id,title:"原生项目在途",prompt:"本地测试",workspacePath:dataDir,status:"running",message:"",createdAt:now,updatedAt:now,coreKind:"codex"});
+    instance.service.store.state.taskIds.push(id);
+    expect(instance.service.removalBlocked).toBe(true);
+    await expect(manager.deleteWorkAssistant({assistantId:entry.id,deleteData:false})).rejects.toThrow("仍有运行");
+    expect(manager.requireInstance(entry.id)).toBe(instance);
+    expect(conversations.getThread(id)?.status).toBe("running");
+    const {MORI_ASSISTANTS_CHANNELS}=await import("../src/shared/mori-assistants");
+    const remove=handlers.get(MORI_ASSISTANTS_CHANNELS.delete)!;
+    await expect(Promise.resolve(remove({}, {assistantId:entry.id,deleteData:false}))).rejects.toThrow("主窗口");
+    await expect(Promise.resolve(remove(owner,{assistantId:entry.id,deleteData:true}))).rejects.toThrow("保留");
+    await expect(Promise.resolve(remove(owner,{assistantId:entry.id,deleteData:false}))).rejects.toThrow("仍有运行");
+  }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
+});
+
+test("saving personal identity via the one settings IPC keeps registry and service name in sync",async()=>{
+  const dataDir=makeTempDir("mori-manage-identity-");
+  const handlers=new Map<string,(e:unknown,...args:unknown[])=>unknown>();
+  const {manager}=createTestManager(dataDir,new Map(),{},true,{
+    ipcMain:{handle:(k,cb)=>{handlers.set(k,cb)},removeHandler:k=>{handlers.delete(k)}}
+  });
+  try{
+    await manager.initialize();
+    const instance=manager.requireInstance(PERSONAL_ASSISTANT_ID);
+    await instance.service.saveSettings({...instance.service.settings,enabled:false,accountMode:"manual",agent:"codex",modelSource:"custom",providerId:"test",model:"synthetic"});
+    const before=instance.service.settings;
+    const save=handlers.get(MORI_ASSISTANT_CHANNELS.saveSettings)!;
+    await save({}, {...before,name:"新名称",roleTitle:"研究伙伴",roleDescription:"独立身份"},PERSONAL_ASSISTANT_ID);
+    expect(instance.service.settings).toMatchObject({name:"新名称",roleTitle:"研究伙伴",roleDescription:"独立身份",model:before.model,agent:before.agent,providerId:before.providerId});
+    expect(manager.registry.get(PERSONAL_ASSISTANT_ID)).toMatchObject({name:"新名称",roleTitle:"研究伙伴",description:"独立身份"});
+  }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
+});

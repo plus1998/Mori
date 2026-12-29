@@ -429,16 +429,6 @@
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border-subtle);
 }
-.mori-identity-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border-subtle);
-  flex-wrap: wrap;
-}
 .mori-identity-tabs {
   display: inline-flex;
   align-items: center;
@@ -470,59 +460,6 @@
   background: var(--card-surface-bg, var(--bg-main));
   color: var(--text-primary);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-.mori-identity-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--mori-soft);
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.mori-identity-tabs button.is-active .mori-identity-count {
-  background: rgba(128, 128, 128, 0.14);
-  color: var(--text-secondary);
-}
-.mori-identity-work-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.mori-identity-empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 40px 24px;
-  text-align: center;
-}
-.mori-identity-empty p {
-  max-width: 420px;
-  margin: 0;
-}
-.mori-header-enable {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 8px 6px 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-  background: var(--card-surface-bg, var(--bg-elevated));
-  color: var(--text-primary);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  white-space: nowrap;
-  cursor: pointer;
 }
 .mori-settings.mori-manage-accounts {
   overflow-y: auto;
@@ -584,89 +521,11 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 164px minmax(0, 1fr);
-  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
   margin-top: 16px;
   overflow: hidden;
-}
-.mori-settings-tabs {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-height: 0;
-  height: 100%;
-  box-sizing: border-box;
-  padding: 2px 16px 18px 2px;
-  border-right: 1px solid var(--border-subtle);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.mori-settings-tab-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.mori-settings-tab-group-title {
-  padding: 2px 10px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text-muted);
-  user-select: none;
-}
-.mori-settings-tab-badge {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-.mori-settings-tabs button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  min-height: 34px;
-  flex: none;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 450;
-  line-height: 20px;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color 0.14s ease,
-    color 0.14s ease;
-}
-.mori-settings-tabs button > svg {
-  flex: none;
-  color: var(--text-muted);
-  transition: color 0.14s ease;
-}
-.mori-settings-tabs button > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.mori-settings-tabs button:hover:not(:disabled) {
-  background: var(--nav-hover);
-  color: var(--text-primary);
-}
-.mori-settings-tabs button:hover:not(:disabled) > svg {
-  color: var(--text-secondary);
-}
-.mori-settings-tabs button.is-selected {
-  background: var(--nav-active, var(--mori-soft));
-  color: var(--text-primary);
-  font-weight: 500;
-}
-.mori-settings-tabs button.is-selected > svg {
-  color: var(--text-primary);
 }
 .mori-settings-pane {
   display: flex;
@@ -688,46 +547,7 @@
   padding: 2px 10px 24px 2px;
 }
 @container mori-settings (max-width: 580px) {
-  .mori-settings-tab-group {
-    display: contents;
-  }
-  .mori-settings-tab-group-title {
-    display: none;
-  }
-  .mori-settings-layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    gap: 16px;
-    margin-top: 16px;
-  }
-  .mori-settings-tabs {
-    height: auto;
-    flex-direction: row;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    gap: 4px;
-    padding: 0 0 10px;
-    border-right: 0;
-    border-bottom: 1px solid var(--border-subtle);
-    scrollbar-width: none;
-  }
-  .mori-settings-tabs::-webkit-scrollbar {
-    display: none;
-  }
-  .mori-settings-tabs button {
-    width: auto;
-    flex: 0 0 auto;
-    min-height: 30px;
-    padding: 5px 10px;
-    gap: 6px;
-  }
-  .mori-settings-tabs button > span {
-    overflow: visible;
-  }
-  .mori-settings-pane-scroll {
-    padding: 2px 4px 20px 2px;
-  }
+  .mori-settings-pane-scroll { padding: 2px 4px 20px 2px; }
 }
 .mori-settings .mori-settings-section {
   display: grid;
@@ -1397,10 +1217,6 @@
   color: var(--danger);
   font-size: 12px;
   line-height: 18px;
-}
-.mori-settings-tabs button:focus-visible {
-  outline: 2px solid var(--text-primary);
-  outline-offset: 1px;
 }
 .mori-settings .mori-personality summary:focus-visible,
 .mori-settings input:is([type="checkbox"], [type="range"]):focus-visible {
@@ -4104,12 +3920,6 @@
   flex: 1; min-height: 0; padding: 0 24px 16px; display: flex; flex-direction: column;
 }
 .mori-customization-content .mori-settings > .settings-ui-page-header { display: none; }
-.mori-settings-layout.is-customization {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-  gap: 0;
-  margin-top: 16px;
-}
 .mori-customization-content .mori-settings-pane-scroll { padding-right: 8px; }
 .mori-customization-discard {
   position: absolute; inset: auto 12px 12px;
@@ -4120,3 +3930,16 @@
 .mori-customization-discard p { flex: 1; margin: 0; }
 .mori-customization-header small { font-size: 12px; color: var(--text-muted); }
 .mori-customization-role-fields { display: grid; gap: 16px; }
+
+.mori-customization-header-actions { display:flex; align-items:center; gap:8px; }
+.mori-customization-directory,.mori-customization-management {
+  min-height:0; overflow:auto; display:flex; flex-direction:column; gap:16px; padding:16px 2px;
+}
+.mori-customization-directory section { display:flex; flex-direction:column; gap:4px; }
+.mori-customization-directory h3 { margin:8px 8px 4px; font-size:12px; font-weight:550; color:var(--text-muted); }
+.mori-customization-directory .mori-sidebar-link > span { flex:1; }
+.mori-customization-assistant-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; border:1px solid var(--border-subtle); border-radius:10px; padding:10px; }
+.mori-settings-grow { display:flex; flex-direction:column; flex:1; min-width:90px; gap:3px; }
+.mori-settings-grow small { color:var(--text-muted); font-size:12px; }
+.mori-customization-removal { width:100%; display:flex; align-items:center; gap:8px; padding:8px; color:var(--text-secondary); font-size:12px; }
+.mori-customization-removal > span { flex:1; }

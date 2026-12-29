@@ -80,25 +80,23 @@ test("Mori model trigger shows only model and thinking effort inline and keeps a
   expect(picker).toContain("<ComposerHoverTooltip content={hoverDetails}");
 });
 
-test("Mori settings locks page shell and scrolls only the active tab content", () => {
-  const mori = source("MoriAssistant.tsx");
-  const app = source("App.tsx");
-  const css = source("mori-assistant.css");
-  const styles = source("styles.css");
-  expect(app).toContain('settingsSection === "moriAssistant" ? "settings-main is-fixed-shell" : "settings-main"');
-  expect(app).toContain('"settings-content is-wide is-fixed-shell"');
-  expect(mori).toContain('className="mori-toggle mori-header-enable"');
-  expect(mori).toContain('className={modalTab ? "mori-settings-layout is-customization" : "mori-settings-layout"}');
-  expect(css).toMatch(/\.mori-settings-layout\.is-customization\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);[^}]*grid-template-rows:\s*minmax\(0, 1fr\);/s);
+test("assistant settings live only in contextual dialogs; global settings and existing chat shell remain separate", () => {
+  const mori = source("MoriAssistant.tsx"), app = source("App.tsx"), css = source("mori-assistant.css");
+  const dock=source("MoriAssistantDock.tsx"),registry=source("mori-assistant-customizations.ts");
+  expect(app).not.toContain('settingsSection === "moriAssistant"');
+  expect(app).not.toContain('id: "moriAssistant"');
+  expect(app).not.toContain("<MoriAssistantSettingsPanel");
+  expect(mori).toContain('className="mori-settings-layout is-customization"');
   expect(mori).toContain('className="mori-settings-pane"');
   expect(mori).toContain('className="mori-settings-pane-scroll"');
-  expect(styles).toMatch(/\.settings-main\.is-fixed-shell\s*\{[^}]*overflow:\s*hidden;/s);
-  expect(css).toMatch(/\.mori-settings\s*\{[^}]*overflow:\s*hidden;/s);
-  expect(css).toMatch(/\.mori-settings-layout\s*\{[^}]*grid-template-columns:\s*164px minmax\(0, 1fr\)/s);
-  expect(css).toMatch(/\.mori-settings-tabs\s*\{[^}]*flex-direction:\s*column;/s);
+  expect(css).toMatch(/\.mori-settings-layout\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);[^}]*grid-template-rows:\s*minmax\(0, 1fr\);/s);
   expect(css).toMatch(/\.mori-settings-pane-scroll\s*\{[^}]*overflow-y:\s*auto;/s);
-  expect(css).toMatch(/\.mori-embedded-settings-body\s*\{[^}]*overflow:\s*hidden;/s);
-  expect(css).toMatch(/@container mori-settings \(max-width: 580px\)/);
+  expect(css).not.toContain(".mori-settings-tabs");
+  expect(dock).not.toContain("MoriIdentityModal");
+  expect(mori).toContain('onCustomize={() => openCustomization("instructions")}');
+  for(const id of ["instructions","conversation","setup","manage","workspace","computer","desktop","collaboration","work_tracker",
+    "feishu","wechat","vault","knowledge","memory","skills","mcp","browser","policy","projects","members"])expect(registry).toContain(`id: "${id}"`);
+  expect(mori).toContain('deleteData:false');
 });
 
 test("Mori skills search input overrides SettingsInput base padding to clear the search icon", () => {

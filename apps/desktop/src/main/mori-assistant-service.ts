@@ -1368,6 +1368,30 @@ export class MoriAssistantService {
   private get executionRouteLocked(): boolean {
     return this.routeMutationInProgress || this.isRunning || this.queuedTurns.length > 0 || this.subtasks.hasRunning || this.subtasks.hasPending;
   }
+
+  /** Removing a registry entry must not silently cancel a live native or queued user task. */
+  get removalBlocked(): boolean {
+    if(this.executionRouteLocked||this.isWaitingForInput||this.inbox?.listPending(1).length)return true;
+    const projects=this.store.state.topicProjectExecutions??{};
+    const nativeIds=new Set([...this.store.state.taskIds,...Object.keys(projects)]);
+    for(const id of nativeIds){
+      const thread=this.deps.conversations.getThread(id);
+      if(thread&&["running","queued","blocked","awaiting_plan"].includes(thread.status))return true;
+    }
+    // A native project may still hold an uncertain execution after its thread stops.
+    for(const record of Object.values(projects)){
+      const work=record.origin?.topicWork;
+      if(!work||!this.topicStore)continue;
+      try{
+        const item=this.topicStore.getCurrentWorkItem(work.itemId,work.auth);
+        if(!item)return true;
+        const fact=this.topicStore.readExecutionFacts(item.id,item.topicId,work.auth).find(x=>x.executionKey===record.executionKey&&x.attempt===record.attempt);
+        if(!fact||["queued","running","blocked","unknown","interrupted"].includes(fact.state))return true;
+      }catch{return true;}
+    }
+    return false;
+  }
+
   hasActiveModelBinding(providerId:string,candidateId:string,modelId?:string):boolean {
     return this.subtasks.hasActiveModelBinding(providerId,candidateId,modelId);
   }

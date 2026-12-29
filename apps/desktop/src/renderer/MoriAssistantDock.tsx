@@ -18,13 +18,10 @@ import { stageText } from "./AssistantTopicActivity";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { assistantCustomizationGroups, type MoriCustomizationTab } from "./mori-assistant-customizations";
 import {
-  FOREST_MASCOT_KEYS,
-  OCEAN_MASCOT_KEYS,
   defaultBuiltinMascotForAssistant,
   isBuiltinMascotKey,
   petAvatar,
   type AssistantPortrait,
-  type BuiltinMascotKey,
   type MoriAvatarSettings,
 } from "../shared/mori-avatar";
 import type { MoriPetAsset, MoriPetList } from "../shared/mori-pet";
@@ -32,7 +29,6 @@ import { DEFAULT_MORI_PET } from "./mori-default-pet";
 import { MoriAvatar } from "./MoriAvatar";
 import type { MoriIconMood } from "./MoriIcon";
 import {
-  BUILTIN_MASCOTS,
   MoriMascot,
   computePetGazeDirection,
   subscribeGlobalPointer,
@@ -64,12 +60,6 @@ function loadPetAssetCached(petKey: string): Promise<MoriPetAsset> {
   return pending;
 }
 
-const firstPetFrame = (petKey: string): MoriAvatarSettings => ({
-  petKey,
-  animation: "idle",
-  frame: 0,
-  zoom: 1,
-});
 
 function GazePetOrImage({
   name,
@@ -501,7 +491,7 @@ export function MoriAssistantSidebar({
             <div className="mori-sidebar-links">
               <button type="button" className="mori-sidebar-link" onClick={onOpenSettings}>
                 <Settings size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                <span>{isPersonal ? "个人助理设置" : "当前工作伙伴设置"}</span>
+                <span>自定义助理</span>
               </button>
               <button type="button" className="mori-sidebar-link" onClick={onOpenTracker}>
                 <ListChecks size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
@@ -583,258 +573,5 @@ export function MoriAssistantSidebar({
         )}
       </div>
     </section>
-  );
-}
-
-export function MoriIdentityModal({
-  assistant,
-  onClose,
-  onSave,
-}: {
-  assistant: AssistantProfileSummary;
-  onClose: () => void;
-  onSave: (patch: { name?: string; avatar?: AssistantPortrait | null }) => Promise<void>;
-}) {
-  const [name, setName] = useState(assistant.name);
-  const [avatar, setAvatar] = useState<AssistantPortrait | null>(assistant.avatar ?? null);
-  const [petList, setPetList] = useState<MoriPetList>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const nameInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    setName(assistant.name);
-    setAvatar(assistant.avatar ?? null);
-    setError("");
-  }, [assistant.id, assistant.name, assistant.avatar]);
-
-  const refreshPets = useCallback(async () => {
-    try {
-      if (window.eco?.moriPetsList) {
-        setPetList(await window.eco.moriPetsList());
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshPets();
-  }, [refreshPets]);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
-
-  const applyAvatar = async (next: AssistantPortrait | null) => {
-    const previous = avatar;
-    setAvatar(next);
-    setError("");
-    setBusy(true);
-    try {
-      await onSave({ avatar: next });
-    } catch (err) {
-      setAvatar(previous);
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const commitName = async () => {
-    const trimmed = name.trim();
-    if (!trimmed) {
-      setError(i18n.t("moriSidebar.blank"));
-      setName(assistant.name);
-      return;
-    }
-    if (trimmed.length > 60) {
-      setError(i18n.t("moriSidebar.longName"));
-      return;
-    }
-    if (trimmed === assistant.name) return;
-    setError("");
-    setBusy(true);
-    try {
-      await onSave({ name: trimmed });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const importPet = async () => {
-    if (!window.eco?.moriPetsImport) return;
-    setBusy(true);
-    setError("");
-    try {
-      const pet = await window.eco.moriPetsImport();
-      if (pet) {
-        await refreshPets();
-        await applyAvatar(firstPetFrame(pet.key));
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const effectiveBuiltin: BuiltinMascotKey | null = isBuiltinMascotKey(avatar)
-    ? avatar
-    : !avatar
-      ? defaultBuiltinMascotForAssistant(assistant.kind)
-      : null;
-  const activePetKey = petAvatar(avatar)?.petKey ?? null;
-
-  return (
-    <div
-      className="mori-identity-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div
-        className="mori-identity-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={i18n.t("moriSidebar.customize")}
-      >
-        <button
-          type="button"
-          className="mori-identity-close"
-          aria-label={i18n.t("moriSidebar.close")}
-          onClick={onClose}
-        >
-          <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden="true" />
-        </button>
-
-        <div className="mori-identity-hero">
-          <div className="mori-identity-preview">
-            <MoriGazePortrait
-              kind={assistant.kind}
-              name={name || assistant.name}
-              avatar={avatar}
-              size={84}
-              gazeTracking
-            />
-          </div>
-          <label className="mori-identity-name-wrap">
-            <input
-              ref={nameInputRef}
-              type="text"
-              className="mori-identity-name-input"
-              aria-label={i18n.t("moriSidebar.name")}
-              value={name}
-              maxLength={60}
-              disabled={busy}
-              onChange={(event) => setName(event.target.value)}
-              onBlur={() => void commitName()}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void commitName();
-                  nameInputRef.current?.blur();
-                }
-              }}
-            />
-            <Pencil className="mori-identity-name-icon" size={13} strokeWidth={1.8} aria-hidden="true" />
-          </label>
-        </div>
-
-        <div className="mori-identity-section">
-          <div className="mori-identity-section-title">{i18n.t("moriSidebar.forest")}</div>
-          <div className="mori-identity-grid" role="group" aria-label={i18n.t("moriSidebar.forestAvatars")}>
-            {FOREST_MASCOT_KEYS.map((key) => {
-              const def = BUILTIN_MASCOTS[key];
-              const selected = effectiveBuiltin === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={`mori-identity-tile${selected ? " is-selected" : ""}`}
-                  aria-pressed={selected}
-                  disabled={busy}
-                  title={`${def.label}（${def.zhLabel}）`}
-                  onClick={() => void applyAvatar(key)}
-                >
-                  <MoriMascot mascot={key} size={50} gazeTracking />
-                  <span className="mori-identity-tile-label">{def.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="mori-identity-section">
-          <div className="mori-identity-section-title">{i18n.t("moriSidebar.ocean")}</div>
-          <div className="mori-identity-grid" role="group" aria-label={i18n.t("moriSidebar.oceanAvatars")}>
-            {OCEAN_MASCOT_KEYS.map((key) => {
-              const def = BUILTIN_MASCOTS[key];
-              const selected = effectiveBuiltin === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={`mori-identity-tile${selected ? " is-selected" : ""}`}
-                  aria-pressed={selected}
-                  disabled={busy}
-                  title={`${def.label}（${def.zhLabel}）`}
-                  onClick={() => void applyAvatar(key)}
-                >
-                  <MoriMascot mascot={key} size={50} gazeTracking />
-                  <span className="mori-identity-tile-label">{def.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="mori-identity-section">
-          <div className="mori-identity-section-title">{i18n.t("moriSidebar.pets")}</div>
-          <div className="mori-identity-grid" role="group" aria-label={i18n.t("moriSidebar.avatars")}>
-            <button
-              type="button"
-              className="mori-identity-tile is-import"
-              disabled={busy}
-              title={i18n.t("moriSidebar.import")}
-              aria-label={i18n.t("moriSidebar.import")}
-              onClick={() => void importPet()}
-            >
-              <Plus size={22} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-            {petList?.pets.map((pet) => {
-              const selected = activePetKey === pet.key;
-              return (
-                <button
-                  key={pet.key}
-                  type="button"
-                  className={`mori-identity-tile${selected ? " is-selected" : ""}`}
-                  aria-pressed={selected}
-                  disabled={busy}
-                  title={pet.name}
-                  onClick={() => void applyAvatar(firstPetFrame(pet.key))}
-                >
-                  <MoriAvatar avatar={firstPetFrame(pet.key)} size={50} />
-                  <span className="mori-identity-tile-label">{pet.name}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {error ? (
-          <p className="mori-identity-error" role="alert">
-            {error}
-          </p>
-        ) : null}
-      </div>
-    </div>
   );
 }

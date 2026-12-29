@@ -8,6 +8,7 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   const custom = sidebar.getByRole("tab", { name: "自定义", exact: true });
   await custom.click();
   await expect(custom).toHaveAttribute("aria-selected", "true");
+  await expect(sidebar.locator(".mori-sidebar-customization")).toHaveCount(19);
   const snap = () => page.evaluate(() => window.eco!.moriAssistantSnapshot(undefined, false, "personal"));
   const operator = () => page.evaluate(() => window.eco!.moriOperatorSnapshot("personal"));
   const original = await snap();
@@ -18,7 +19,7 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
     const dialog = page.locator("dialog.mori-customization-dialog[open]");
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveAccessibleName(name);
-    await expect(dialog.locator(".mori-settings-pane")).toBeVisible({ timeout: 20_000 });
+    if (!["快速引导","助理管理"].includes(name)) await expect(dialog.locator(".mori-settings-pane")).toBeVisible({ timeout: 20_000 });
     await expect(page.locator(".settings-main")).toHaveCount(0);
     await expect(dialog.locator(".mori-identity-bar,.mori-settings-tabs")).toHaveCount(0);
     return dialog;
@@ -86,30 +87,134 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   await close(dialog);
 
   // Role save and reopen; never modify execution route.
-  dialog = await open("角色与指令");
+  dialog = await open("身份、角色与指令");
   const instruction = dialog.locator("textarea");
+  const nameField=dialog.locator("input[maxlength='60']").first();
+  await nameField.fill("隔离助理新名称");
+  await dialog.getByRole("button",{name:"Shroom",exact:true}).click();
   await instruction.fill("仅合成测试：回复清楚。");
   await dialog.getByRole("button", { name: "保存设置", exact: true }).click();
   await expect.poll(async () => (await snap()).settings.instructions).toBe("仅合成测试：回复清楚。");
+  await expect.poll(async () => (await snap()).settings.name).toBe("隔离助理新名称");
+  await expect.poll(async () => (await snap()).settings.avatar).toBe("builtin:shroom");
   await close(dialog);
-  dialog = await open("角色与指令");
+  dialog = await open("身份、角色与指令");
   await expect(dialog.locator("textarea")).toHaveValue("仅合成测试：回复清楚。");
   await close(dialog);
   for (const tab of ["Skills", "MCP", "内置浏览器", "微信", "收件与权限", "项目权限", "成员与权限"]) {
     dialog = await open(tab);
     await close(dialog);
   }
+  // Every previously stranded assistant option is reachable from the same directory.
+  dialog=await open("助理启用与账号策略");
+  await expect(dialog.getByRole("switch",{name:/启用/})).toBeVisible();
+  await expect(dialog.getByLabel("Harness",{exact:true})).toHaveCount(0);
+  await expect(dialog.locator(".mori-model-manual,.mori-conversation-route")).toHaveCount(0);
+  await page.screenshot({path:path.join(root,"customization-account-policy.png")});
+  await close(dialog);
+  dialog=await open("工作区与本地项目");
+  const access=dialog.getByRole("combobox");
+  await expect(access).toBeVisible();
+  const remote=dialog.locator("input[placeholder='git@github.com:owner/repository.git']");
+  await remote.fill("git@example.invalid:fixture/repository.git");
+  await access.click();
+  await page.getByRole("option",{name:/全部本地项目/}).click();
+  await dialog.getByRole("button",{name:"保存设置",exact:true}).click();
+  await expect.poll(async()=>(await snap()).settings.projectScopeMode).toBe("all");
+  await expect.poll(async()=>(await snap()).settings.workspaceGitRemote).toBe("git@example.invalid:fixture/repository.git");
+  await close(dialog);
+  dialog=await open("工作区与本地项目");
+  await access.click();await page.getByRole("option",{name:/仅允许指定的项目/}).click();
+  await dialog.getByRole("button",{name:"保存设置",exact:true}).click();
+  await expect.poll(async()=>(await snap()).settings.projectScopeMode).toBe("allowlist");
+  await close(dialog);
+  dialog=await open("本机电脑操作");
+  const permission=dialog.getByRole("switch").first();
+  await permission.click();
+  await dialog.getByRole("button",{name:"保存设置",exact:true}).click();
+  await expect.poll(async()=>(await snap()).settings.computerUseEnabled).toBe(true);
+  await close(dialog);
+  dialog=await open("本机电脑操作");await permission.click();await dialog.getByRole("button",{name:"保存设置",exact:true}).click();
+  await expect.poll(async()=>(await snap()).settings.computerUseEnabled).toBe(false);
+  await close(dialog);
+  dialog=await open("桌面宠物与后台");
+  await expect(dialog.getByRole("switch")).toHaveCount(2);
+  await page.screenshot({path:path.join(root,"customization-desktop.png")});
+  // Verify discard of a staged desktop preference without launching or stopping an external app.
+  await dialog.getByRole("switch").last().click();
+  await dialog.getByRole("button",{name:"关闭",exact:true}).click();
+  await dialog.getByRole("button",{name:"放弃更改"}).click();
+  expect((await snap()).settings.backgroundEnabled).toBe(original.settings.backgroundEnabled);
+  dialog=await open("桌面宠物与后台");await dialog.getByRole("switch").last().click();
+  await dialog.getByRole("button",{name:"保存设置",exact:true}).click();
+  await expect.poll(async()=>(await snap()).settings.backgroundEnabled).toBe(!original.settings.backgroundEnabled);
+  await close(dialog);
+  dialog=await open("桌面宠物与后台");await dialog.getByRole("switch").last().click();
+  await dialog.getByRole("button",{name:"保存设置",exact:true}).click();
+  await expect.poll(async()=>(await snap()).settings.backgroundEnabled).toBe(original.settings.backgroundEnabled);
+  await close(dialog);
+  dialog=await open("快速引导");await expect(dialog.getByText("助理已启用",{exact:true})).toBeVisible();
+  await expect(dialog.locator(".mori-model-field")).toHaveCount(0);
+  await close(dialog);
+  dialog=await open("历史跟进清单");await close(dialog);
   const final = await snap();
   expect(final.settings.model).toBe(original.settings.model);
   expect(final.settings.agent).toBe(original.settings.agent);
   expect(final.settings.providerId).toBe(original.settings.providerId);
   expect(final.currentThreadId).toBe(threadId);
+  // Global settings are normal app settings and no longer contain an assistant-specific page.
+  await page.getByRole("button",{name:"设置",exact:true}).click();
+  const nav=page.locator(".settings-nav");
+  await expect(nav).toBeVisible();
+  await expect(nav.getByRole("button",{name:"Mori",exact:true})).toHaveCount(0);
+  await page.screenshot({path:path.join(root,"global-settings-no-assistant.png")});
+  await nav.getByRole("button",{name:"返回",exact:true}).click();
+  await expect(sidebar).toBeVisible();
+  dialog=await open("助理管理");
+  await dialog.getByRole("button",{name:"新建工作助理",exact:true}).click();
+  const create=page.locator("dialog.work-create[open]");
+  await create.getByRole("textbox",{name:"昵称",exact:true}).fill("隔离新工作助理");
+  await create.getByRole("textbox",{name:"角色",exact:true}).fill("样本研究员");
+  await create.getByRole("button",{name:/创建|新建/}).last().click();
+  await expect.poll(async()=>page.evaluate(()=>window.eco!.moriAssistantsList()).then(list=>list.some(a=>a.name==="隔离新工作助理"))).toBe(true);
+  await expect(page.locator("dialog.mori-customization-dialog[open]")).toBeVisible({timeout:15000});
+  const setupDialog=page.locator("dialog.mori-customization-dialog[open]");
+  await setupDialog.getByRole("button",{name:"关闭",exact:true}).click();
+  await setupDialog.getByRole("button",{name:"放弃更改"}).click();
+  await expect(setupDialog).toHaveCount(0);
+  if(!await sidebar.isVisible())await page.getByRole("button",{name:"打开工作区卡片"}).click();
+  await sidebar.getByRole("tab",{name:"自定义",exact:true}).click();
+  await expect(sidebar.locator(".mori-sidebar-customization")).toHaveCount(18);
+  await expect(sidebar.getByRole("button",{name:/同群协作/})).toBeVisible();
+  await expect(sidebar.getByRole("button",{name:/桌面宠物与后台/})).toHaveCount(0);
+  await expect(sidebar.getByRole("button",{name:/微信/})).toHaveCount(0);
+  const workId=await page.evaluate(()=>window.eco!.moriAssistantsActiveGet());
+  const workSettings=()=>page.evaluate(async id=>(await window.eco!.moriAssistantSnapshot(undefined,false,id)).settings,workId);
+  dialog=await open("同群协作");
+  const collaborationSwitch=dialog.getByRole("switch");
+  await expect(collaborationSwitch).toBeVisible();
+  const originalCollaborating=(await workSettings()).groupPeerCollaboration.enabled;
+  await collaborationSwitch.click();
+  await dialog.getByRole("button",{name:"保存设置",exact:true}).click();
+  await expect.poll(async()=>(await workSettings()).groupPeerCollaboration.enabled).toBe(!originalCollaborating);
+  await dialog.getByRole("button",{name:"关闭",exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  dialog=await open("助理管理");
+  await dialog.locator(".mori-customization-assistant-row").filter({hasText:"隔离新工作助理"}).getByRole("button",{name:"移除",exact:true}).click();
+  await expect(dialog.getByText(/本地资料不会删除/)).toBeVisible();
+  await dialog.getByRole("button",{name:"取消",exact:true}).click();
+  expect((await page.evaluate(()=>window.eco!.moriAssistantsList())).filter(a=>a.name==="隔离新工作助理")).toHaveLength(1);
+  await page.screenshot({path:path.join(root,"customization-management.png")});
+  await dialog.locator(".mori-customization-assistant-row").filter({hasText:"隔离助理新名称"}).getByRole("button",{name:"切换",exact:true}).click();
+  await expect.poll(async()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet())).toBe("personal");
+  expect((await snap()).currentThreadId).toBe(threadId);
   await fs.writeFile(path.join(root, "customization-reconciliation.json"), JSON.stringify({
-    tabsOpened: 12,
+    personalEntries:19,workEntries:18,personalDialogsOpened:19,workDialogsOpened:["setup","collaboration","manage"],
+    avatarAndIdentitySaved:true,workspaceRemoteAndProjectScopeSaved:true,computerPermissionSaved:true,backgroundSavedAndRestored:true,workCollaborationSaved:true,globalAssistantPageAbsent:true,creationAndSwitch:true,removeCancelled:true,
     assistantId: final.assistantId,
     sameThread: final.currentThreadId === original.currentThreadId,
     routeUnchanged: true, feishuSavedDisabled: true,
     vaultCancelUnchanged: true, knowledgeSaved: true, memorySaved: true, instructionsSaved: true
   }, null, 2));
-  console.log("PASS real customization sidebar: every dialog opened and closed, Feishu save/discard, Vault draft cancel, local knowledge & memory persistence, role save, original chat and route unchanged.");
+  console.log("PASS real all-assistant customization: former settings fully modal, global settings removed, real scoped settings, create/switch and removal cancellation, original chat and route unchanged.");
 }

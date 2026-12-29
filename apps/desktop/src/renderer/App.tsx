@@ -25,7 +25,7 @@ import {
   isRetiredGatewayProxyHash,
   type AboutMoriLocation,
 } from "./settings-about-mori";
-import { MoriAssistantPanel, MoriAssistantSettingsPanel, type MoriAssistantSettingsTab, MoriAssistantSurface } from "./MoriAssistant";
+import { MoriAssistantPanel, MoriAssistantSurface } from "./MoriAssistant";
 import { MoriTrayChat } from "./MoriTrayChat";
 import {
   loadSidebarTools,
@@ -841,7 +841,6 @@ function readStoredProjectSearchTerms(): ProjectSearchTermIndex {
 }
 
 type SettingsSectionId =
-  | "moriAssistant"
   | "aboutMori"
   | "preferences"
   | "general"
@@ -1459,11 +1458,6 @@ function App() {
   }, []);
   const { t, i18n: uiI18n } = useTranslation();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [moriSettingsTabRequest, setMoriSettingsTabRequest] = useState<{
-    tab?: MoriAssistantSettingsTab;
-    wizardOpen?: boolean;
-    nonce: number;
-  } | null>(null);
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState(0);
   const [schedulingOpen, setSchedulingOpen] = useState(false);
   const [imageLibraryOpen, setImageLibraryOpen] = useState(false);
@@ -1664,7 +1658,6 @@ function App() {
       {
         label: t("settings.group.general"),
         sections: [
-          { id: "moriAssistant", label: "Mori", icon: MessageCirclePlus, keywords: ["微信", "悬浮球", "助手"] },
           {
             id: "preferences",
             label: t("settings.preferences"),
@@ -17230,30 +17223,8 @@ function App() {
                 onWorkspaceChange={setMoriWorkspace}
                 cardsControl={!settingsOpen ? renderWorkspaceCardsToggle() : null}
                 settingsOpen={settingsOpen}
-                onSettings={() => {
-                  setMoriSettingsTabRequest((curr) => ({ tab: "conversation", wizardOpen: false, nonce: (curr?.nonce ?? 0) + 1 }));
-                  setSettingsSection("moriAssistant");
-                  setSettingsOpen(true);
-                }}
-                onOpenSettingsTab={(targetTab) => {
-                  setMoriSettingsTabRequest((curr) => ({
-                    tab: targetTab ?? "conversation",
-                    wizardOpen: false,
-                    nonce: (curr?.nonce ?? 0) + 1,
-                  }));
-                  setSettingsSection("moriAssistant");
-                  setSettingsOpen(true);
-                }}
-                onOpenWizard={() => {
-                  setMoriSettingsTabRequest((curr) => ({
-                    wizardOpen: true,
-                    nonce: (curr?.nonce ?? 0) + 1,
-                  }));
-                  setSettingsSection("moriAssistant");
-                  setSettingsOpen(true);
-                }}
-                onOpenModelProviders={() => {
-                  setSettingsSection("providers");
+                onOpenAppSettings={(section) => {
+                  setSettingsSection(section);
                   setSettingsOpen(true);
                 }}
               />
@@ -17944,41 +17915,15 @@ function App() {
               else if (id === "aboutMori") openAboutMori(aboutMoriLocationForSearch(query));
               else setSettingsSection(id);
             }}
-            renderIcon={(section) => section.id === "moriAssistant" ? <MoriAssistantAvatar size={18} /> : null}
           />
 
-          <div className={settingsSection === "moriAssistant" ? "settings-main is-fixed-shell" : "settings-main"}>
-            <div
-              className={
-                settingsSection === "moriAssistant"
-                  ? "settings-content is-wide is-fixed-shell"
-                  : settingsSection === "mcp"
-                    ? "settings-content is-wide"
-                    : "settings-content"
-              }
-            >
+          <div className="settings-main">
+            <div className={settingsSection==="mcp"?"settings-content is-wide":"settings-content"}>
                 {settingsSection === "multiAgents" && <MultiAgentsSettingsPanel settings={settings}
                   baseConfig={effectiveComposerRuntimeConfig ?? composerRuntimeConfig}
                   nativeRoster={projectSubagents.error || projectSubagents.pending ? undefined : projectSubagents.view}
                   nativeRosterLoading={projectSubagents.recovering || projectSubagents.pending} />}
               <SuspensePanel>
-                {settingsSection === "moriAssistant" && (
-                  <MoriAssistantSettingsPanel
-                    assistantId={activeMoriAssistantId}
-                    onSelectAssistant={(nextId) => {
-                      setActiveMoriAssistantId(nextId);
-                      void window.eco?.moriAssistantsActiveSet?.(nextId).catch(() => {});
-                    }}
-                    initialTab={moriSettingsTabRequest?.tab}
-                    tabRequestNonce={moriSettingsTabRequest?.nonce}
-                    initialWizardOpen={moriSettingsTabRequest?.wizardOpen}
-                    wizardRequestNonce={moriSettingsTabRequest?.nonce}
-                    onDone={() => { setSettingsOpen(false); setMoriOpen(true); }}
-                    onOpenComputerUse={() => setSettingsSection("computerUse")}
-                    onOpenMcp={() => setSettingsSection("mcp")}
-                    onOpenModelProviders={() => setSettingsSection("providers")}
-                  />
-                )}
                 {settingsSection === "preferences" && (
                   <LazyNotificationPreferencesPanel
                     settings={notificationSettings}

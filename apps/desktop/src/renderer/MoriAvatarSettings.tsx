@@ -29,11 +29,15 @@ const firstFrame = (petKey: string): AvatarSettings => ({ petKey, animation: "id
 export function MoriAvatarSettings({
   value,
   onChange,
+  defaultMascot = "builtin:bud",
+  customImageSelected = false,
   petList,
   onRefreshPets,
 }: {
   value: AvatarSettings | BuiltinMascotKey | null;
   onChange(value: AvatarSettings | BuiltinMascotKey | null): void;
+  defaultMascot?: BuiltinMascotKey;
+  customImageSelected?: boolean;
   petList?: MoriPetList | undefined;
   onRefreshPets?: (() => Promise<void>) | undefined;
 }) {
@@ -78,7 +82,7 @@ export function MoriAvatarSettings({
       <div className="mori-avatar-options" role="group" aria-label={t("moriAvatar.chooseAssistantAvatar")}>
         {BUILTIN_MASCOT_KEYS.map((key) => {
           const def = BUILTIN_MASCOTS[key];
-          const selected = value === key || (key === "builtin:bud" && !value);
+          const selected = value === key || (key === defaultMascot && !value && !customImageSelected);
           return (
             <button
               type="button"
