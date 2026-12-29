@@ -199,11 +199,23 @@ export class MoriTopicStore {
     if (!r || !(r.creator_principal_id===auth.principalId||auth.allowedTopicIds?.includes(r.id)||auth.isOwner)) return undefined;
     return this.mapTopic(r,auth);
   }
-  createTopic(input:{scopeId:string;title:string;summary?:string;auth:TopicAuthority;legacyThreadId?:string;needsClassification?:boolean}):TopicRecord {
-    this.verify(input.auth,input.scopeId);assert(input.title.trim(),"话题名称不能为空");
-    const id=key("topic"); const now=stamp();
-    this.run(`INSERT INTO assistant_topics(id,scope_id,title,summary,creator_principal_id,summary_fingerprint,created_at,updated_at,legacy_thread_id,needs_classification) VALUES(?,?,?,?,?,?,?,?,?,?)`,id,input.scopeId,input.title.trim(),input.summary??"",input.auth.principalId,input.auth.contextFingerprint,now,now,input.legacyThreadId??null,input.needsClassification?1:0);
-    return this.getTopic(id,input.auth);
+  createTopic(input:{scopeId:string;title:string;summary?:string;auth:TopicAuthority;legacyThreadId?:string;needsClassification?:boolean;sourceKey?:string;actionKey?:string}):TopicRecord {
+    return this.transaction(()=>{
+      this.verify(input.auth,input.scopeId);assert(input.title.trim(),"话题名称不能为空");
+      assert(Boolean(input.sourceKey)===Boolean(input.actionKey),"逻辑来源和动作键必须同时提供");
+      const payload={title:input.title.trim(),summary:input.summary??"",needsClassification:Boolean(input.needsClassification)};
+      if(input.sourceKey&&input.actionKey){
+        const prior=this.row("SELECT * FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND action_key=?",input.scopeId,input.sourceKey,input.actionKey);
+        if(prior){assert(prior.intent==="create_topic"&&prior.payload_hash===canonicalHash(payload)&&prior.principal_id===input.auth.principalId&&prior.authority_version===input.auth.authorityVersion&&prior.status==="committed","逻辑话题动作冲突或未确认");return this.getTopic(prior.topic_id,input.auth);}
+      }
+      const id=key("topic"); const now=stamp();
+      this.run(`INSERT INTO assistant_topics(id,scope_id,title,summary,creator_principal_id,summary_fingerprint,created_at,updated_at,legacy_thread_id,needs_classification) VALUES(?,?,?,?,?,?,?,?,?,?)`,id,input.scopeId,payload.title,payload.summary,input.auth.principalId,input.auth.contextFingerprint,now,now,input.legacyThreadId??null,input.needsClassification?1:0);
+      if(input.sourceKey&&input.actionKey){
+        const action=this.commitAction({scopeId:input.scopeId,topicId:id,sourceKey:input.sourceKey,actionKey:input.actionKey,intent:"create_topic",targetRef:id,payload,auth:input.auth});
+        this.settleAction(action.id,"committed",{topicId:id});
+      }
+      return this.getTopic(id,input.auth);
+    });
   }
   updateTopic(id:string,expectedRevision:number,patch:{title?:string;summary?:string;lifecycle?:TopicLifecycle;needsClassification?:boolean},auth:TopicAuthority):TopicRecord {
     return this.transaction(()=>{
