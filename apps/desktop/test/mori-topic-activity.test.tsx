@@ -300,3 +300,21 @@ test("F05 owner approval displays exact consent and group names; ambiguous, revo
   }
   expect(render([],base)).toBe("");
 });
+
+
+test("legacy tracker lists real history and points new requests to chat without a creation form",async()=>{
+  const {MoriOperatorWorkTrackerTab}=await import("../src/renderer/MoriOperatorWorkTrackerTab");
+  const f=fixture();
+  try {
+    const item=f.store.saveWorkItem({title:"原有历史跟进记录",objective:"保留原文"});
+    const html=renderLocalized(<MoriOperatorWorkTrackerTab
+      snapshot={{members:[],workItems:[item]} as unknown as import("../src/shared/im-operator").OperatorSnapshot}
+      assistantId="personal" onReload={async()=>{}} />,"zh-CN");
+    expect(html).toContain(item.title);
+    expect(html).toMatch(/新工作请在助理对话里提出|Start new work in a chat/);
+    expect(html).not.toMatch(/新建(大目标|事项|跟进事项)|Create (goal|item)/);
+    const source=fs.readFileSync(path.resolve(import.meta.dir,"../src/renderer/MoriOperatorWorkTrackerTab.tsx"),"utf8");
+    expect(source).not.toContain("openCreateEditor");
+    expect(source).toContain("id: editingItem.id");
+  }finally{f.db.close();}
+});

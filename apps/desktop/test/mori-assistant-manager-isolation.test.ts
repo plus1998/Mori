@@ -1368,3 +1368,28 @@ test("F05 owner-only desktop share IPC refuses other frames and assistants, and 
     expect(inst.operator.store.listOutboxByStatus(["pending","sending","sent","failed","unknown"])).toHaveLength(0);
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
+
+
+test("legacy saveWorkItem IPC cannot create unscoped work; explicit existing history remains editable",async()=>{
+  const dataDir=makeTempDir("mori-work-history-only-");
+  const handlers=new Map<string,(e:unknown,...args:unknown[])=>unknown>();
+  const {manager}=createTestManager(dataDir,new Map(),{},false,{
+    ipcMain:{handle:(k,cb)=>{handlers.set(k,cb)},removeHandler:k=>{handlers.delete(k)}}
+  });
+  try{
+    await manager.initialize();
+    const host=manager.requireInstance(PERSONAL_ASSISTANT_ID).operator;
+    const O=(await import("../src/shared/im-operator")).MORI_OPERATOR_CHANNELS;
+    const save=handlers.get(O.saveWorkItem)!;
+    const before=host.store.listWorkItems().length;
+    for(const input of [{title:"过时窗口的新事项"},{id:" ",title:"过时新事项"},{id:12,title:"无效修改"},null])
+      await expect(Promise.resolve(save({},input,PERSONAL_ASSISTANT_ID))).rejects.toThrow("新事项请在助理对话中提出");
+    expect(host.store.listWorkItems()).toHaveLength(before);
+    const old=host.store.saveWorkItem({title:"已有历史记录",objective:"核对资料"});
+    expect((await save({},{id:old.id,expectedRevision:old.revision,objective:"补充历史备注"},PERSONAL_ASSISTANT_ID) as {id:string}).id).toBe(old.id);
+    expect(host.store.getWorkItem(old.id)?.objective).toBe("补充历史备注");
+    expect(host.store.listWorkItems()).toHaveLength(before+1);
+    await expect(Promise.resolve(save({},{id:"not-an-existing-item",title:"假冒旧记录"},PERSONAL_ASSISTANT_ID))).rejects.toThrow();
+    expect(host.store.listWorkItems()).toHaveLength(before+1);
+  }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
+});

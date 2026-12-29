@@ -2002,7 +2002,7 @@ export class MoriAssistantManager {
       op(assistantId).getWorkItemDetail(String(id)),
     );
     this.handle(O.saveWorkItem, (input: unknown, assistantId?: unknown) =>
-      op(assistantId).saveWorkItem(input as OperatorSaveWorkItemInput),
+      op(assistantId).saveExistingWorkItem(input as OperatorSaveWorkItemInput),
     );
     this.handle(O.appendWorkItemLog, (input: unknown, assistantId?: unknown) =>
       op(assistantId).appendWorkItemLog(input as OperatorAppendWorkItemLogInput),

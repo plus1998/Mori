@@ -10,10 +10,8 @@ import {
   MessageSquarePlus,
   Pencil,
   Play,
-  Plus,
   RotateCcw,
   Search,
-  Target,
   Trash2,
   User,
   X,
@@ -229,7 +227,6 @@ export function MoriOperatorWorkTrackerTab({
   const [deadlineLocal, setDeadlineLocal] = useState("");
   const [followUpPolicy, setFollowUpPolicy] = useState<WorkItemFollowUpPolicy>("remind_owner");
   const [maxNudges, setMaxNudges] = useState(3);
-  const [initialNote, setInitialNote] = useState("");
 
   // Inline log form state
   const [logSummary, setLogSummary] = useState("");
@@ -340,29 +337,8 @@ export function MoriOperatorWorkTrackerTab({
     setError("");
   };
 
-  const openCreateEditor = (initialKind: WorkItemKind) => {
-    setEditingItem(null);
-    setKind(initialKind);
-    setParentId("");
-    setTitle("");
-    setObjective("");
-    setStatus("active");
-    setPriority("normal");
-    setWaitingOnType("none");
-    setWaitingOnPrincipalId("");
-    setWaitingOnLabel("");
-    setNextAction("");
-    setNextFollowUpLocal("");
-    setDeadlineLocal("");
-    setFollowUpPolicy("remind_owner");
-    setMaxNudges(3);
-    setInitialNote("");
-    setError("");
-    setNotice("");
-    setEditorOpen(true);
-  };
-
   const openEditEditor = (item: AssistantWorkItemRecord) => {
+    if (item.topicId) return;
     setEditingItem(item);
     setKind(item.kind);
     setParentId(item.parentId ?? "");
@@ -378,13 +354,13 @@ export function MoriOperatorWorkTrackerTab({
     setDeadlineLocal(toDatetimeLocalValue(item.deadlineAt));
     setFollowUpPolicy(item.followUpPolicy);
     setMaxNudges(item.maxNudges);
-    setInitialNote("");
     setError("");
     setNotice("");
     setEditorOpen(true);
   };
 
   const handleSave = async () => {
+    if (!editingItem?.id || editingItem.topicId) return;
     setSaving(true);
     setError("");
     setNotice("");
@@ -393,7 +369,8 @@ export function MoriOperatorWorkTrackerTab({
       const deadlineAt = fromDatetimeLocalValue(deadlineLocal);
       const saved = await desktopApi().moriOperatorSaveWorkItem(
         {
-          ...(editingItem ? { id: editingItem.id, expectedRevision: editingItem.revision } : {}),
+          id: editingItem.id,
+          expectedRevision: editingItem.revision,
           kind,
           parentId: kind === "goal" ? null : parentId || null,
           title,
@@ -408,15 +385,10 @@ export function MoriOperatorWorkTrackerTab({
           deadlineAt,
           followUpPolicy,
           maxNudges,
-          ...(!editingItem && initialNote.trim() ? { initialNote: initialNote.trim() } : {}),
         },
         assistantId,
       );
-      setNotice(
-        editingItem
-          ? `已更新 「${saved.title}」。`
-          : `已创建 「${saved.title}」。`,
-      );
+      setNotice(`已更新 「${saved.title}」。`);
       closeEditor();
       setSelectedId(saved.id);
       await onReload();
@@ -582,7 +554,7 @@ export function MoriOperatorWorkTrackerTab({
             </span>
           </div>
           <span className="mori-mem-desc">
-            {moriOperatorUiText("独立于项目待办与长期记忆，记录大目标、在做什么、跟进记录、当前状态、等谁处理与下一步；到点自动巡检并主动跟进。")}
+            {moriOperatorUiText("在这里查看历史跟进记录。新工作请在助理对话里提出，在话题的事项卡查看进度。")}
           </span>
         </div>
         <div className="mori-mem-header-actions">
@@ -595,22 +567,6 @@ export function MoriOperatorWorkTrackerTab({
             {sweeping ? <LoaderCircle size={13} className="spinning" /> : <BellRing size={13} />}
             <span>{counts.due > 0 ? `立即巡检到期项 (${counts.due})` : "暂无到期项"}</span>
           </SettingsButton>
-          <SettingsButton
-            type="button"
-            variant="ghost"
-            onClick={() => openCreateEditor("goal")}
-          >
-            <Target size={13} />
-            <span>{moriOperatorUiText("新建大目标")}</span>
-          </SettingsButton>
-          <SettingsButton
-            type="button"
-            variant="primary"
-            onClick={() => openCreateEditor("item")}
-          >
-            <Plus size={14} />
-            <span>{moriOperatorUiText("新建事项")}</span>
-          </SettingsButton>
         </div>
       </div>
 
@@ -621,16 +577,12 @@ export function MoriOperatorWorkTrackerTab({
         <p role="status" style={{ margin: 0, color: "#16a34a", fontSize: 12 }}>{notice}</p>
       ) : null}
 
-      {/* Collapsible create / edit form */}
-      {editorOpen ? (
+      {/* Existing unbound history only; new work originates in the assistant conversation. */}
+      {editorOpen && editingItem ? (
         <div className="mori-mem-editor">
           <div className="mori-mem-editor-head">
             <strong>
-              {editingItem
-                ? `编辑 「${editingItem.title}」`
-                : kind === "goal"
-                  ? "新建大目标"
-                  : "新建跟进事项"}
+              编辑 「{editingItem.title}」
             </strong>
             <SettingsButton variant="ghost" type="button" onClick={closeEditor}>
               <X size={13} />
@@ -869,17 +821,6 @@ export function MoriOperatorWorkTrackerTab({
             ) : null}
           </div>
 
-          {!editingItem ? (
-            <div className="mori-mem-field">
-              <span className="mori-mem-field-label">{moriOperatorUiText("初始跟进记录（可选）")}</span>
-              <SettingsInput
-                value={initialNote}
-                placeholder={moriOperatorUiText("例如：今天下午已经在群里同步过初版需求")}
-                onChange={(e) => setInitialNote(e.target.value)}
-              />
-            </div>
-          ) : null}
-
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
             <SettingsButton type="button" variant="ghost" onClick={closeEditor}>
               {moriOperatorUiText("取消")}
@@ -891,7 +832,7 @@ export function MoriOperatorWorkTrackerTab({
               onClick={() => void handleSave()}
             >
               {saving ? <LoaderCircle size={13} className="spinning" /> : <Check size={13} />}
-              <span>{editingItem ? "保存修改" : "创建"}</span>
+              <span>{moriOperatorUiText("保存修改")}</span>
             </SettingsButton>
           </div>
         </div>
@@ -954,7 +895,7 @@ export function MoriOperatorWorkTrackerTab({
             >
               <p style={{ margin: 0, fontSize: 13 }}>
                 {allItems.length === 0
-                  ? "还没有跟进事项。你可以点右上角「新建事项 / 新建大目标」，或直接在对话里让助理帮你记进跟进清单。"
+                  ? moriOperatorUiText("还没有历史跟进记录。直接在对话里告诉助理要做什么，进度会显示在对应的话题里。")
                   : "当前筛选条件下没有匹配的跟进事项。"}
               </p>
             </div>

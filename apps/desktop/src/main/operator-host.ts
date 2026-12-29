@@ -7148,7 +7148,7 @@ export class OperatorHost {
     );
     this.handle(C.getWorkItem, (id) => this.getWorkItemDetail(String(id)));
     this.handle(C.saveWorkItem, (input) =>
-      this.saveWorkItem(input as OperatorSaveWorkItemInput),
+      this.saveExistingWorkItem(input as OperatorSaveWorkItemInput),
     );
     this.handle(C.appendWorkItemLog, (input) =>
       this.appendWorkItemLog(input as OperatorAppendWorkItemLogInput),
@@ -7195,6 +7195,13 @@ export class OperatorHost {
       throw new Error(`未找到跟进事项：${idOrCode}`);
     }
     return detail;
+  }
+
+  /** Historical tracker IPC edits existing records only. A new request must enter its scoped assistant Topic. */
+  saveExistingWorkItem(input: OperatorSaveWorkItemInput): AssistantWorkItemRecord {
+    if (typeof input?.id !== "string" || !input.id.trim())
+      throw new Error("新事项请在助理对话中提出。这里仅可编辑已有的历史跟进记录。");
+    return this.saveWorkItem(input);
   }
 
   saveWorkItem(input: OperatorSaveWorkItemInput): AssistantWorkItemRecord {
