@@ -1,0 +1,44 @@
+# Topic v0.3 重构验收矩阵（隔离本地开发）
+
+依据《Mori-助理本体与分身架构设计-v0.3.md》《Mori-助理重构实施与数据迁移方案.md》版本 3 的 T01–T24 / F01–F20。基线 f83286cb。**此表是工程测试追踪，不是生产切换批准。** 本轮只使用隔离工作树、SQLite/原生协议测试数据、mock 渠道和本地 mock Harness；不会读取或改写生产聊天、账号、数据库、Mori.app 或工作区。
+
+说明：DEV 为隔离真实应用/接口或真实本地状态机已验证，PARTIAL 为具体子断言已验证但剩余项尚需补足，LIVE 指需要另有权限的真实外部测试群/服务/上线维护窗口。不能把只有模型提示、只有 UI 种子数据或 provider 接收成功当执行通过。
+
+| T / F | 真实生产路径（修改点）与证据 | 门禁与限制 |
+| --- | --- | --- |
+| T01 / F01 | mori-assistant-service：scope/catalog→Topic/WorkItem→原 SessionMessageBus→mori-assistant-subtasks native。mori-assistant.test 的 v3 natural request three investigations；无 seed Electron composer 两轮、三独立 executable、同 Codex native steer、版本 2/1/1、两条 Inbox 消费、真实待验收。 | DEV；最终 HEAD 重跑实际桌面。 |
+| T02 / F03 | session-message-bus/store、pi-tracked-input、ACP JSON-RPC、runtime/native receipt。session-endpoint-durability 的 capability/approval gates、本体同事项增量、pi-tracked-input.test。 | DEV 的实际本地协议/受控执行器；真实每个外部厂商不承诺全支持。 |
+| T03 / F02 | mori_topic_catalog/select/revise、scoped action receipts 和 source 引用；TopicStore multi-action / 同名隔离、Bus conflicting reuse。 | PARTIAL：一句多目标跨不同 Topic、同名歧义/引用明确新目标完整自然测试待核销。 |
+| T04 / F04 | Service per-lane + Topic lease；session-execution-resources 实际资源 fence。mori-assistant.test 的 different topic busy 与 project resource conflict；session-endpoint-durability.test 的 old writer。 | DEV 并行/互斥；授权外部群实际接入另验。 |
+| T05 / F05 | Scope 按 app/tenant/chat/thread/principal 保存；不可跨域写入或订阅；getScope/live grant；TopicStore scope revocation + original reply address；manager isolation。 | PARTIAL：跨群明确授权共享摘要的创建/审批流程和实际群投递尚需专门验收；无授权安全拒绝。 |
+| T06 / F06 | operator-host、Inbox/Feishu adapter；mori-ingress-v3 的 100 receipt、non-target 不抢 key、transport 重投。 | DEV 合成事件协议；LIVE 实际飞书事件由 F12。 |
+| T07 / F07 | mori-collaboration、原 Bus restricted collaboration、持久 grant/root budget、原人 union/tenant/group grant、结果 Main 实际消费。mori-ingress-v3 structured grants、real host collaboration；Bus cross-assistant negative。 | DEV 两真实 OperatorStore/host + 合成 app/client；LIVE 含 bot@ 与真实全群权限。 |
+| T08 / F09 | feishu-send-limit，Outbox 同 intent UUID/未知回执，严格原回复。mori-ingress-v3 rate budget + ambiguous reply；operator-outbox-worker、feishu-im-adapter 三类回复。 | DEV mock adapter；LIVE 平台真实窗口/权限和群共享限额。 |
+| T09 / F10 | Service actual worker model/harness + compatible account pool；session-execution-resources 已知动作账/未知 fence。mori-assistant.test compatible body quota、worker quota、legacy selected accounts，Bus safe account handover。 | DEV 合成 quota/原生调用；LIVE 实际账户兼容及真实上游额度。 |
+| T10 / F08/F11 | Topic leases/Inbox/version/CAS、SessionMessageStore、原生 stop 证据、持久 execution receipt；multi-agents-result-recovery，TopicStore supersession/lease。 | PARTIAL：全部进程崩溃提交点和实际审批恢复逐项确认；未知安全保留，不等于已停止。 |
+| T11 | mori-topic-store/migration、operator-store additive schema、startup marker、copy-only dry-run；metadata quarantine/legacy backup/future version/duplicate placeholder tests。 | DEV 合成旧库，计数/旧字段内容/原源 hash/checkpoint 一致；LIVE 真实生产旧数据未读亦未迁。 |
+| T12 | Backup/版本门禁、事务、SQLite 原 lease 单写、offline copy-only migration、回退 runbook。 | PARTIAL：真实生产旧新写方切换与升级后新外部动作恢复需授权维护窗口。开发回退验证备份与历史保留。 |
+| T13 / F13 | 同一 SessionMessageBus/Store/Controls，restricted endpoints（assistant/subtask/project）。原 MultiAgents tests + v3 real worker + v3 project thread:start + recovery；没有独立助理 transport。 | DEV；复核最终组合并发与结果回投。 |
+| T14 / F13 | Main/Topic separate factual execution vs review；reviewWorkItem current revision；MultiAgents startup 不标 succeeded；TopicStore attempt lineage/legacy unknown。multi-agents-result-recovery+DB/native fixtures；Electron 实际 review 两项。 | DEV 核心；完整旧孤儿审批/原生会话恢复经权限核对。 |
+| T15 / F14 | Inbox durable 100 receipt/ACK、per-lane；Bus capability rejection→queue、unknown hold；ACP 原生协议 fixture、Mori 队列版本。 | PARTIAL：同 Scope 多请求/不同 Topic+ACP failover 组合压测与 P95 未测完；真实 Antigravity 不宣称全支持。 |
+| T16 / F14 | mori-jev-classifier、Inbox/flow control；明确 @、ambient、安全否决、优先级、JEV fallback；mori-ingress-v3 JEV test/manager isolation。 | PARTIAL：受权明确原始发送/停止控制直达及前台挂起优先专门 fixture 待完成。 |
+| T17 / F14 | Worker actual resolved provider/model/Harness/effort，retired settings read-only，UI topic activity；natural request 旧禁用/limit1 不阻三个；MoriAccount/retired-settings tests + 实际 mock Codex 并发和 UI。 | DEV 新绑定继承；真实供应商额度与旧未确认工作不冒充可续。 |
+| T18 | 静态退休清单另见下；全 TS/build/实际 Electron；旧历史保留，日常模型/分身配置和直接分身IPC已删除。 | PARTIAL：最终 grep/相关全回归/剩余历史兼容实证；生产旧在途观察期尚未进行。 |
+| T19 / F15 | Shared Bus wait_result/consumed/acceptance；session-endpoint-durability mute/circuit/log-only/three failures+restart；multi-agents-result-recovery。 | DEV 真实 SQLite/两级结果；最终本体+项目组合确认。 |
+| T20 / F16 | TopicStore create/revise/action CAS、stable key × target × payload × authority；Bus fanout/conflicting reuse/fence；v3 two-round、Electron move/schedule、project exact turn。 | DEV 独立事务/原项目执行；PARTIAL 真实原项目入口直接修订父级 WorkItem 只应明确绑定，不混淆内部 plan 与外部业务目标。 |
+| T21 / F17 | session-execution-resources real stop/fence、ACPRPC迟到真实 evidence、project claim preflight；topic lease renewal、worker actual cancel、其它 lane 并行。 | PARTIAL：明确禁止尚未发送授权效果门槛及 native停止证据组合待最终核销；unknown 保持而非谎报停止。 |
+| T22 / F18 | Scope ownership/version/contextFingerprint、artifact/review evidence gates、live grant recheck；TopicStore principal mismatch/revocation、manager isolation/collaboration restricted runtime。 | PARTIAL：同 Topic 撤权+内容变更+压缩后旧审批端到端组合尚需实证。 |
+| T23 / F19 | Scheduled source key occurrence、WorkItem+ReplySubscription 原地址、Outbox UUID、failure fact routing；TopicStore schedule/progress/replay、manager periodic tests。 | LIVE 飞书灰度前门槛，同时跨两原生 thread/发起人、重启及 occurrence 组合须核对；不承诺离线准时。 |
+| T24 / F20 | Inbox edit/recall/tombstone, UI originally observed CAS, moveWorkItem 同范围不搬原回报；mori-queue-controls、mori-ingress-v3 edit recall、TopicActivity 与实际 Electron 操作/relaunch。 | DEV 本地控制与同 scope 更正、合成 Feishu recall；实际作者/管理员权限需 LIVE。 |
+| F12 | Feishu adapter/真实 sender 识别、权限 gate、mock group测试和 shared rate。 | **LIVE 尚未执行**。需另一个授权测试 app/群，分别实际人类@、含bot@、全群 scope、原生 thread 收件、回复、重投；不能以 mock 或订阅成功声称真实权限。 |
+
+## 静态退役检查（最终 HEAD 更新）
+
+- directFeishuSubtask、moriAssistantSubtask：当前正常源码零命中；旧 UI panel/CSS 已删除，Topic activity/控制替代。
+- routingMode/defaultSubtaskProfile/subtaskProfiles/subtaskAgent/subtaskLimit/subtasksEnabled：历史 state v1、迁移解析及只读旧设置 guard 保留；日常配置编辑与新工作依赖须为零，核对新 worker 实际绑定。
+- automaticSubtask、tryConsumePeerHop/resetPeerHops：检查无消费者死代码是否已删除，不能只隐藏 UI。
+- fast_dispatch_owner/autoDeliverReply：旧 enum/记录显示、历史 request/approval 原字段可保留；检查正常 new-request route、旧直接 reviewer/report/旧 bypass 和独立常态 dispatcher 零活跃引用，保留必要原生底层和历史批准入口。
+- 未自动重发/重新发送：助手明确未消费普通请求不得要求重发；通用项目历史缺原图/无法恢复等有真实前提提示不误删。未知发送保留事实。
+- 原生 project MultiAgents、审批、账号池、MCP、Skills、旧 V2/history/task JSON 和真实埋点不是废弃数据。
+
+最终以测试日志、git grep、git diff --check、独立工作树 TypeScript 和实际 desktop build/启动、源码 HEAD 为准；任何未核销 P0 不得报告已上线可用。
