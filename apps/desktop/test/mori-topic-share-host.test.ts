@@ -167,3 +167,33 @@ describe("scoped topic publication host",()=>{
     }finally{await host.close();rmSync(temp,{recursive:true,force:true});}
   });
 });
+
+test("scoped main-timeline response cannot enter another native topic of the same group",async()=>{
+  const temp=mkdtempSync(join(tmpdir(),"mori-native-boundary-"));
+  const channelId=DEFAULT_FEISHU_CHANNEL_ID;
+  const sent:string[]=[];
+  const adapter:IMChannelAdapter={id:channelId,platform:"feishu",capabilities:FEISHU_CAPABILITIES,start:async()=>{},stop:async()=>{},
+    getStatus:()=>({channelId,platform:"feishu",state:"connected"}),sendText:async(address,text,opts)=>{
+      opts?.assertBeforeSend?.();sent.push(address.replyToMessageId??"none");return {messageId:"sent-"+sent.length};
+    }};
+  const host=new OperatorHost({assistantId:"work",assistantKind:"work",dbPath:join(temp,"store.sqlite"),dataDir:temp,
+    desktopProjects:()=>[],secretCodec:{isAvailable:()=>true,encrypt:s=>s,decrypt:s=>s},broadcastChanged:()=>{},
+    createFeishuAdapter:()=>adapter,onAcceptedBatch:async()=>{}});
+  try{
+    await host.saveFeishuChannel({config:{appId:"fixture",domain:"feishu",processingMode:"active",groupScopeMode:"allowlist",allowedChatIds:["same-group"],directMessageMode:"owner_only",groupRequireMention:true},appSecret:"fixture"});
+    const owner=host.bindOwnerIdentity({channelId,platformUserId:"owner"});
+    await host.setActivation({enabled:true});await host.toggleChannel({channelId,enabled:true});
+    const main:NormalizedInboundMessage={platform:"feishu",channelId,platformEventId:"ev-main",platformMessageId:"main-origin",senderType:"user",senderPlatformId:"owner",mentionedBot:true,text:"main request",attachments:[],occurredAt:new Date().toISOString(),rawMeta:{},address:{platform:"feishu",channelId,chatId:"same-group",chatType:"group",threadKey:"main",replyToMessageId:"main-origin"}};
+    const native:NormalizedInboundMessage={...main,platformEventId:"ev-native",platformMessageId:"native-request",text:"separate topic request",rawMeta:{inThread:true,platformThreadId:"topic-native"},address:{...main.address,threadKey:"topic-native",platformThreadId:"topic-native",inThread:true,replyToMessageId:"native-request"}};
+    for(const message of [main,native]){
+      const auth=host.topicAuthority(message,owner);
+      host.store.stageInbound(message,{platform:"feishu",channelId,targetId:"work",sourceId:message.platformMessageId,scopeId:auth.scopeId,principalId:auth.principalId,authorityVersion:auth.authorityVersion});
+    }
+    const a=host.topicAuthority(main,owner);
+    const meta={platform:"feishu",channelId,chatId:"same-group",chatType:"group" as const,platformMessageId:"main-origin",senderPlatformId:"owner",senderIsOwner:true};
+    await expect(host.executeMoriImTool("mori_im_send_message",{channelId,chatId:"same-group",chatType:"group",replyToMessageId:"native-request",text:"must not cross native context"},meta,a)).rejects.toThrow();
+    expect(sent).toEqual([]);
+    await host.executeMoriImTool("mori_im_send_message",{channelId,chatId:"same-group",chatType:"group",replyToMessageId:"main-origin",text:"authorized original"},meta,a);
+    expect(sent).toEqual(["main-origin"]);
+  }finally{await host.close();rmSync(temp,{recursive:true,force:true});}
+});
