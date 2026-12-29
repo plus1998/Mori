@@ -2571,3 +2571,18 @@ test.skipIf(!sqliteAvailable)(
     expect(record?.attachments).toEqual([{ mediaType: "image/jpeg", data: "preview-payload" }]);
   },
 );
+
+test.skipIf(!sqliteAvailable)("startup accepts queued Mori messages beside native events without a provenance key, without deleting either",async()=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),"eco-null-prompt-source-"));
+  try{
+    const store=await createConversationStore(path.join(dir,"eco-coding.sqlite"));
+    const now="2026-12-29T14:39:28.000Z",id="thr_mori_durable_result_null_source";
+    store.saveThread({id,title:"Synthetic pending result",prompt:"original result",workspacePath:dir,status:"idle",message:"",createdAt:now,updatedAt:now,coreKind:"codex",coreLockedAt:now});
+    const queued=store.conversationV2().sendMessage({principalId:"mori-assistant",conversationId:id,clientCommandId:"durable-result",messageId:"mori-user-durable-result",turnId:"mori-run-durable-result",text:"same result material"});
+    store.conversationV2().append({conversationId:id,eventId:"native-no-source-key",type:"message.created",occurredAt:now,turnId:"other-native-turn",messageId:"native-unproven-user",payload:{role:"user",body:"same result material",status:"final"}});
+    expect(store.reconcileAllConversationV2AcceptedPromptDuplicates()).toEqual({conversations:1,scanned:1,repaired:0,ambiguous:0});
+    expect(store.conversationV2().getMessage(id,queued.messageId)).toMatchObject({status:"queued",isDeleted:false});
+    expect(store.conversationV2().getMessage(id,"native-unproven-user")).toMatchObject({status:"final",isDeleted:false});
+    expect(store.conversationV2().listUserMessages(id)).toHaveLength(2);
+  }finally{await fs.rm(dir,{recursive:true,force:true});}
+});

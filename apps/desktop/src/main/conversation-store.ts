@@ -8498,7 +8498,7 @@ export class ConversationStore {
       seq: number;
       type: string;
       event_id: string;
-      source_event_key: string;
+      source_event_key: string | null;
       message_id: string | null;
       payload_json: string;
       occurred_at: string;
@@ -8545,7 +8545,7 @@ export class ConversationStore {
               row.message_id !== acceptedMessageId &&
               row.seq > accepted.seq &&
               row.seq <= accepted.seq + 8 &&
-              row.source_event_key.startsWith("desktop:user:") &&
+              row.source_event_key?.startsWith("desktop:user:") === true &&
               parseBody(row.payload_json) === body,
           )
           .filter((row) => {
