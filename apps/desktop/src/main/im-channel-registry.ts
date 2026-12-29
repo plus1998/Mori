@@ -160,6 +160,7 @@ export class IMChannelRegistry {
     const res = await adapter.sendText(address, text, {
       replyInThread,
       ...(opts?.mentions && opts.mentions.length > 0 ? { mentions: opts.mentions } : {}),
+      ...(opts?.deliveryUuid ? {deliveryUuid:opts.deliveryUuid}:{}),
     });
     if (res.messageId) {
       this.callbacks.onOutboundAudit?.({
@@ -193,6 +194,7 @@ export class IMChannelRegistry {
     const res = await adapter.sendCard(address, card, {
       replyInThread,
       ...(opts?.mentions && opts.mentions.length > 0 ? { mentions: opts.mentions } : {}),
+      ...(opts?.deliveryUuid ? {deliveryUuid:opts.deliveryUuid}:{}),
     });
     if (res.messageId) {
       this.callbacks.onOutboundAudit?.({
@@ -220,7 +222,7 @@ export class IMChannelRegistry {
     }
     const replyInThread =
       (opts?.replyInThread ?? address.inThread === true) && adapter.capabilities.threads;
-    const res = await adapter.sendImage(address, image, { replyInThread });
+    const res = await adapter.sendImage(address, image, { replyInThread, ...(opts?.deliveryUuid?{deliveryUuid:opts.deliveryUuid}:{}) });
     if (res.messageId) {
       this.callbacks.onOutboundAudit?.({
         action: "send_image",
@@ -247,7 +249,7 @@ export class IMChannelRegistry {
     }
     const replyInThread =
       (opts?.replyInThread ?? address.inThread === true) && adapter.capabilities.threads;
-    const res = await adapter.sendFile(address, file, { replyInThread });
+    const res = await adapter.sendFile(address, file, { replyInThread, ...(opts?.deliveryUuid?{deliveryUuid:opts.deliveryUuid}:{}) });
     if (res.messageId) {
       this.callbacks.onOutboundAudit?.({
         action: "send_file",

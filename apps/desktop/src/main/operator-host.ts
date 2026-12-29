@@ -1,7 +1,10 @@
 import { sanitizeInboundFileName } from "./feishu-im-adapter";
 import { dispatchRecommendation, recommendedToDispatchSelection, selectDispatch, type DispatchProbe } from "./operator-dispatch-selection";
 import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
+import { inboxKey } from "./mori-assistant-inbox";
+import { classifyJevMessage, type JevSignal } from "./mori-jev-classifier";
+import type { TopicAuthority } from "../shared/mori-topic";
 import path from "node:path";
 import { matchSubtaskCommand } from "../shared/assistant-subtask";
 import type { ApprovalModelSelection } from "../shared/approval-model";
@@ -15,6 +18,7 @@ import type {
   InboundFileDownloadOptions,
   NormalizedCardAction,
   NormalizedInboundMessage,
+  NormalizedInboundRecall,
   OutboundCardButton,
   OutboundCardSpec,
   OutboundCardTone,
@@ -458,6 +462,7 @@ export class OperatorHost {
   private readonly ipcChannels: string[] = [];
   private unsubscribeSessionMessageBus: (() => void) | null = null;
   private cachedDispatchAccounts: OperatorDispatchAccountOption[] = [];
+  private readonly rehydratingInbound = new Set<string>();
   private readonly readingInboundCards = new Set<string>();
   private readonly readingInboundMergeForwards = new Set<string>();
   private readonly readingInboundQuotes = new Set<string>();
@@ -549,7 +554,8 @@ export class OperatorHost {
       onChanged: () => this.notifyChanged(),
     });
     this.registry = new IMChannelRegistry({
-      onMessage: (message) => this.handleInboundMessage(message),
+      onMessage: (message) => this.acceptIncomingReceipt(message),
+      onRecall: (recall) => this.handleInboundRecall(recall),
       onCardAction: (action) => this.handleCardAction(action),
       onStatusChanged: (status) => this.handleChannelStatusChanged(status),
       onOutboundAudit: (event) => {
@@ -572,6 +578,7 @@ export class OperatorHost {
     });
     this.coordinator = new OperatorInboundCoordinator({
       colleagueSessions: Boolean(deps.colleagueHome),
+      independentMessages: true,
       ownerSubtaskControls: this.assistantKind === "work" && Boolean(deps.runOwnerOperator),
       getFlowControl: () => extractFlowControl(this.store.getPublishedPolicy().bundle),
       getPolicyRevision: () => this.store.getPublishedPolicy().revision,
@@ -580,8 +587,36 @@ export class OperatorHost {
         this.notifyChanged();
       },
       onDispatchBatch: async (batch, message, principal) => {
-        const run = () => this.executeReadyBatch(batch, message, principal)
-          .finally(() => this.pendingMentionGets.delete(batch.id));
+        const run = async () => {
+          const attempts = batch.eventIds.flatMap(id => {
+            const entry = this.store.inbox.getBySourceRef(id);
+            const claimed = entry && this.store.inbox.claim(entry.key,{contentVersion:entry.contentVersion});
+            return claimed ? [claimed] : [];
+          });
+          if (batch.eventIds.length && !attempts.length) return;
+          // New production batches have one original event. Never merge old
+          // unclaimed/retracted content back into an authorized decision.
+          if (attempts.length !== batch.eventIds.length) {
+            for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{state:"pending",reason:"批次部分已失效，等待重新校对"});
+            return;
+          }
+          try {
+            const live = this.store.findPrincipalByIdentity(message.channelId,message.senderPlatformId);
+            if (!live || live.id !== principal.id || live.role !== principal.role) {
+              for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{state:"rejected",reason:"原发送人授权已变更"});
+              return;
+            }
+            await this.executeReadyBatch(batch,message,live);
+            const actual=this.store.getMessageBatch(batch.id);
+            for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{
+              state:actual?.status==="failed" ? "unknown" : "consumed",
+              receipt:batch.id, ...(actual?.error ? {reason:actual.error} : {}),
+            });
+          } catch(error) {
+            for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{state:"unknown",reason:String(error)});
+            throw error;
+          } finally {this.pendingMentionGets.delete(batch.id);}
+        };
         if (!deps.colleagueHome || principal.role === "owner") return run();
         const key = colleagueScope(message, principal);
         const previous = this.colleagueQueues.get(key);
@@ -816,6 +851,7 @@ export class OperatorHost {
   get activePipelineReady(): boolean {
     return (
       typeof this.deps.onAcceptedBatch === "function" ||
+      typeof this.deps.runOwnerOperator === "function" ||
       typeof this.deps.resolveTriageModelRoute === "function"
     );
   }
@@ -823,6 +859,7 @@ export class OperatorHost {
   async initialize(): Promise<void> {
     if (this.initialized || this.closed) return;
     this.initialized = true;
+    this.store.inbox.recoverInterrupted();
 
     // WeChat is strictly reserved for the personal assistant direct channel; purge any legacy wechat rows from operator store.
     for (const channel of this.store.listChannelsPublic()) {
@@ -859,6 +896,7 @@ export class OperatorHost {
       this.outboxWorker.start();
     }
     this.startWorkFollowUpScanner();
+    this.recoverPendingInbound();
     this.notifyChanged();
   }
 
@@ -4260,15 +4298,110 @@ export class OperatorHost {
     return name && name !== trimmedId ? name : undefined;
   }
 
+  /** Stable Topic scope for an authenticated requester; the group main timeline is
+   * one scope even when the platform generates a different message/root ID.
+   */
+  topicAuthority(message: NormalizedInboundMessage, principal: PrincipalRecord): TopicAuthority {
+    const authorityVersion=createHash("sha256").update(JSON.stringify([
+      principal.id,principal.role,[...principal.allowedProjects].sort(),[...principal.allowedDocScopes].sort(),
+      principal.identities.map(i=>[i.channelId,i.platformUserId]).sort(),
+      this.store.getPublishedPolicy().revision,
+      this.store.getChannelPublic(message.channelId)?.config??null,
+    ])).digest("hex");
+    const scope=this.store.topics.resolveScope({platform:message.platform,channelId:message.channelId,
+      chatId:message.address.chatId,threadKey:message.address.inThread ? (message.address.platformThreadId??message.address.threadKey) : "main",
+      chatType:message.address.chatType,principalId:principal.id,authorityVersion,
+      ...(typeof message.rawMeta.eventTenantKey==="string" ? {tenantKey:message.rawMeta.eventTenantKey}:{}),
+    });
+    return {scopeId:scope.id,principalId:principal.id,authorityVersion,
+      contextFingerprint:createHash("sha256").update(JSON.stringify([scope.id,principal.id,authorityVersion])).digest("hex"),
+      ...(principal.role==="owner"?{isOwner:true}:{}),
+    };
+  }
+  private stageIncoming(message:NormalizedInboundMessage) {
+    const senderHuman = message.senderType === "user" || message.senderType === undefined;
+    // Bot/unknown text is not an authorization token, even if it claims an owner.
+    if (!senderHuman) {
+      this.store.recordInboundEvent(message,"ignored_self");
+      this.notifyChanged();
+      return false;
+    }
+    const principal=this.store.resolveOrCreatePrincipalForInbound(message.channelId,message.platform,message.senderPlatformId,{
+      ...(message.senderTenantKey?{tenantKey:message.senderTenantKey}:{}),chatId:message.address.chatId,
+    });
+    const channel=this.store.getChannelPublic(message.channelId);
+    const cfg=message.platform==="feishu" ? normalizeFeishuChannelConfig(channel?.config) : undefined;
+    const denied=this.assistantKind==="personal"
+      ? message.address.chatType!=="direct" || principal.role!=="owner"
+      : cfg && (message.address.chatType==="group"
+      ? cfg.groupScopeMode==="allowlist"&&!cfg.allowedChatIds.includes(message.address.chatId)
+      : cfg.directMessageMode==="disabled" || (cfg.directMessageMode==="owner_only"&&principal.role!=="owner"));
+    if(denied){this.store.recordInboundEvent(message,message.address.chatType==="group"?"ignored_chat_not_allowed":"ignored_dm_not_allowed",{principalId:principal.id});this.notifyChanged();return false;}
+    const auth=this.topicAuthority(message,principal);
+    const receipt=this.store.stageInbound(message,{
+      platform:message.platform,channelId:message.channelId,targetId:this.assistantId,
+      sourceId:message.platformMessageId,scopeId:auth.scopeId,principalId:principal.id,
+      ...(typeof message.rawMeta.eventTenantKey==="string"?{tenantKey:message.rawMeta.eventTenantKey}:{}),priority:priorityForRole(principal.role),
+      receivedAt:Date.now(),
+    });
+    if(!receipt.eligible || !receipt.inserted)return false;
+    return true;
+  }
+  /** Channel ACK is returned only after persistent receipt, never while awaiting a model. */
+  private async acceptIncomingReceipt(message: NormalizedInboundMessage): Promise<void> {
+    if (this.closed) throw new Error("助理已关闭，未接收入站请求。");
+    if (!this.stageIncoming(message)) return;
+    void this.processReceivedMessage(message).catch(error=>this.deps.reportError?.(error));
+  }
+  async handleInboundMessage(message: NormalizedInboundMessage): Promise<void> {
+    if (this.closed) return;
+    if (this.stageIncoming(message)) await this.processReceivedMessage(message);
+  }
+  async handleInboundRecall(recall:NormalizedInboundRecall):Promise<void> {
+    // A recall is a platform visibility event, not authority to cancel a business item.
+    const matches=this.store.findInboundEventByPlatformMessageId(recall.channelId,recall.platformMessageId);
+    if(matches && matches.chatId!==recall.chatId) return;
+    const existing=matches && this.store.inbox.getBySourceRef(matches.id);
+    this.store.inbox.recall({platform:recall.platform,channelId:recall.channelId,targetId:this.assistantId,
+      sourceId:recall.platformMessageId},recall.chatId,existing?[existing.scopeId]:undefined);
+    this.notifyChanged();
+  }
+  private recoverPendingInbound():void {
+    if(this.closed)return;
+    for(const pending of this.store.inbox.listPending(1000)){
+      if(this.rehydratingInbound.has(pending.key) || pending.identity.platform!=="feishu")continue;
+      const row=this.store.inboundEvent(pending.sourceRef);
+      if(!row || !this.registry.get(row.channelId))continue;
+      const senderType=row.rawMeta.senderType==="app"?"app":row.rawMeta.senderType==="unknown"?"unknown":"user";
+      if(senderType!=="user")continue;
+      const message:NormalizedInboundMessage={channelId:row.channelId,platform:"feishu",platformEventId:row.platformEventId,
+        platformMessageId:row.platformMessageId,senderPlatformId:row.senderPlatformId,senderType,mentionedBot:row.mentionedBot,
+        text:row.textContent,attachments:row.attachments,occurredAt:typeof row.rawMeta.occurredAt==="string"?row.rawMeta.occurredAt:row.receivedAt,
+        ...(typeof row.rawMeta.senderTenantKey==="string"?{senderTenantKey:row.rawMeta.senderTenantKey}:{}),rawMeta:row.rawMeta,
+        address:{channelId:row.channelId,platform:"feishu",chatType:row.chatType,chatId:row.chatId,threadKey:row.threadKey,
+          ...(row.replyToMessageId?{replyToMessageId:row.replyToMessageId}:{}),inThread:row.rawMeta.inThread===true,
+          ...(typeof row.rawMeta.platformThreadId==="string"?{platformThreadId:row.rawMeta.platformThreadId}:{}),
+        }};
+      this.rehydratingInbound.add(pending.key);
+      void this.processReceivedMessage(message).catch(error=>this.deps.reportError?.(error)).finally(()=>this.rehydratingInbound.delete(pending.key));
+    }
+  }
+
   /**
    * Core Stage 0 inbound pipeline:
    * - Enforces group allowlist, @mention gate, and DM scope gate BEFORE any model call or outbound action.
    * - Applies sleep backlog guard & non-owner RPM rate limit in active mode.
    * - Persists every event honestly into im_inbound_events so the Inspector shows both accepted and ignored traffic.
    */
-  async handleInboundMessage(message: NormalizedInboundMessage): Promise<void> {
+  private async processReceivedMessage(message: NormalizedInboundMessage): Promise<void> {
     if (this.closed) return;
-
+    const inbox = this.store.inbox.get(inboxKey({platform:message.platform,channelId:message.channelId,targetId:this.assistantId,
+      sourceId:message.platformMessageId,...(typeof message.rawMeta.eventTenantKey==="string"?{tenantKey:message.rawMeta.eventTenantKey}:{})}));
+    if (!inbox || inbox.state!=="pending") return;
+    const settleWithoutExecution=(status:"rejected"|"consumed",reason:string) => {
+      const claim=this.store.inbox.claim(inbox.key,{contentVersion:inbox.contentVersion});
+      if(claim) this.store.inbox.settle(claim.key,claim.attemptId!,{state:status,reason});
+    };
     const channel = this.store.getChannelPublic(message.channelId);
     if (message.address.chatType === "group" && message.address.chatId.trim()) {
       const cacheKey = `${message.channelId}:${message.address.chatId.trim()}`;
@@ -4292,9 +4425,6 @@ export class OperatorHost {
 
     // 1. Evaluate Stage 0 scope gates
     let rejectedStatus: InboundEventIngestStatus | undefined;
-    let peerBotContext:
-      | { assistantId: string; name: string; roleTitle: string; description: string; hopCount: number }
-      | undefined;
 
     if (this.assistantKind === "personal") {
       // Personal assistant Feishu hard security gate: ONLY bound Owner in direct chat is allowed.
@@ -4311,7 +4441,8 @@ export class OperatorHost {
         ) {
           rejectedStatus = "ignored_chat_not_allowed";
         } else if (feishuConfig.groupRequireMention && !message.mentionedBot &&
-            !(principal.role === "owner" && this.imDecision(message))) {
+            !(principal.role === "owner" && this.imDecision(message)) &&
+            !(typeof message.rawMeta.parentId==="string" && this.store.isChatReplyTarget(message.channelId,message.address.chatId,message.rawMeta.parentId))) {
           rejectedStatus = "ignored_no_mention";
         }
       } else if (message.address.chatType === "direct") {
@@ -4326,33 +4457,6 @@ export class OperatorHost {
       }
     }
 
-    // 1b. Multi-bot Feishu group collaboration guard & loop circuit-breaker
-    if (!rejectedStatus && message.senderType === "app") {
-      const peer = this.deps.peerCollaboration?.resolvePeerBot(message.senderPlatformId);
-      const collab = this.getGroupPeerCollaboration();
-      if (!peer) {
-        // Unknown third-party bot: never process or reply to prevent external bot spam/injection.
-        rejectedStatus = "ignored_self";
-      } else if (!collab.enabled || !message.mentionedBot || message.address.chatType !== "group") {
-        rejectedStatus = "ignored_no_mention";
-      } else {
-        const hop = this.deps.peerCollaboration!.tryConsumeHop({
-          chatId: message.address.chatId,
-          threadKey: message.address.threadKey,
-          targetAssistantId: this.assistantId,
-          maxHops: collab.maxHops,
-          cooldownSeconds: collab.cooldownSeconds,
-        });
-        if (!hop.allowed) {
-          rejectedStatus = "rate_limited";
-        } else {
-          peerBotContext = { ...peer, hopCount: hop.hopCount };
-        }
-      }
-    } else if (!rejectedStatus && message.senderType === "user") {
-      this.deps.peerCollaboration?.resetHops(message.address.chatId, message.address.threadKey);
-    }
-
     const canExpandMergeForward =
       isFeishu &&
       message.rawMeta?.messageType === "merge_forward" &&
@@ -4361,7 +4465,7 @@ export class OperatorHost {
       const eventKey = JSON.stringify([message.channelId, message.platformEventId]);
       if (
         this.readingInboundMergeForwards.has(eventKey) ||
-        this.store.hasInboundEvent(message.channelId, message.platformEventId)
+        this.store.inbox.get(inbox.key)?.state!=="pending"
       ) return;
 
       this.readingInboundMergeForwards.add(eventKey);
@@ -4398,32 +4502,19 @@ export class OperatorHost {
     }
 
     if (rejectedStatus) {
-      this.store.recordInboundEvent(message, rejectedStatus, {
+      this.store.finalizeInboundEvent(message, rejectedStatus, {
         principalId: principal.id,
       });
+      settleWithoutExecution("rejected",rejectedStatus);
       this.notifyChanged();
       return;
-    }
-
-    if (peerBotContext) {
-      const prefix = `[同群同伴助理协作（来自「${peerBotContext.name}」/${peerBotContext.roleTitle}，第 ${peerBotContext.hopCount} 跳；如无需继续交接，回复完成后请勿再 @ 对方）]\n`;
-      message = {
-        ...message,
-        text: `${prefix}${message.text}`,
-        rawMeta: {
-          ...message.rawMeta,
-          peerBotAssistantId: peerBotContext.assistantId,
-          peerBotName: peerBotContext.name,
-          peerBotHopCount: peerBotContext.hopCount,
-        },
-      };
     }
 
     if (isFeishu && message.rawMeta?.messageType === "interactive") {
       const eventKey = JSON.stringify([message.channelId, message.platformEventId]);
       if (
         this.readingInboundCards.has(eventKey) ||
-        this.store.hasInboundEvent(message.channelId, message.platformEventId)
+        this.store.inbox.get(inbox.key)?.state!=="pending"
       ) return;
 
       this.readingInboundCards.add(eventKey);
@@ -4455,7 +4546,7 @@ export class OperatorHost {
       const eventKey = JSON.stringify([message.channelId, message.platformEventId]);
       if (
         this.readingInboundQuotes.has(eventKey) ||
-        this.store.hasInboundEvent(message.channelId, message.platformEventId)
+        this.store.inbox.get(inbox.key)?.state!=="pending"
       ) return;
 
       const adapter = this.registry.get(message.channelId);
@@ -4545,7 +4636,7 @@ export class OperatorHost {
     if (!observeOnly) {
       const preGuard = this.coordinator.checkPreGuards(message, principal);
       if (!preGuard.allowed) {
-        const heldRec = this.store.recordInboundEvent(message, preGuard.ingestStatus, {
+        const heldRec = this.store.finalizeInboundEvent(message, preGuard.ingestStatus, {
           principalId: principal.id,
         });
         if (heldRec.inserted) {
@@ -4571,6 +4662,7 @@ export class OperatorHost {
             }
           }
         }
+        if(preGuard.ingestStatus==="rate_limited") settleWithoutExecution("rejected",preGuard.reason);
         this.notifyChanged();
         return;
       }
@@ -4578,7 +4670,7 @@ export class OperatorHost {
 
     // 3. Passed Stage 0: persist inbound event idempotently
     const pendingBatchId = `batch_${randomUUID()}`;
-    const recorded = this.store.recordInboundEvent(message, "accepted", {
+    const recorded = this.store.finalizeInboundEvent(message, "accepted", {
       principalId: principal.id,
       batchId: pendingBatchId,
     });
@@ -4598,24 +4690,17 @@ export class OperatorHost {
         combinedText: message.text, attachments: [], eventIds: [recorded.record.id], status: "operating",
         createdAt: ts, updatedAt: ts,
       };
+      const claim=this.store.inbox.claim(inbox.key,{contentVersion:inbox.contentVersion});
+      if(!claim)return;
       this.store.saveMessageBatch(batch);
-      try { await this.handleImDecision(decision, message, principal, batch); }
+      try { await this.handleImDecision(decision, message, principal, batch);
+        this.store.inbox.settle(claim.key,claim.attemptId!,{state:"consumed",receipt:batch.id});
+      }
       catch (error) {
+        this.store.inbox.settle(claim.key,claim.attemptId!,{state:"unknown",reason:String(error)});
         this.store.saveMessageBatch({ ...batch, status: "failed", error: String(error), updatedAt: nowIso() });
         this.deps.reportError?.(error);
       }
-      this.notifyChanged();
-      return;
-    }
-    const pending = !observeOnly && principal.role !== "owner" && !message.rawMeta.parentId &&
-      !message.rawMeta.quotedMessageId && this.colleagueInputs.get(colleagueScope(message, principal));
-    if (pending && pending.batch.eventIds.length < 12) {
-      pending.batch.eventIds = [...pending.batch.eventIds, recorded.record.id];
-      pending.batch.combinedText = [pending.batch.combinedText, message.text.trim()].filter(Boolean).join("\n");
-      pending.batch.attachments = [...pending.batch.attachments, ...message.attachments];
-      pending.batch.updatedAt = ts;
-      this.store.saveMessageBatch(pending.batch);
-      pending.receive(message);
       this.notifyChanged();
       return;
     }
@@ -4672,6 +4757,7 @@ export class OperatorHost {
           activePipelineReady: this.activePipelineReady,
         },
       });
+      settleWithoutExecution("rejected", reason);
       this.notifyChanged();
       return;
     }
@@ -4868,6 +4954,17 @@ export class OperatorHost {
     }
   }
 
+  /** Admin manual diagnostics use exactly the same bounded, non-business JEV path. */
+  async classifyInboundJev(text:string,context?:string):Promise<JevSignal> {
+    const selection=this.store.getPublishedPolicy().bundle.triageModel;
+    try {
+      const route=selection && this.deps.resolveTriageModelRoute?.(selection);
+      return await classifyJevMessage({...(route?{route}:{}),text,...(context?{context}:{}),
+        ...(this.deps.triageFetcher?{fetcher:this.deps.triageFetcher}:{}),
+      });
+    } catch{return {status:"unavailable",reason:"轻分类服务未就绪"};}
+  }
+
   private async executeReadyBatch(
     batch: MessageBatchRecord,
     message: NormalizedInboundMessage,
@@ -4922,10 +5019,20 @@ export class OperatorHost {
 
     const currentPolicy = this.store.getPublishedPolicy();
     // Missing configuration must not turn a quiet group into a direct-response channel.
-    const directColleague = this.deps.colleagueHome && principal.role !== "owner" &&
-      (!ambient || (typeof message.rawMeta.parentId === "string" && this.store.isChatReplyTarget(
-        batch.channelId, batch.chatId, message.rawMeta.parentId)));
-    const triage = !directColleague && this.getRoutingMode() === "triage" && (ambient || Boolean(currentPolicy.bundle.triageModel));
+    const explicitReply=typeof message.rawMeta.parentId==="string" &&
+      this.store.isChatReplyTarget(batch.channelId,batch.chatId,message.rawMeta.parentId);
+    if(ambient && !explicitReply && !singleApprovalId){
+      const signal=await this.classifyInboundJev(batch.combinedText);
+      if(signal.status!=="classified" || signal.related<0.80 || signal.risk>=0.90){
+        this.store.saveMessageBatch({...batch,status:"ignored",updatedAt:nowIso()});
+        this.store.appendTraceStep({batchId:batch.id,stage:"gate1_triage",status:"skipped",summary:"未明确指向的群消息：轻分类未确认相关，保持静默。",detail:{classification:signal.status}});
+        this.notifyChanged();return;
+      }
+    }
+    // The old full business triage (project/thread selection + fast dispatch)
+    // is never invoked for normal intake. Owner chooses via the assistant.
+    // Retain isolated external reception and explicit approval flow.
+    const triage=false;
     const control = principal.role === "owner" && !batch.attachments.length && matchSubtaskCommand(
       batch.combinedText, typeof message.rawMeta.quotedText === "string" ? message.rawMeta.quotedText : undefined,
     );
@@ -5155,6 +5262,10 @@ export class OperatorHost {
       return;
     }
 
+    if (!triage) {
+      this.store.saveMessageBatch({...batch,status:"failed",error:"未配置受授权的助理入口",updatedAt:nowIso()});
+      return;
+    }
     const triagingBatch: MessageBatchRecord = {
       ...batch,
       status: "triaging",

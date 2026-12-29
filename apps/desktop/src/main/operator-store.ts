@@ -325,6 +325,9 @@ interface OutboxRow {
   id: string;
   channel_id: string;
   coalesce_key: string | null;
+  intent_key: string | null;
+  message_id: string | null;
+  first_attempt_at: string | null;
   op_type: OutboxOpType;
   payload_json: string;
   status: OutboxStatus;
@@ -498,6 +501,11 @@ export class OperatorStore {
     try {
       if(typeof dbOrPath==="string"&&dbOrPath!==":memory:")backupBeforeTopicUpgrade(this.db,dbOrPath);
       this.initializeSchema();
+      const outboxColumns = new Set(this.db.prepare("PRAGMA table_info(im_outbox)").all().map(r=>String(r.name)));
+      for (const col of ["intent_key","message_id","first_attempt_at"]) {
+        if (!outboxColumns.has(col)) this.db.exec(`ALTER TABLE im_outbox ADD COLUMN ${col} TEXT`);
+      }
+      this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_im_outbox_intent ON im_outbox(channel_id,intent_key) WHERE intent_key IS NOT NULL");
       this.inbox = new MoriAssistantInbox(this.db);
       this.topics = new MoriTopicStore(this.db,(id)=>this.syncWorkItemFts(id));
     } catch(error) {
@@ -2811,12 +2819,21 @@ export class OperatorStore {
     opType: OutboxOpType;
     payload: Record<string, unknown>;
     coalesceKey?: string;
+    intentKey?: string;
     nextAttemptAt?: string;
   }): OutboxRecord {
     const now = nowIso();
     const nextAttemptAt = input.nextAttemptAt ?? now;
     return this.transaction(() => {
-      if (input.coalesceKey) {
+      if(input.intentKey){
+        const previous=this.db.prepare("SELECT * FROM im_outbox WHERE channel_id=? AND intent_key=?").get(input.channelId,input.intentKey) as OutboxRow|undefined;
+        if(previous){
+          if(previous.op_type!==input.opType || previous.payload_json!==JSON.stringify(input.payload))
+            throw new Error("相同发送意图对应了不同目标或正文，待核对，不重复发送");
+          return this.mapOutboxRow(previous);
+        }
+      }
+      if (input.coalesceKey && !input.intentKey) {
         const existing = this.db
           .prepare(
             "SELECT * FROM im_outbox WHERE channel_id = ? AND coalesce_key = ? AND status = 'pending' LIMIT 1",
@@ -2835,14 +2852,15 @@ export class OperatorStore {
       this.db
         .prepare(
           `INSERT INTO im_outbox(
-            id, channel_id, coalesce_key, op_type, payload_json, status,
+            id, channel_id, coalesce_key, intent_key, op_type, payload_json, status,
             attempts, next_attempt_at, last_error, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?)`,
         )
         .run(
           id,
           input.channelId,
           input.coalesceKey ?? null,
+          input.intentKey ?? null,
           input.opType,
           JSON.stringify(input.payload),
           nextAttemptAt,
@@ -2865,7 +2883,7 @@ export class OperatorStore {
   updateOutboxStatus(
     id: string,
     status: OutboxStatus,
-    options?: { attempts?: number; nextAttemptAt?: string; lastError?: string | null },
+    options?: { attempts?: number; nextAttemptAt?: string; lastError?: string | null; messageId?:string },
   ): void {
     const now = nowIso();
     this.db
@@ -2879,6 +2897,11 @@ export class OperatorStore {
          WHERE id = ?`,
       )
       .run(status, options?.attempts ?? null, options?.nextAttemptAt ?? null, options?.lastError ?? null, now, id);
+  }
+
+  claimOutbox(id:string,now=nowIso()):OutboxRecord|undefined {
+    const change=this.db.prepare("UPDATE im_outbox SET status='sending',attempts=attempts+1,first_attempt_at=COALESCE(first_attempt_at,?),updated_at=? WHERE id=? AND status='pending' AND next_attempt_at<=?").run(now,now,id,now);
+    return change.changes ? this.getOutboxRecord(id) : undefined;
   }
 
   getOutboxRecord(id: string): OutboxRecord | undefined {
@@ -2899,17 +2922,12 @@ export class OperatorStore {
 
   recoverStaleSendingOutbox(staleBeforeIso: string): number {
     const now = nowIso();
-    const result = this.db
-      .prepare(
-        `UPDATE im_outbox
-         SET status = 'pending',
-             next_attempt_at = ?,
-             last_error = COALESCE(last_error, '上次进程退出时发送中断，等待重试'),
-             updated_at = ?
-         WHERE status = 'sending' AND updated_at <= ?`,
-      )
-      .run(now, now, staleBeforeIso) as { changes?: number };
-    return Number(result?.changes ?? 0);
+    // Legacy sending rows lack a stable request UUID. With an expired window
+    // or unsupported delivery kind a crash means unknown, never blind resend.
+    return Number(this.db.prepare(`
+      UPDATE im_outbox SET status='unknown',last_error='先前发送中断，须核对实际送达',
+      updated_at=? WHERE status='sending' AND updated_at<=?
+    `).run(now,staleBeforeIso).changes);
   }
 
   // ---------- External Request Cards ----------
@@ -3637,6 +3655,9 @@ export class OperatorStore {
       id: row.id,
       channelId: row.channel_id,
       ...(row.coalesce_key ? { coalesceKey: row.coalesce_key } : {}),
+      ...(row.intent_key ? { intentKey: row.intent_key } : {}),
+      ...(row.message_id ? { messageId: row.message_id } : {}),
+      ...(row.first_attempt_at ? { firstAttemptAt: row.first_attempt_at } : {}),
       opType: row.op_type,
       payload: parseJsonRecord(row.payload_json),
       status: row.status,

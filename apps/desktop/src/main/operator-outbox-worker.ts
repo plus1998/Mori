@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { isFeishuReplyNotDispatchedError } from "./mori-feishu-reply";
 import type {
   ChannelAddress,
   OutboundCardSpec,
@@ -27,6 +29,8 @@ export interface OperatorOutboxWorkerOptions {
   onCardSentForJob?: (jobId: string, messageId: string) => void;
   onPermanentFailure?: (record: OutboxRecord, errorMessage: string) => void;
   reportError?: (error: unknown) => void;
+  /** Revalidates the original authority/subscription before network send. */
+  authorizeSend?: (record:OutboxRecord)=>boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -58,6 +62,8 @@ function asChannelAddress(value: unknown, fallbackChannelId: string): ChannelAdd
     chatType,
     chatId,
     threadKey,
+    ...(value.inThread === true ? {inThread:true}:{}),
+    ...(typeof value.platformThreadId==="string"?{platformThreadId:value.platformThreadId}:{}),
     ...(typeof value.replyToMessageId === "string" && value.replyToMessageId.trim()
       ? { replyToMessageId: value.replyToMessageId.trim() }
       : {}),
@@ -84,6 +90,7 @@ export class OperatorOutboxWorker {
   private timer: ReturnType<typeof setInterval> | null = null;
   private earlyTimer: ReturnType<typeof setTimeout> | null = null;
   private flushing = false;
+  private readonly deliveries=new Map<string,Promise<"sent"|"retried"|"failed">>();
   private stopped = false;
 
   constructor(private readonly opts: OperatorOutboxWorkerOptions) {
@@ -162,14 +169,32 @@ export class OperatorOutboxWorker {
     return new Date(this.now() + delayMs).toISOString();
   }
 
-  private async deliverRecord(record: OutboxRecord): Promise<"sent" | "retried" | "failed"> {
-    const nextAttempts = record.attempts + 1;
-    this.opts.store.updateOutboxStatus(record.id, "sending", {
-      attempts: nextAttempts,
-      lastError: record.lastError ?? null,
-    });
-
+  /** Explicit request to progress an already persisted intent. The durable CAS
+   * prevents double sends against the periodic worker or repeated UI/model calls.
+   */
+  async deliverIntent(id:string):Promise<OutboxRecord|undefined>{
+    const record=this.opts.store.getOutboxRecord(id);
+    if(record?.status==="pending")await this.deliverRecord(record);
+    else if(this.deliveries.has(id))await this.deliveries.get(id);
+    return this.opts.store.getOutboxRecord(id);
+  }
+  private deliverRecord(record:OutboxRecord):Promise<"sent"|"retried"|"failed">{
+    const current=this.deliveries.get(record.id);
+    if(current)return current;
+    const work=this.claimAndDeliver(record).finally(()=>this.deliveries.delete(record.id));
+    this.deliveries.set(record.id,work);return work;
+  }
+  private async claimAndDeliver(requested:OutboxRecord):Promise<"sent"|"retried"|"failed">{
+    const record=this.opts.store.claimOutbox(requested.id,new Date(this.now()).toISOString());
+    if(!record) return this.opts.store.getOutboxRecord(requested.id)?.status==="sent"?"sent":"retried";
+    const nextAttempts=record.attempts;
+    let started=false, messageId:string|undefined;
+    let uuidSafe=false;
     try {
+      if(this.opts.authorizeSend&&!this.opts.authorizeSend(record)){
+        this.opts.store.updateOutboxStatus(record.id,"failed",{lastError:"原请求或通知地址授权已失效"});
+        return "failed";
+      }
       const adapter = this.opts.registry.get(record.channelId);
       if (!adapter) {
         throw new Error(`未找到通道适配器：${record.channelId}`);
@@ -180,7 +205,16 @@ export class OperatorOutboxWorker {
       }
 
       const payload = record.payload;
-      const sendOpts = isRecord(payload.opts) ? (payload.opts as OutboundSendOptions) : undefined;
+      uuidSafe=adapter.platform==="feishu" && ["send_message","send_card"].includes(record.opType) && Boolean(record.intentKey);
+      const age=this.now()-Date.parse(record.firstAttemptAt??record.updatedAt);
+      if(uuidSafe && age>=3600_000 && record.attempts>1){
+        this.opts.store.updateOutboxStatus(record.id,"unknown",{lastError:"超出飞书 UUID 去重窗口，须核对原消息送达"});
+        return "failed";
+      }
+      const sendOpts:OutboundSendOptions={
+        ...(isRecord(payload.opts)?payload.opts as OutboundSendOptions:{}),
+        ...(uuidSafe?{deliveryUuid:createHash("sha256").update(record.id).digest("hex").slice(0,32)}:{}),
+      };
       const jobId = typeof payload.jobId === "string" && payload.jobId.trim() ? payload.jobId.trim() : undefined;
 
       if (record.opType === "reaction") {
@@ -189,6 +223,7 @@ export class OperatorOutboxWorker {
         if (!messageId) {
           throw new Error("Outbox reaction 缺少 messageId。");
         }
+        started=true;
         await this.opts.registry.addReactionIfSupported(record.channelId, messageId, emoji);
       } else if (record.opType === "patch_card") {
         const cardMessageId =
@@ -197,6 +232,7 @@ export class OperatorOutboxWorker {
         if (!cardMessageId || !card) {
           throw new Error("Outbox patch_card 缺少 cardMessageId 或 card。");
         }
+        started=true;
         await this.opts.registry.patchCard(record.channelId, cardMessageId, card);
       } else if (record.opType === "send_card") {
         const address = asChannelAddress(payload.address, record.channelId);
@@ -205,11 +241,14 @@ export class OperatorOutboxWorker {
           throw new Error("Outbox send_card 缺少 address 或 card。");
         }
         if (adapter.capabilities.interactiveCards) {
+          started=true;
           const sent = await this.opts.registry.sendCard(
             address,
             card,
             sendOpts ?? { replyInThread: Boolean(address.inThread) },
           );
+          messageId=sent.messageId;
+          if (!messageId) throw new Error("发送回执没有消息 ID");
           if (jobId && sent.messageId) {
             this.opts.onCardSentForJob?.(jobId, sent.messageId);
           }
@@ -218,7 +257,9 @@ export class OperatorOutboxWorker {
             typeof payload.text === "string" && payload.text.trim()
               ? payload.text
               : `${card.title}\n${card.markdownBody}`;
-          await this.opts.registry.sendText(address, fallbackText, sendOpts);
+          started=true;
+          messageId=(await this.opts.registry.sendText(address, fallbackText, sendOpts)).messageId;
+          if(!messageId)throw new Error("发送回执没有消息 ID");
         }
       } else if (record.opType === "send_message") {
         const address = asChannelAddress(payload.address, record.channelId);
@@ -226,7 +267,9 @@ export class OperatorOutboxWorker {
         if (!address || !text.trim()) {
           throw new Error("Outbox send_message 缺少 address 或 text。");
         }
-        await this.opts.registry.sendText(address, text, sendOpts);
+        started=true;
+        messageId=(await this.opts.registry.sendText(address, text, sendOpts)).messageId;
+        if(!messageId)throw new Error("发送回执没有消息 ID");
       } else {
         throw new Error(`不支持的 Outbox 操作类型：${String(record.opType)}`);
       }
@@ -234,10 +277,19 @@ export class OperatorOutboxWorker {
       this.opts.store.updateOutboxStatus(record.id, "sent", {
         attempts: nextAttempts,
         lastError: null,
+        ...(messageId?{messageId}:{}),
       });
       return "sent";
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
+      const unknown=started && !isFeishuReplyNotDispatchedError(error);
+      // Only an intent that actually sent with the stable platform UUID may
+      // retry ambiguous delivery within that API's documented window.
+      if(unknown && (!uuidSafe || this.now()-Date.parse(record.firstAttemptAt??record.updatedAt)>=3600_000 || nextAttempts>=this.maxAttempts)){
+        this.opts.store.updateOutboxStatus(record.id,"unknown",{lastError:errorMessage});
+        this.opts.onPermanentFailure?.({...record,status:"unknown",lastError:errorMessage},errorMessage);
+        return "failed";
+      }
       if (nextAttempts >= this.maxAttempts) {
         this.opts.store.updateOutboxStatus(record.id, "failed", {
           attempts: nextAttempts,

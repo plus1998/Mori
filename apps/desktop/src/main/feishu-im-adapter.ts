@@ -1,3 +1,4 @@
+import { feishuSendLimit } from "./feishu-send-limit";
 import * as Lark from "@larksuiteoapi/node-sdk";
 import MarkdownIt from "markdown-it";
 import fs from "node:fs";
@@ -1573,6 +1574,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           })),
           occurredAt,
           rawMeta: {
+            ...(typeof raw.tenant_key==="string" ? {eventTenantKey:raw.tenant_key}:{}),
             messageType,
             inThread,
             senderType,
@@ -1723,6 +1725,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string }> {
     const body = feishuMessageBody(text, opts?.mentions);
+    await feishuSendLimit.acquire(address.chatId);
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -1732,29 +1735,23 @@ export class FeishuIMAdapter implements IMChannelAdapter {
             data: {
               ...body,
               reply_in_thread: replyInThread,
+              ...(opts?.deliveryUuid ? {uuid:opts.deliveryUuid}:{}),
             },
           });
           return { messageId: res?.data?.message_id ?? "" };
         } catch (err) {
-          // Feishu 230072: aggregated messages do not support reply_in_thread. Retry plain reply explicitly.
-          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
-          if (replyInThread && code === 230072) {
-            const fallback = await this.client.im.v1.message.reply({
-              path: { message_id: address.replyToMessageId },
-              data: { ...body, reply_in_thread: false },
-            });
-            return { messageId: fallback?.data?.message_id ?? "" };
-          }
-          throw err;
+          throw err; // Never widen the original thread reply.
         }
       }
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "chat_id" },
-        data: { receive_id: address.chatId, ...body },
+        data: { receive_id: address.chatId, ...body, ...(opts?.deliveryUuid?{uuid:opts.deliveryUuid}:{}) },
       });
       return { messageId: res?.data?.message_id ?? "" };
     } catch (error) {
-      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+      const e = new Error(formatFeishuApiError(error,[this.config.appSecret]));
+      const code=(error as {response?: {data?:{code?:number}}})?.response?.data?.code;
+      throw typeof code==="number"&&code!==0 ? markFeishuReplyNotDispatched(e) : e;
     }
   }
 
@@ -1768,6 +1765,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
         ? { ...card, markdownBody: applyFeishuCardMentions(card.markdownBody, opts.mentions) }
         : card;
     const content = JSON.stringify(buildFeishuCardJson(effectiveCard));
+    await feishuSendLimit.acquire(address.chatId);
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -1778,28 +1776,23 @@ export class FeishuIMAdapter implements IMChannelAdapter {
               msg_type: "interactive",
               content,
               reply_in_thread: replyInThread,
+              ...(opts?.deliveryUuid ? {uuid:opts.deliveryUuid}:{}),
             },
           });
           return { messageId: res?.data?.message_id ?? "" };
         } catch (err) {
-          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
-          if (replyInThread && code === 230072) {
-            const fallback = await this.client.im.v1.message.reply({
-              path: { message_id: address.replyToMessageId },
-              data: { msg_type: "interactive", content, reply_in_thread: false },
-            });
-            return { messageId: fallback?.data?.message_id ?? "" };
-          }
-          throw err;
+          throw err; // Never widen the original thread reply.
         }
       }
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "chat_id" },
-        data: { receive_id: address.chatId, msg_type: "interactive", content },
+        data: { receive_id: address.chatId, msg_type: "interactive", content, ...(opts?.deliveryUuid?{uuid:opts.deliveryUuid}:{}) },
       });
       return { messageId: res?.data?.message_id ?? "" };
     } catch (error) {
-      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+      const e = new Error(formatFeishuApiError(error,[this.config.appSecret]));
+      const code=(error as {response?: {data?:{code?:number}}})?.response?.data?.code;
+      throw typeof code==="number"&&code!==0 ? markFeishuReplyNotDispatched(e) : e;
     }
   }
 
@@ -1870,6 +1863,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
   ): Promise<{ messageId: string; imageKey: string }> {
     const imageKey = await this.uploadOutboundImage(image);
     const content = JSON.stringify({ image_key: imageKey });
+    await feishuSendLimit.acquire(address.chatId);
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -1880,28 +1874,23 @@ export class FeishuIMAdapter implements IMChannelAdapter {
               msg_type: "image",
               content,
               reply_in_thread: replyInThread,
+              ...(opts?.deliveryUuid ? {uuid:opts.deliveryUuid}:{}),
             },
           });
           return { messageId: res?.data?.message_id ?? "", imageKey };
         } catch (err) {
-          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
-          if (replyInThread && code === 230072) {
-            const fallback = await this.client.im.v1.message.reply({
-              path: { message_id: address.replyToMessageId },
-              data: { msg_type: "image", content, reply_in_thread: false },
-            });
-            return { messageId: fallback?.data?.message_id ?? "", imageKey };
-          }
-          throw err;
+          throw err; // Never widen the original thread reply.
         }
       }
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "chat_id" },
-        data: { receive_id: address.chatId, msg_type: "image", content },
+        data: { receive_id: address.chatId, msg_type: "image", content, ...(opts?.deliveryUuid?{uuid:opts.deliveryUuid}:{}) },
       });
       return { messageId: res?.data?.message_id ?? "", imageKey };
     } catch (error) {
-      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+      const e = new Error(formatFeishuApiError(error,[this.config.appSecret]));
+      const code=(error as {response?: {data?:{code?:number}}})?.response?.data?.code;
+      throw typeof code==="number"&&code!==0 ? markFeishuReplyNotDispatched(e) : e;
     }
   }
 
@@ -1983,6 +1972,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
   ): Promise<{ messageId: string; fileKey: string; fileName: string }> {
     const uploaded = await this.uploadOutboundFile(file);
     const content = JSON.stringify({ file_key: uploaded.fileKey });
+    await feishuSendLimit.acquire(address.chatId);
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -1993,24 +1983,17 @@ export class FeishuIMAdapter implements IMChannelAdapter {
               msg_type: "file",
               content,
               reply_in_thread: replyInThread,
+              ...(opts?.deliveryUuid ? {uuid:opts.deliveryUuid}:{}),
             },
           });
           return { messageId: res?.data?.message_id ?? "", fileKey: uploaded.fileKey, fileName: uploaded.fileName };
         } catch (err) {
-          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
-          if (replyInThread && code === 230072) {
-            const fallback = await this.client.im.v1.message.reply({
-              path: { message_id: address.replyToMessageId },
-              data: { msg_type: "file", content, reply_in_thread: false },
-            });
-            return { messageId: fallback?.data?.message_id ?? "", fileKey: uploaded.fileKey, fileName: uploaded.fileName };
-          }
-          throw err;
+          throw err; // Never widen the original thread reply.
         }
       }
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "chat_id" },
-        data: { receive_id: address.chatId, msg_type: "file", content },
+        data: { receive_id: address.chatId, msg_type: "file", content, ...(opts?.deliveryUuid?{uuid:opts.deliveryUuid}:{}) },
       });
       return { messageId: res?.data?.message_id ?? "", fileKey: uploaded.fileKey, fileName: uploaded.fileName };
     } catch (error) {

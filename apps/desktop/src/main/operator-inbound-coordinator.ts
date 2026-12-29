@@ -42,6 +42,7 @@ interface QueuedBatchItem {
 export interface OperatorInboundCoordinatorDeps {
   ownerSubtaskControls?: boolean;
   colleagueSessions?: boolean;
+  independentMessages?: boolean;
   getFlowControl(): InboundCoordinatorFlowControl;
   getPolicyRevision(): number;
   onBatchUpdated(batch: MessageBatchRecord): void;
@@ -160,7 +161,7 @@ export class OperatorInboundCoordinator {
     const control = this.deps.ownerSubtaskControls && principal.role === "owner" &&
       message.platform === "feishu" && !message.attachments.length &&
       !!matchSubtaskCommand(message.text, quote);
-    const existing = !control && this.buckets.get(key);
+    const existing = !control && !this.deps.independentMessages && this.buckets.get(key);
     if (existing) {
       const nextText = [existing.batch.combinedText, input.message.text]
         .map((s) => s.trim())
@@ -218,7 +219,7 @@ export class OperatorInboundCoordinator {
       return { batch, coalesced: false };
     }
 
-    if (fc.debounceWindowMs <= 0) {
+    if (fc.debounceWindowMs <= 0 || this.deps.independentMessages) {
       this.enqueueReady({
         batch,
         principal: input.principal,
@@ -324,10 +325,16 @@ export class OperatorInboundCoordinator {
     const maxNonOwner = maxTotal >= 2 ? maxTotal - 1 : 1;
 
     while (this.activeTotal < maxTotal && this.queue.length > 0) {
-      const nextIndex = this.queue.findIndex((item) => {
-        if (item.batch.priority === 0) return true;
-        return this.activeNonOwner < maxNonOwner;
-      });
+      let nextIndex = -1;
+      const aged=this.nowMs()-30_000;
+      // Bounded aging means an ongoing stream of owner's work cannot starve a colleague.
+      for(let i=0;i<this.queue.length;i++){
+        const item=this.queue[i]!;
+        if(item.batch.priority!==0 && this.activeNonOwner>=maxNonOwner)continue;
+        if(Date.parse(item.batch.createdAt)<=aged &&
+            (nextIndex<0 || Date.parse(item.batch.createdAt)<Date.parse(this.queue[nextIndex]!.batch.createdAt))) nextIndex=i;
+      }
+      if(nextIndex<0)nextIndex=this.queue.findIndex(item=>item.batch.priority===0||this.activeNonOwner<maxNonOwner);
       if (nextIndex === -1) break;
 
       const [next] = this.queue.splice(nextIndex, 1);
