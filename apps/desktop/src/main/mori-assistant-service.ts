@@ -4765,12 +4765,13 @@ export class MoriAssistantService {
     if(!session || (attempt.receipt?.nativeId && attempt.receipt.nativeId!==session.threadId) ||
        (attempt.receipt?.turnId && attempt.receipt.turnId!==runId))return;
     const v2=this.deps.conversations.conversationV2(),run=v2.getRun(session.threadId,runId);
-    if(run?.status==="completed")return {state:"consumed",nativeId:session.threadId,turnId:runId};
-    if(run)return; // A started/failed/interrupted native attempt is never replayed.
     const messageId="mori-user-"+attempt.busMessageId,msg=v2.getMessage(session.threadId,messageId);
+    if(!msg||msg.isDeleted||msg.turnId!==runId||msg.body!==this.bodyResultPrompt(c)||
+       this.store.state.sourceByMessage[messageId]!=="task")return;
+    if(run?.status==="completed" && msg.status==="final")return {state:"consumed",nativeId:session.threadId,turnId:runId};
+    if(run)return; // A started/failed/interrupted native attempt is never replayed.
     const lane=this.laneFor(session.threadId);
-    if(msg&&!msg.isDeleted&&msg.status==="queued"&&msg.turnId===runId&&msg.body===this.bodyResultPrompt(c)&&
-       this.store.state.sourceByMessage[messageId]==="task"&&!lane.activeTurnRunning&&!lane.drainPromise&&
+    if(msg.status==="queued"&&!lane.activeTurnRunning&&!lane.drainPromise&&
        !this.queuedTurns.some(q=>q.id===attempt.busMessageId)){
       return {state:"not_delivered",nativeId:session.threadId,turnId:runId,detail:"已核对原回投仅在原会话持久排队，未启动原生执行。"};
     }
@@ -4859,6 +4860,9 @@ export class MoriAssistantService {
       if(originalSource&&(originalSource.recalledAt||originalSource.state==="cancelled"||originalSource.state==="rejected"))
         return {state:"not_delivered",detail:"原请求已撤回，执行事实保留但不主动回报。"};
       let session=this.topicStore!.currentSession(topicId,auth);
+      const pinned=attempt.previousReceipt;
+      if(pinned?.nativeId && session?.threadId!==pinned.nativeId)
+        return {state:"not_delivered",nativeId:pinned.nativeId,...(pinned.turnId?{turnId:pinned.turnId}:{}),detail:"原回投物理接收会话已改变，保留记录待核对。"};
       if(!session){
         const topic=this.topicStore!.getTopic(topicId,auth),scope=this.topicStore!.getScope(auth.scopeId);
         const threadId="thr_"+randomUUID(),now=new Date().toISOString();

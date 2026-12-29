@@ -1643,7 +1643,7 @@ export class SessionMessageBus {
       const claimed=this.acknowledgeEndpoint(record,{state:"unknown",detail:"原生投递待核对。"},{attempt:true,countsForWake:true,afterMs:now+2000});
       if (!claimed.applied) return claimed.receipt;
       let ack: SessionEndpointAck;
-      try { ack=await adapter.deliver(structuredClone(c),{busMessageId:id,mode}); }
+      try { ack=await adapter.deliver(structuredClone(c),{busMessageId:id,mode,previousReceipt:structuredClone(r)}); }
       catch {ack={state:"unknown",detail:"未收到原生回执，须核对；未自动重投。"};}
       return this.finishEndpoint(claimed,ack);
     } finally {this.endpointBusy.delete(id);}

@@ -36,6 +36,8 @@ export interface SessionEndpointReceipt extends Omit<SessionEndpointAck, "state"
 export interface SessionEndpointAttempt {
   busMessageId: string;
   mode: "steer" | "next_turn" | "control";
+  /** Prior durable observation, for operations whose accepted receiver identity must stay pinned. */
+  previousReceipt?: SessionEndpointReceipt;
 }
 export interface SessionEndpointAdapter {
   /** Check current principal, effective permissions, item/target and revision/fence; no model I/O. */
