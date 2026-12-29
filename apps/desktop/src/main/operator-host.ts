@@ -631,6 +631,7 @@ export class OperatorHost {
           try{
             if(!auth)return false;
             const scheduled=record.payload.scheduledDelivery as MoriScheduledDelivery;
+            if(!scheduled.subscriptionIds.includes(record.payload.replySubscriptionId))return false;
             const verified=this.verifyScheduledReplySubscription(record.payload.replySubscriptionId,scheduled,auth);
             const destination=record.payload.address as ChannelAddress|undefined;
             if(!destination||destination.chatId!==verified.address.chatId||destination.channelId!==verified.address.channelId||
@@ -3869,13 +3870,21 @@ export class OperatorHost {
   async sendScheduledReport(delivery:MoriScheduledDelivery,auth:TopicAuthority,text:string,kind:"report"|"failure"="report") {
     if(!text.trim()||!delivery.occurrenceKey||!delivery.subscriptionIds.includes(delivery.primarySubscriptionId))
       throw Error("原定时回报意图无效");
+    if(/\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|action|reply|share|subscription|lease|smsg|worker|execution|attempt)_[a-f\d-]{12,})\b/i.test(text))
+      throw Error("回报须使用事项自然名称，不能发送内部编号。");
     const destinations=[];
+    const deliveredEarlier:import("../shared/im-operator").OutboxRecord[]=[];
     for(const id of [...new Set(delivery.subscriptionIds)]){
       try{
         const verified=this.verifyScheduledReplySubscription(id,delivery,auth);
         const opts:OutboundSendOptions={replyInThread:verified.address.inThread===true};
         if(verified.address.chatType==="group")opts.mentions=[{platformUserId:verified.platformUserId}];
         const intentKey=createHash("sha256").update(JSON.stringify(["work-followup",delivery.itemId,delivery.occurrenceKey,id,kind])).digest("hex");
+        if(kind==="failure"){
+          const reportKey=createHash("sha256").update(JSON.stringify(["work-followup",delivery.itemId,delivery.occurrenceKey,id,"report"])).digest("hex");
+          const previous=this.store.findOutboxByIntent(verified.address.channelId,reportKey);
+          if(previous?.status==="sent"&&previous.messageId){deliveredEarlier.push(previous);continue;}
+        }
         destinations.push({channelId:verified.address.channelId,opType:"send_message" as const,intentKey,
           payload:{address:verified.address,text,opts,sourceKey:verified.address.replyToMessageId,authority:auth,
             scheduledDelivery:delivery,replySubscriptionId:id,reportKind:kind}});
@@ -3884,9 +3893,9 @@ export class OperatorHost {
     // Persist ALL authorized destinations before the first network request.
     // Duplicate occurrence + subscription is one intent independent of runtime generations.
     const intents=this.store.enqueueOutboxBatch(destinations);
-    const results=await Promise.all(intents.map(intent=>this.outboxWorker.deliverIntent(intent.id).catch(error=>{
+    const results=[...deliveredEarlier,...await Promise.all(intents.map(intent=>this.outboxWorker.deliverIntent(intent.id).catch(error=>{
       this.deps.reportError?.(error);return this.store.getOutboxRecord(intent.id);
-    })));
+    })))];
     const primary=results.find(r=>r?.payload.replySubscriptionId===delivery.primarySubscriptionId);
     this.notifyChanged();
     if(primary?.status!=="sent"||!primary.messageId)

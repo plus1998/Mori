@@ -972,7 +972,7 @@ test("跟进巡检失败保留同一事项待核对，飞书原地址状态通�
 test("一次巡检按事项执行，同群不同平台话题隔离，每个原订阅单独可靠回报",async()=>{
   const dataDir=makeTempDir("mori-topic-followup-fanout-");
   const handles=new Map<string,MockFeishuAdapterHandle>();
-  const {manager}=createTestManager(dataDir,handles,{});
+  let {manager}=createTestManager(dataDir,handles,{});
   try{
     await manager.initialize();
     const {id}=await manager.createWorkAssistant({name:"工作助理",roleTitle:"跟进"});
@@ -1017,7 +1017,7 @@ test("一次巡检按事项执行，同群不同平台话题隔离，每个原�
     const third=await create(denied,"同事未获自主巡检许可的事项");
     const attempts:Array<{anchor:string;thread:string;uuid?:string;recipient?:string}>=[];
     const effects=new Map<string,string>();
-    handles.get(ch)!.adapter.sendText=async(address,_text,opts)=>{
+    const sendText:IMChannelAdapter["sendText"]=async(address,_text,opts)=>{
       opts?.assertBeforeSend?.();
       const anchor=address.replyToMessageId!,uuid=opts?.deliveryUuid;
       const recipient=opts?.mentions?.[0];
@@ -1026,6 +1026,7 @@ test("一次巡检按事项执行，同群不同平台话题隔离，每个原�
       if(anchor==="message-b"&&attempts.filter(a=>a.anchor===anchor).length===1)throw Error("平台已接收但回执暂丢");
       return {messageId:effects.get(uuid!)!};
     };
+    handles.get(ch)!.adapter.sendText=sendText;
     const modelRuns:string[]=[];
     service.getRunAnswerText=()=>"已检查";
     service.send=async(_prompt,source,_id,_images,options)=>{
@@ -1048,14 +1049,27 @@ test("一次巡检按事项执行，同群不同平台话题隔离，每个原�
     expect(attempts.find(x=>x.anchor==="message-c")).toMatchObject({thread:"native-topic-b",recipient:"owner-a"});
     const pending=operator.store.listOutboxByStatus(["pending"]).find(r=>(r.payload.address as {replyToMessageId:string}).replyToMessageId==="message-b")!;
     expect(pending).toBeDefined();
-    operator.store.updateOutboxStatus(pending.id,"pending",{nextAttemptAt:new Date(Date.now()-10).toISOString()});
-    await operator.outboxWorker.deliverIntent(pending.id);
-    expect(operator.store.getOutboxRecord(pending.id)?.status).toBe("sent");
+    // Restart both manager and its OperatorStore. Recovery must deliver the
+    // same pending platform UUID without re-running either consumed Main occurrence.
+    const pendingId=pending.id;
+    await manager.close();
+    ({manager}=createTestManager(dataDir,handles,{}));
+    await manager.initialize();
+    const restarted=manager.requireInstance(id);
+    Object.assign(restarted.service.settings,{enabled:true});
+    for(let i=0;i<100&&restarted.operator.registry.get(ch)?.getStatus().state!=="connected";i++)await new Promise(r=>setTimeout(r,5));
+    expect(restarted.operator.registry.get(ch)?.getStatus().state).toBe("connected");
+    handles.get(ch)!.adapter.sendText=sendText;
+    restarted.service.send=async()=>{modelRuns.push("unexpected-restart-model");throw Error("must not re-execute");};
+    expect(restarted.operator.store.getOutboxRecord(pendingId)?.status).toBe("pending");
+    restarted.operator.store.updateOutboxStatus(pendingId,"pending",{nextAttemptAt:new Date(Date.now()-10).toISOString()});
+    await restarted.operator.outboxWorker.deliverIntent(pendingId);
+    expect(restarted.operator.store.getOutboxRecord(pendingId)?.status).toBe("sent");
     expect(attempts.filter(x=>x.anchor==="message-b")).toHaveLength(2);
     expect(new Set(attempts.filter(x=>x.anchor==="message-b").map(x=>x.uuid)).size).toBe(1);
     expect(effects.size).toBe(3);
-    const originalContexts=[first.item,second.item].map(item=>({item:operator.store.getWorkItemDetail(item.id)!.item,recentLogs:[]}));
-    await operator["deps"].runWorkTrackerFollowUp!({items:originalContexts,trigger:"scheduled_scan"});
+    const originalContexts=[first.item,second.item].map(item=>({item:restarted.operator.store.getWorkItemDetail(item.id)!.item,recentLogs:[]}));
+    await restarted.operator["deps"].runWorkTrackerFollowUp!({items:originalContexts,trigger:"scheduled_scan"});
     expect(modelRuns).toHaveLength(2);
     expect(effects.size).toBe(3);
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}

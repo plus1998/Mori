@@ -869,9 +869,17 @@ export class MoriAssistantManager {
             try{
               if(item.topicId&&(!group.authority||!scope||!operator.verifyTopicAuthority(group.authority)))
                 throw Error("原定时事项的对话权限待核对");
-              const targetThreadId=known?.threadId??(item.topicId&&group.authority&&scope
-                ?await service.resolveOrCreateImSession(JSON.stringify(["scheduled-scope",scope.id,group.authority.contextFingerprint]),
-                  item.title,scope.platform==="wechat"?"wechat":undefined):undefined);
+              let targetThreadId=known?.threadId;
+              if(item.topicId&&!targetThreadId&&group.authority&&scope){
+                if(scope.platform==="wechat")targetThreadId=await service.resolveOrCreateImSession(
+                  JSON.stringify(["scheduled-scope",scope.id,group.authority.contextFingerprint]),item.title,"wechat");
+                else if(scope.platform==="desktop"){
+                  const creator=(service as typeof service & {createScopedDesktopDecisionSession?:(auth:TopicAuthority,title:string)=>Promise<string>}).createScopedDesktopDecisionSession;
+                  if(!creator)throw Error("原桌面话题没有可核验的当前本体会话，保留待核对状态。");
+                  targetThreadId=await creator.call(service,group.authority,item.title);
+                }else throw Error("原事项回报范围不可核验。");
+              }
+              if(item.topicId&&!targetThreadId)throw Error("原话题缺少可信本体会话，未使用当前选中的对话。");
               const options={displayBody,sourceKey:occurrenceKey,...(item.topicId?{topicId:item.topicId}:{}),
                 ...(group.authority?{topicAuthority:group.authority}:{}),...(targetThreadId?{targetThreadId}:{})};
               attemptedItemIds.push(item.id);
@@ -1515,7 +1523,8 @@ export class MoriAssistantManager {
     const tasks: Promise<void>[] = [];
     for (const inst of this.instances.values()) {
       tasks.push(inst.operator.onThreadChanged(threadId));
-      if (inst.kind === "work") {
+      const hasScopedProject=(inst.service as typeof inst.service&{hasTopicProjectExecution?:(id:string)=>boolean}).hasTopicProjectExecution?.(threadId);
+      if (inst.kind === "work" || hasScopedProject) {
         tasks.push(inst.service.taskChanged(threadId));
       }
     }
