@@ -155,6 +155,8 @@ export class MoriTopicStore {
         );
         CREATE INDEX IF NOT EXISTS assistant_shared_summary_target ON assistant_topic_share_grants(target_scope_id,target_topic_id,state);
         CREATE UNIQUE INDEX IF NOT EXISTS assistant_shared_summary_approvals ON assistant_topic_share_grants(source_scope_id,source_approval_ref,target_scope_id,target_approval_ref);
+        CREATE UNIQUE INDEX IF NOT EXISTS assistant_shared_summary_source_approval ON assistant_topic_share_grants(source_approval_ref);
+        CREATE UNIQUE INDEX IF NOT EXISTS assistant_shared_summary_target_approval ON assistant_topic_share_grants(target_approval_ref);
         CREATE TABLE IF NOT EXISTS assistant_topic_migration_runs (
           version INTEGER PRIMARY KEY, receipt_json TEXT NOT NULL, created_at TEXT NOT NULL
         );
@@ -1716,6 +1718,16 @@ export class MoriTopicStore {
         assert(old.payload_hash === ph && !old.revoked_at, "分享动作、批准材料或授权冲突");
         return this.getTopicShare(old.id, a, b);
       }
+      assert(
+        !this.row(
+          "SELECT 1 FROM assistant_topic_share_grants WHERE source_approval_ref IN (?,?) OR target_approval_ref IN (?,?)",
+          input.sourceApprovalRef,
+          input.targetApprovalRef,
+          input.sourceApprovalRef,
+          input.targetApprovalRef,
+        ),
+        "原明确批准已用于其他分享；需新的双范围批准",
+      );
       const id = key("share"),
         now = stamp();
       this.run(
@@ -1747,6 +1759,14 @@ export class MoriTopicStore {
       "SELECT * FROM assistant_topic_share_grants WHERE source_scope_id=? AND action_key=?",
       sourceScopeId,
       actionKey,
+    );
+    return r ? this.mapShare(r) : undefined;
+  }
+  findTopicShareByApprovalRef(ref: string): TopicShareGrant | undefined {
+    const r = this.row(
+      "SELECT * FROM assistant_topic_share_grants WHERE source_approval_ref=? OR target_approval_ref=?",
+      ref,
+      ref,
     );
     return r ? this.mapShare(r) : undefined;
   }
