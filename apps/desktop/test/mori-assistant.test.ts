@@ -6045,3 +6045,19 @@ test("v3 actual new request cannot fresh-start an already executed WorkItem unde
     expect(facts.some(f=>f.specRevision===2&&f.state==="succeeded")).toBe(true);
   }finally{await f.close();}
 },35000);
+
+test("v3 later request cannot fresh-start an active worker's unchanged goal",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const original=await f.start("revision-gate-live","wait-stream-steer");
+    for(let n=0;n<300&&original.task.status!=="running";n++)await Bun.sleep(10);
+    expect(original.task.status).toBe("running");
+    const command={name:"mori_start_subtask",args:{title:"another action under old target",prompt:"new requirement",key:"bad-later-start",workItemId:original.item.id}};
+    await f.service.send("mcp-tool:"+JSON.stringify(command),"desktop","another-user-request",[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
+    const rows=(await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
+    expect(rows.findLast(r=>r.name==="mori_start_subtask")?.result.isError).toBe(true);
+    expect(f.service["subtasks"].workersForItem(original.item.id)).toHaveLength(1);
+    expect(original.task.status).toBe("running");
+    expect(f.operator.topics.getCurrentWorkItem(original.item.id,f.auth)?.specRevision).toBe(1);
+  }finally{await f.close();}
+},35000);
