@@ -58,4 +58,6 @@ export type SessionEndpointBus = Pick<
   | "recordEndpointReceipt"
   | "continueEndpoint"
   | "executionResources"
+  | "registerCollaborationAdapter"
+  | "dispatchCollaboration"
 >;

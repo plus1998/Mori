@@ -478,6 +478,20 @@ export class MultiAgentsService {
     return isMultiAgentsMemberThread(this.runs(), id);
   }
 
+  /** All direct project continuations, including an account switch, pass this check.
+   * A request to stop only the members never blocks a different Main from receiving feedback. */
+  assertCanStartAttempt(threadId:string):void {
+    // Fast path does not parse every stored project run for every ordinary (non-member) turn.
+    const rows=this.db.prepare("SELECT value_json FROM multi_agents_runs WHERE json_extract(value_json,'$.status')='stopping'").all();
+    for(const row of rows){
+      const run:MultiAgentsRun=JSON.parse(String(row.value_json));
+      const targets=run.stop?.targets;
+      const fenced=targets ? targets.some(t=>t.threadId===threadId && t.state!=="confirmed") :
+        (run.stop?.includeSource && run.sourceThreadId===threadId) || run.tasks.some(t=>t.threadId===threadId && t.status!=="cancelled");
+      if(fenced)throw new Error("原尝试的停止尚未核实；不能启动同一执行会话的新写入。");
+    }
+  }
+
   async memberAttemptStarted(threadId: string, attemptId: string): Promise<void> {
     const initial = this.forThread(threadId).find(
       (run) =>

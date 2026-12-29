@@ -21,6 +21,23 @@ export function sessionEndpointControlId(
       .digest("hex")
   );
 }
+export const SESSION_COLLABORATION_PREFIX = "mori:collaboration:";
+export function sessionCollaborationOwner(source: string, target: string): string {
+  if (
+    !source.trim() ||
+    !target.trim() ||
+    source === target ||
+    [source, target].some((id) => id.startsWith(SESSION_COLLABORATION_PREFIX))
+  )
+    throw new Error("无效的跨助理协作方向。");
+  return (
+    SESSION_COLLABORATION_PREFIX +
+    createHash("sha256")
+      .update(JSON.stringify([source, target]))
+      .digest("hex")
+  );
+}
+
 // Metadata has JSON semantics; reject ambiguous encodings rather than silently dropping fields.
 export function stableEndpointJson(value: unknown): string {
   const seen = new Set<object>();

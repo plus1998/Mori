@@ -27,7 +27,7 @@ import {
 } from "./session-message-store";
 
 import type { SessionEndpointCommand, SessionEndpointAdapter, SessionEndpointAck, SessionEndpointReceipt, SessionEndpointAttempt } from "./session-endpoint";
-import {sessionEndpointControlId, stableEndpointJson, type EndpointRecord} from "./session-endpoint-record";
+import {sessionEndpointControlId, stableEndpointJson, sessionCollaborationOwner, SESSION_COLLABORATION_PREFIX, type EndpointRecord} from "./session-endpoint-record";
 
 export const SESSION_MESSAGE_MIN_CONTENT_LENGTH = 1;
 export const SESSION_MESSAGE_MAX_CONTENT_LENGTH = 64_000;
@@ -1438,6 +1438,29 @@ export class SessionMessageBus {
 
   /** Private host API. Existing project MCP tools cannot enumerate, send to or read these endpoints. */
   registerEndpointAdapter(owner: string, adapter: SessionEndpointAdapter): () => void {
+    if (owner.startsWith(SESSION_COLLABORATION_PREFIX)) throw new Error("协作路由不能替换助理端点。");
+    return this.installAdapter(owner,adapter);
+  }
+
+  /** A narrow host-to-host bridge on the existing Bus. A route is NOT a trust grant:
+   * the manager's adapter must validate its persisted original-human grant, both identities,
+   * authorities, scope, allowlist and causal budget anew at each call and native effect. */
+  registerCollaborationAdapter(source:string,target:string,adapter:SessionEndpointAdapter):()=>void {
+    const owner=sessionCollaborationOwner(source,target);
+    return this.installAdapter(owner,{
+      authorize:c=>c.assistantId===owner && c.from.kind==="assistant" && c.from.id===source &&
+        c.to.kind==="assistant" && c.to.id===target && (c.operation==="append" || c.operation==="result") && adapter.authorize(c),
+      probe:c=>adapter.probe(c),deliver:(c,attempt)=>adapter.deliver(c,attempt),
+      ...(adapter.reconcile?{reconcile:(c,attempt)=>adapter.reconcile!(c,attempt)}:{}),
+      ...(adapter.onReceipt?{onReceipt:(c,receipt)=>adapter.onReceipt!(c,receipt)}:{}),
+    });
+  }
+
+  dispatchCollaboration(source:string,target:string,c:Omit<SessionEndpointCommand,"assistantId"|"from"|"to">):Promise<SessionEndpointReceipt>{
+    return this.dispatchEndpoint({...c,assistantId:sessionCollaborationOwner(source,target),
+      from:{kind:"assistant",id:source},to:{kind:"assistant",id:target}});
+  }
+  private installAdapter(owner:string,adapter:SessionEndpointAdapter):()=>void {
     validateNonEmptyText(owner, "助理", SESSION_MESSAGE_MAX_ID_LENGTH);
     if (this.disposed || this.adapters.has(owner)) throw new Error("助理端点已注册或总线已关闭。");
     this.adapters.set(owner, adapter);

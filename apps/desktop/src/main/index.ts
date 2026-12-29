@@ -18851,6 +18851,9 @@ function runThreadRequestOnce(
   retryIndex = 0,
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
 ): Promise<RequestAttemptResult> {
+  // Live project messages, restored queues and account-switched continuations all meet the
+  // same resource fence immediately before starting a native run, not just at task dispatch.
+  multiAgentsService?.assertCanStartAttempt(threadId);
   let planAttemptId: string | undefined;
   return runThreadRequestWithLifecycle({
     threadId,

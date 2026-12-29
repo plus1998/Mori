@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionMessageBus, type SessionMessageHost } from "../src/main/session-message-bus";
 import { SessionMessageStore } from "../src/main/session-message-store";
-import { sessionEndpointControlId } from "../src/main/session-endpoint-record";
+import { sessionEndpointControlId, sessionCollaborationOwner } from "../src/main/session-endpoint-record";
 import type {
   SessionEndpointCommand as Cmd,
   SessionEndpointAdapter,
@@ -312,3 +312,59 @@ describe("native write fences and safe account handover", () => {
       db.close();
     }));
 });
+
+test("cross-assistant collaboration shares the transport but cannot forge another owner, raw endpoint, target or native stop", () =>
+  fixture(async (path) => {
+    let valid = true,
+      delivered = 0,
+      busy = true;
+    const h = open(path, endpoint());
+    const source = "bud",
+      target = "shell";
+    const a = endpoint({
+      authorize: (c) =>
+        valid && c.scopeId === "group:G" && c.subjectId === "human:origin" && c.payload?.grant === "g1",
+      probe: () => ({ busy, awaitingUser: busy, canSteer: false }),
+      deliver: async () => {
+        delivered++;
+        return { state: "consumed" };
+      },
+    });
+    const drop = h.bus.registerCollaborationAdapter(source, target, a);
+    const owner = sessionCollaborationOwner(source, target);
+    expect(() => h.bus.registerEndpointAdapter(owner, a)).toThrow("协作路由");
+    const c = {
+      ...command("append", target, "handoff"),
+      scopeId: "group:G",
+      subjectId: "human:origin",
+      body: "approved summary",
+      payload: { grant: "g1" },
+    };
+    const queued = await h.bus.dispatchCollaboration(source, target, c);
+    expect(queued.state).toBe("queued");
+    expect(delivered).toBe(0);
+    await expect(h.bus.dispatchCollaboration(source, target, { ...c, operation: "cancel" })).rejects.toThrow(
+      "无权",
+    );
+    await expect(
+      h.bus.dispatchEndpoint({
+        ...c,
+        assistantId: owner,
+        from: { kind: "assistant", id: source },
+        to: { kind: "project", id: "private-thread" },
+      }),
+    ).rejects.toThrow("无权");
+    await expect(h.bus.dispatchCollaboration(target, source, c)).rejects.toThrow("无权");
+    busy = false;
+    valid = false;
+    drop();
+    const drop2 = h.bus.registerCollaborationAdapter(source, target, a);
+    await h.bus.drainEndpoints(owner);
+    expect(h.store.getEndpoint(owner, queued.busMessageId)?.receipt.state).toBe("not_delivered");
+    valid = true;
+    const approved = await h.bus.dispatchCollaboration(source, target, { ...c, actionKey: "second-grant" });
+    expect(approved.state).toBe("consumed");
+    expect(delivered).toBe(1);
+    drop2();
+    h.close();
+  }));

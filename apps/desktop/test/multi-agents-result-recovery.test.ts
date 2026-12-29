@@ -251,6 +251,8 @@ test("a lost local cancel and a stale native terminal cannot free the target, in
     expect(s.runs()[0]?.status).toBe("stopping");
     await s.tool("main", "multi_agents_stop", { runId: "r" });
     expect(requests).toBe(1);
+    expect(() => s.assertCanStartAttempt("member")).toThrow("停止尚未核实");
+    expect(() => s.assertCanStartAttempt("main")).not.toThrow();
     nativeAttempt = "attempt1";
     await s.tick();
     expect(s.runs()[0]).toMatchObject({ status: "cancelled", tasks: [{ executionState: "cancelled" }] });
