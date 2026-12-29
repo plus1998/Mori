@@ -87,8 +87,8 @@ export function readWorkGroupFeed(inst:ManagedAssistantInstance, requestedLimit=
       receipt.state==="claimed"||receipt.state==="accepted"?"working":
       receipt.state==="cancelled"?"cancelled":"received";
     const message:WorkGroupMessage={
-      key:identity,group:label(names[event.channelId+":"+event.chatId]??cfg.allowedChatNames?.[event.chatId],"飞书群"),
-      sender:label(actor.rawName?.trim()||principal.displayName,"未识别姓名的群成员"),
+      key:identity,group:label(names[event.channelId+":"+event.chatId]??cfg.allowedChatNames?.[event.chatId],"飞书群（群名未同步）"),
+      sender:label(actor.rawName?.trim()|| (principal.displayName!==event.senderPlatformId ? principal.displayName : ""),"群成员（姓名未同步）"),
       at:validTime(event.rawMeta.occurredAt,event.receivedAt),
       text:recalled?"消息已撤回":sourceText(event),recalled,status,replies:[],
     };

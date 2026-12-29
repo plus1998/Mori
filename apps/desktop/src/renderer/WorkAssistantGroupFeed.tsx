@@ -10,14 +10,15 @@ export function useWorkAssistantGroupFeed(assistantId:string|undefined) {
   const [limit,setLimit]=useState({assistantId,count:initialLimit});
   const count=limit.assistantId===assistantId?limit.count:initialLimit;
   useEffect(()=>{
-    if(!assistantId||!window.eco?.moriWorkGroupFeed){setView(undefined);return;}
+    const api=window.eco;
+    if(!assistantId||!api?.moriWorkGroupFeed){setView(undefined);return;}
     let disposed=false;
     let timer:number|undefined;
     let revision=0;
     const refresh=async()=>{
       const seq=++revision;
       try{
-        const next=await window.eco.moriWorkGroupFeed(assistantId,count);
+        const next=await api.moriWorkGroupFeed(assistantId,count);
         if(!disposed&&seq===revision)setView(next.assistantId===assistantId?next:undefined);
       }catch{
         // Never keep a previously authorized group's stale content on failure.
@@ -29,13 +30,13 @@ export function useWorkAssistantGroupFeed(assistantId:string|undefined) {
       if(timer!==undefined)window.clearTimeout(timer);
       timer=window.setTimeout(()=>{timer=undefined;void refresh();},100);
     };
-    const offOperator=window.eco.onMoriOperatorChanged?.(id=>{
+    const offOperator=api.onMoriOperatorChanged?.(id=>{
       if(id&&id!==assistantId)return;
       // Revalidate immediately; the host does not use cached permission grants.
       // Keeping already displayed cards during the local read prevents a flicker on every receipt.
       void refresh();
     });
-    const offAssistant=window.eco.onMoriAssistantsChanged?.(event=>{
+    const offAssistant=api.onMoriAssistantsChanged?.(event=>{
       if(event.assistantId&&event.assistantId!==assistantId&&event.reason!=="registry")return;
       if(event.reason==="registry"){setView(undefined);refreshSoon();}
     });
