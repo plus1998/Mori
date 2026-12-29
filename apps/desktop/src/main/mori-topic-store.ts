@@ -710,6 +710,29 @@ export class MoriTopicStore {
       return undefined;
     }
   }
+  /** Exact, authorized source binding for a trusted original reference. A message
+   * that created or modified multiple independent items never picks an arbitrary one. */
+  resolveWorkItemForSource(sourceKey: string, auth: TopicAuthority): TopicWorkItem | undefined {
+    try {
+      this.verify(auth, auth.scopeId);
+      const rows = this.rows(
+        "SELECT item_id,receipt_json FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND status='committed'",
+        auth.scopeId,
+        sourceKey,
+        auth.principalId,
+        auth.authorityVersion,
+        auth.contextFingerprint,
+      );
+      const ids = new Set<string>();
+      for (const r of rows) {
+        const id = r.item_id ?? (r.receipt_json ? JSON.parse(r.receipt_json)?.itemId : undefined);
+        if (typeof id === "string") ids.add(id);
+      }
+      return ids.size === 1 ? this.getCurrentWorkItem([...ids][0]!, auth) : undefined;
+    } catch {
+      return;
+    }
+  }
   createTopic(input: {
     scopeId: string;
     title: string;
