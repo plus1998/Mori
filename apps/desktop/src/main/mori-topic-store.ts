@@ -178,7 +178,7 @@ export class MoriTopicStore {
         if(!topicId){const t=this.createTopic({scopeId:scope.id,title:session.title||"历史对话",auth,legacyThreadId:session.threadId,needsClassification:true});topicId=t.id;this.recordLegacyMapping("session",session.threadId,topicId,"mapped");topics++;}
         // Original native thread is linked as an interrupted generation, not a grant to resume private context.
         if(!this.row("SELECT 1 FROM assistant_topic_sessions WHERE topic_id=?",topicId)){
-          const now=stamp();this.run("INSERT INTO assistant_topic_sessions(topic_id,thread_id,generation,state,principal_id,authority_version,context_fingerprint,created_at,updated_at) VALUES(?,?,1,'interrupted',?,?,?,?,?)",topicId,session.threadId,ownerPrincipalId,auth.authorityVersion,auth.contextFingerprint,now,now);
+          const now=stamp();this.run("INSERT INTO assistant_topic_sessions(topic_id,thread_id,generation,state,principal_id,authority_version,context_fingerprint,created_at,updated_at) VALUES(?,?,1,'interrupted',?,?,?,?,?)",topicId,session.threadId,ownerPrincipalId,auth.authorityVersion,"legacy-native-unverified:"+auth.contextFingerprint,now,now);
         }
         mapped.set(session.threadId,{topicId,auth});
       }
