@@ -415,6 +415,9 @@ describe("M2/M3 Resilience, Bidirectional Ask-Owner & Desktop Takeover Loops", (
         receivedAt: new Date().toISOString(),
         rawMeta: {},
       });
+      // Receipt ACK is now independent of processing and the shared group send budget.
+      // Wait for the actual original-address rate-limit notice, not an intake acknowledgement.
+      for(let i=0;i<120&&!adapter.sentTexts.some(t=>t.text.includes("限流保护"));i++)await Bun.sleep(10);
       expect(adapter.sentTexts.some((t) => t.text.includes("限流保护"))).toBe(true);
     } finally {
       await host.close();
