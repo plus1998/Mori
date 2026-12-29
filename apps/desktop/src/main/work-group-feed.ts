@@ -103,12 +103,15 @@ export function readWorkGroupFeed(inst:ManagedAssistantInstance, requestedLimit=
     const parent=store.workGroupReplySource(channel.id,inst.id,outbound.chatId,outbound.replyToMessageId);
     const message=parent&&add(parent);
     if(!message)continue;
-    const fullText=outbound.contentPreview.length>=1200 ? store.workGroupSentText(outbound) : undefined;
-    const clipped=fullText!==undefined ? fullText.length>12000 : outbound.contentPreview.length>=1200;
+    const attachment=outbound.msgType==="image"||outbound.msgType==="file";
+    // The audit's attachment labels can contain local file basenames that the
+    // receiver never saw. Do not treat such local metadata as a sent message.
+    const fullText=!attachment&&outbound.contentPreview.length>=1200 ? store.workGroupSentText(outbound) : undefined;
+    const clipped=!attachment&&(fullText!==undefined ? fullText.length>12000 : outbound.contentPreview.length>=1200);
     const reply:WorkGroupReply={
       key:key(outbound.channelId,outbound.chatId,outbound.platformMessageId),
       at:outbound.createdAt,sender:label(service.settings.name,"工作助理"),
-      text:outbound.recalledAt?"回复已撤回":fullText?.slice(0,12000)||outbound.contentPreview||
+      text:outbound.recalledAt?"回复已撤回":attachment ? (outbound.msgType==="image"?"[已发送图片]":"[已发送文件]") : fullText?.slice(0,12000)||outbound.contentPreview||
         (outbound.msgType==="card"?"[卡片]":outbound.msgType==="image"?"[图片]":outbound.msgType==="file"?"[文件]":"[非文本消息]"),
       recalled:Boolean(outbound.recalledAt),previewOnly:!outbound.recalledAt&&clipped,
       ...(clipped?{previewLength:fullText!==undefined?12000:1200}:{}),

@@ -1709,10 +1709,13 @@ test("owner work group message feed projects only live-authorized original group
       platform:"feishu",channelId,chatType:"group",chatId:"fixture-b",replyToMessageId:"msg-a"}}});
     store.claimOutbox(mismatch.id);
     store.updateOutboxStatus(mismatch.id,"sent",{messageId:"long-mismatch",receipt:{messageId:"long-mismatch"}});
+    store.recordOutboundMessage({channelId,chatId:"fixture-a",chatType:"group",platformMessageId:"image-actual",replyToMessageId:"msg-a",
+      msgType:"image",contentPreview:"[图片] PRIVATE LOCAL BASENAME"});
     const longView=(await view()).messages.find(m=>m.group==="研发群")!.replies;
     expect(longView.some(r=>r.text===longText&&!r.previewOnly)).toBe(true);
     expect(longView.some(r=>r.text===prefix&&r.previewOnly&&r.previewLength===1200)).toBe(true);
-    expect(JSON.stringify(longView)).not.toContain("PRIVATE OUTBOX");
+    expect(JSON.stringify(longView)).not.toMatch(/PRIVATE OUTBOX|PRIVATE LOCAL BASENAME/);
+    expect(longView.some(r=>r.text==="[已发送图片]")).toBe(true);
     // A recalled original is a placeholder even when the previous text remains on disk.
     store.inbox.recall({platform:"feishu",channelId,targetId:entry.id,sourceId:"msg-b"},"fixture-b",[b.auth.scopeId]);
     const afterRecall=(await view()).messages.find(m=>m.group==="运营群")!;
