@@ -114,7 +114,7 @@ export function listTopicActivity(
         const detail = store.getWorkItemDetail(item.id);
         const facts = store.topics
           .readExecutionFacts(item.id, topic.id, auth)
-          .filter((f) => f.specRevision === item.specRevision)
+          .filter((f) => f.specRevision === item.specRevision && !f.superseded)
           .map((f) => f.state);
         const runtime = service.getDesktopWorkItemControls(threadId, topic.id, item.id);
         const reviewed = store.topics.readReviewResult(item.id, topic.id, auth);
