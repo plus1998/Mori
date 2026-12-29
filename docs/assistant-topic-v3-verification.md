@@ -37,7 +37,7 @@
 - directFeishuSubtask、moriAssistantSubtask：整个 desktop src 零命中；旧 UI panel/CSS 已删除，Topic activity/控制替代。
 - routingMode/defaultSubtaskProfile/subtaskProfiles/subtaskAgent/subtaskLimit/subtasksEnabled：历史 state v1、迁移解析及只读旧设置 guard 保留；整个 renderer 零命中，常态新工作按实际主体绑定；历史禁用/限额设置不阻已授权新任务。
 - automaticSubtask、tryConsumePeerHop/resetPeerHops、mori-assistant-review、operator-triage-engine：当前 src grep 已零命中；dead modules 删除，旧 triage engine 仅挪到 test/fixtures 历史纯合成测试。
-- fast_dispatch_owner/autoDeliverReply：旧 enum/历史 request/approval 审计保留，新派发仅待验收；旧直接 reporter 方法、代码、独立 report JSON prompt/parser、失败 formatter 整个 src 零引用；pick_project 只剩无写入的历史按钮拒绝分支；旧关闭项目仅历史展示，旧缓存及模型不能复活。原项目独立 WeChat 手动关注通知、原生底层和历史明确审批不变。
+- fast_dispatch_owner/autoDeliverReply：旧 enum/历史 request/approval 审计保留，新派发仅待验收；旧直接 reporter 方法、代码、独立 report JSON prompt/parser、失败 formatter 整个 src 零引用；pick_project 只剩无写入的历史按钮拒绝分支；旧关闭项目仅历史展示，旧缓存及模型不能复活；旧台账的新建大目标/事项 DOM 和无 ID 保存 IPC 已退役（仅保留真实已有历史项编辑/审计），新事项必须经授权 Topic。原项目独立 WeChat 手动关注通知、原生底层和历史明确审批不变。
 - 未自动重发/重新发送：助手明确未消费普通请求不得要求重发；通用项目历史缺原图/无法恢复等有真实前提提示不误删。未知发送保留事实。
 - 原生 project MultiAgents、审批、账号池、MCP、Skills、旧 V2/history/task JSON 和真实埋点不是废弃数据。
 
