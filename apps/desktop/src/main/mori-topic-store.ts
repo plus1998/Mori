@@ -85,6 +85,9 @@ export class MoriTopicStore {
           principal_id TEXT NOT NULL, authority_version TEXT NOT NULL, context_fingerprint TEXT NOT NULL,
           status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL, UNIQUE(item_id,request_ref,scope_id,principal_id)
         );
+        CREATE TABLE IF NOT EXISTS assistant_topic_migration_runs (
+          version INTEGER PRIMARY KEY, receipt_json TEXT NOT NULL, created_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS assistant_topic_migration_map (
           legacy_kind TEXT NOT NULL, legacy_id TEXT NOT NULL, mapped_id TEXT, disposition TEXT NOT NULL,
           created_at TEXT NOT NULL, PRIMARY KEY(legacy_kind,legacy_id)
@@ -138,6 +141,17 @@ export class MoriTopicStore {
   recordLegacyMapping(kind:string,id:string,mappedId:string|undefined,disposition:string){
     const old=this.legacyMapping(kind,id);if(old){assert(old.mappedId===mappedId&&old.disposition===disposition,"迁移映射冲突");return;}
     this.run("INSERT INTO assistant_topic_migration_map VALUES(?,?,?,?,?)",kind,id,mappedId??null,disposition,stamp());
+  }
+  /** Startup marker is written only after all mappings have committed. Failed runs roll back fully. */
+  hasCompletedLegacyMigration():boolean {return Boolean(this.row("SELECT 1 FROM assistant_topic_migration_runs WHERE version=1"));}
+  migrateLegacyOnce(input:{sessions:Array<{threadId:string;title:string;imPlatform?:string}>;imSessionByKey?:Record<string,string>},ownerPrincipalId:string):{topics:number;items:number;quarantined:number} {
+    return this.transaction(()=>{
+      const prior=this.row("SELECT receipt_json FROM assistant_topic_migration_runs WHERE version=1");
+      if(prior)return JSON.parse(prior.receipt_json);
+      const result=this.applyLegacyMetadata(input,ownerPrincipalId);
+      this.run("INSERT INTO assistant_topic_migration_runs(version,receipt_json,created_at) VALUES(1,?,?)",JSON.stringify(result),stamp());
+      return result;
+    });
   }
   applyLegacyMetadata(input:{sessions:Array<{threadId:string;title:string;imPlatform?:string}>;imSessionByKey?:Record<string,string>},ownerPrincipalId:string):{topics:number;items:number;quarantined:number} {
     return this.transaction(()=>{

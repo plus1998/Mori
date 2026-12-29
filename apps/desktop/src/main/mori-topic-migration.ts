@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createHash } from "node:crypto";
+import { createHash,randomUUID } from "node:crypto";
 
 export const TOPIC_SCHEMA_VERSION=1;
 
@@ -9,16 +9,17 @@ export const TOPIC_SCHEMA_VERSION=1;
  * coherent snapshot (including committed WAL pages) without copying raw sidecars. */
 export function backupBeforeTopicUpgrade(db:DatabaseSync, dbPath:string):string|undefined {
   const table=(name:string)=>Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
-  if(!table("assistant_work_items")||table("assistant_topic_schema"))return;
+  if(table("assistant_topic_schema")){
+    const current=db.prepare("SELECT version FROM assistant_topic_schema WHERE singleton=1").get()?.version;
+    if(current!==TOPIC_SCHEMA_VERSION)throw new Error("话题数据库版本不受支持；停止打开以保留原数据。");
+    return;
+  }
+  if(!table("assistant_work_items"))return;
   const backupDir=path.join(path.dirname(dbPath),"topic-migration-backups");
   fs.mkdirSync(backupDir,{recursive:true,mode:0o700});
-  const target=path.join(backupDir,path.basename(dbPath)+".pre-topic-v1.sqlite");
-  if(fs.existsSync(target)){
-    const check=new DatabaseSync(target,{readOnly:true});
-    try{const r=check.prepare("PRAGMA quick_check").get();if(Object.values(r??{})[0]!=="ok"||!check.prepare("SELECT 1 FROM sqlite_master WHERE name='assistant_work_items'").get())throw new Error("话题迁移备份不完整，保留原始数据库并停止升级。");}
-    finally{check.close();}
-    return target;
-  }
+  // A previously staged snapshot may predate a rollback to the legacy version and subsequent writes.
+  // Never silently reuse it as the current pre-upgrade backup.
+  const target=path.join(backupDir,path.basename(dbPath)+".pre-topic-v1."+new Date().toISOString().replaceAll(":","-")+"."+randomUUID()+".sqlite");
   const temp=target+"."+process.pid+".tmp";
   if(fs.existsSync(temp))throw new Error("发现未核对的中断迁移备份，请先恢复/核查。");
   try {
