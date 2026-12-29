@@ -1,0 +1,92 @@
+/** Persistent, per-assistant business identity. Native threads remain execution details. */
+export type TopicPlatform = "desktop" | "feishu" | "wechat" | "legacy";
+export type TopicAudience = "direct" | "group" | "local" | "legacy";
+export type TopicLifecycle = "open" | "archived" | "closed";
+export interface TopicScopeInput {
+  platform: TopicPlatform;
+  channelId: string;
+  chatId: string;
+  threadKey: string;
+  tenantKey?: string;
+  chatType: TopicAudience;
+  principalId: string;
+  authorityVersion: string;
+}
+export interface TopicScope extends Omit<TopicScopeInput, "principalId" | "authorityVersion"> { id: string }
+/** Must be constructed by the authenticated host, never from untrusted model arguments. */
+export interface TopicAuthority {
+  scopeId: string;
+  principalId: string;
+  authorityVersion: string;
+  contextFingerprint: string;
+  /** Explicitly verified topic grants for other participants in the same audience. */
+  allowedTopicIds?: string[];
+  /** A private, owner-only read/write grant, verified by the host. */
+  isOwner?: boolean;
+}
+export interface TopicRecord {
+  id: string;
+  scopeId: string;
+  title: string;
+  summary: string;
+  creatorPrincipalId: string;
+  lifecycle: TopicLifecycle;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+  legacyThreadId?: string;
+  needsClassification: boolean;
+}
+export interface TopicSession {
+  topicId: string;
+  threadId: string;
+  generation: number;
+  state: "current" | "retired" | "interrupted";
+  principalId: string;
+  authorityVersion: string;
+  contextFingerprint: string;
+  lastConsumedSeq: number;
+}
+export interface TopicLease {
+  topicId: string;
+  threadId: string;
+  generation: number;
+  token: string;
+  owner: string;
+  expiresAt: number;
+  principalId: string;
+  authorityVersion: string;
+  contextFingerprint: string;
+}
+export type TopicBusinessState = "open" | "awaiting_review" | "changes_requested" | "accepted" | "cancelled";
+export type TopicExecutionState = "queued" | "running" | "succeeded" | "failed" | "blocked" | "cancelled" | "interrupted" | "unknown";
+export interface TopicWorkItem {
+  id: string; topicId: string; title: string; objective: string; status: string;
+  revision: number; specRevision: number; businessState: TopicBusinessState;
+}
+export type TopicActionState = "prepared" | "committed" | "unknown" | "cancelled" | "rejected";
+export interface TopicActionInput {
+  sourceKey: string; actionKey: string; scopeId: string; topicId: string;
+  itemId?: string; intent: string; targetRef: string; payload: unknown;
+  expectedSpecRevision?: number; auth: TopicAuthority;
+}
+export interface TopicAction {
+  id: string; sourceKey: string; actionKey: string; topicId: string; itemId?: string;
+  intent: string; targetRef: string; status: TopicActionState; payloadHash: string;
+  expectedSpecRevision?: number; receipt?: unknown;
+}
+export interface TopicReplyAddress {
+  platform: TopicPlatform;
+  channelId: string;
+  chatId: string;
+  threadKey: string;
+  replyToMessageId?: string;
+  mentionPlatformUserId?: string;
+  replyInThread?: boolean;
+}
+export interface TopicReplySubscription {
+  id: string; topicId: string; itemId: string; requestRef: string; scopeId: string;
+  address: TopicReplyAddress; principalId: string; authorityVersion: string;
+  contextFingerprint: string; status: "active" | "revoked"; createdAt: string;
+}
+export interface TopicCatalogEntry { topic: TopicRecord; items: TopicWorkItem[] }

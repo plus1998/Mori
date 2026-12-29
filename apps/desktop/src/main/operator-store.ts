@@ -10,6 +10,7 @@ import { Mem0Index } from "./mem0-index";
 import { memoryReadScope, type MemoryFilters, type MemoryReader } from "./operator-memory-service";
 import { EXECUTION_LABELS, WORK_ACTIONS, isWorkEvent, type WorkExecution, type WorkRules, type WorkAction } from "../shared/work-automation";
 import { randomUUID } from "node:crypto";
+import { MoriTopicStore } from "./mori-topic-store";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -467,6 +468,7 @@ export interface ExternalSessionCheckpoint {
 
 export class OperatorStore {
   readonly mem0: Mem0Index;
+  readonly topics: MoriTopicStore;
   readonly knowledgeIndex: KnowledgeIndex;
   readonly knowledgeDbPath: string | undefined;
   readonly onClosing = new AbortController();
@@ -490,6 +492,7 @@ export class OperatorStore {
       this.ownsDb = false;
     }
     this.initializeSchema();
+    this.topics = new MoriTopicStore(this.db);
     this.ensureDefaults();
     // Preserve stable IDs, visibility, proposal status and project/person links.
     for (const table of ["operator_memories", "operator_memory_proposals"]) {
