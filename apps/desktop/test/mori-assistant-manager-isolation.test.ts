@@ -1696,6 +1696,23 @@ test("owner work group message feed projects only live-authorized original group
     expect(service.store.state.draft).toBe(currentDraft);
     await expect(Promise.resolve(read({},entry.id,24))).rejects.toThrow("主窗口");
     expect((await read(owner,peer.id,24) as typeof projected).messages).toEqual([]);
+    // A long reply uses the full matching sent command, never a pending draft or
+    // a sent row with a different original address/audit prefix.
+    const prefix="核对".repeat(600), longText=prefix+"完整末尾";
+    reply("fixture-a","long-verified","msg-a",longText);
+    const command=store.enqueueOutbox({channelId,opType:"send_message",payload:{text:longText,address:{
+      platform:"feishu",channelId,chatType:"group",chatId:"fixture-a",replyToMessageId:"msg-a"}}});
+    store.claimOutbox(command.id);
+    store.updateOutboxStatus(command.id,"sent",{messageId:"long-verified",receipt:{messageId:"long-verified"}});
+    reply("fixture-a","long-mismatch","msg-a",prefix+"不同已显示预览");
+    const mismatch=store.enqueueOutbox({channelId,opType:"send_message",payload:{text:prefix+"PRIVATE OUTBOX CROSS ORIGIN",address:{
+      platform:"feishu",channelId,chatType:"group",chatId:"fixture-b",replyToMessageId:"msg-a"}}});
+    store.claimOutbox(mismatch.id);
+    store.updateOutboxStatus(mismatch.id,"sent",{messageId:"long-mismatch",receipt:{messageId:"long-mismatch"}});
+    const longView=(await view()).messages.find(m=>m.group==="研发群")!.replies;
+    expect(longView.some(r=>r.text===longText&&!r.previewOnly)).toBe(true);
+    expect(longView.some(r=>r.text===prefix&&r.previewOnly&&r.previewLength===1200)).toBe(true);
+    expect(JSON.stringify(longView)).not.toContain("PRIVATE OUTBOX");
     // A recalled original is a placeholder even when the previous text remains on disk.
     store.inbox.recall({platform:"feishu",channelId,targetId:entry.id,sourceId:"msg-b"},"fixture-b",[b.auth.scopeId]);
     const afterRecall=(await view()).messages.find(m=>m.group==="运营群")!;

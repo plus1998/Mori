@@ -2203,6 +2203,25 @@ export class OperatorStore {
     return rows.length===1 ? this.mapInboundRow(rows[0]!) : undefined;
   }
 
+  /** The audit preview truncates long messages. Recover more text only from
+   * a uniquely identified *sent* transport command whose actual destination,
+   * reply target, platform receipt and visible audit prefix all agree. */
+  workGroupSentText(message:OutboundMessageRecord):string|undefined {
+    if(message.msgType!=="text"||message.recalledAt||!message.replyToMessageId)return;
+    const rows=this.db.prepare(`
+      SELECT payload_json FROM im_outbox WHERE channel_id=? AND message_id=?
+        AND op_type='send_message' AND status='sent' LIMIT 2
+    `).all(message.channelId,message.platformMessageId) as {payload_json:string}[];
+    if(rows.length!==1)return;
+    const payload=parseJsonRecord(rows[0]!.payload_json);
+    const address=payload.address as Record<string,unknown>|undefined;
+    if(!address||address.platform!=="feishu"||address.channelId!==message.channelId||
+       address.chatId!==message.chatId||address.chatType!=="group"||
+       address.replyToMessageId!==message.replyToMessageId||typeof payload.text!=="string"||
+       payload.text.slice(0,1200)!==message.contentPreview)return;
+    return payload.text;
+  }
+
   mentionCandidates(channelId: string, chatId: string, ids: readonly string[]) {
     if (!ids.length) return [];
     return this.db.prepare(`

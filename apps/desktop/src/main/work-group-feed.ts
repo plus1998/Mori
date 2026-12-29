@@ -27,7 +27,8 @@ function sourceText(event:InboundEventRecord):string {
     ? event.rawMeta.groupDisplayText : event.textContent;
   const attachments = event.attachments.filter(a=>a.platformMessageId===event.platformMessageId)
     .map(a=>a.kind==="image"?"[图片]":a.kind==="audio"?"[语音]":a.kind==="video"?"[视频]":"[附件]");
-  return [body,...attachments].filter(Boolean).join("\n").slice(0,12000)||"[非文本消息]";
+  const original=[body,...attachments].filter(Boolean).join("\n")||"[非文本消息]";
+  return original.length>12000 ? original.slice(0,12000)+"\n…（显示原消息前 12000 字符）" : original;
 }
 
 /** Strictly a desktop owner read projection from the selected assistant's own
@@ -102,12 +103,15 @@ export function readWorkGroupFeed(inst:ManagedAssistantInstance, requestedLimit=
     const parent=store.workGroupReplySource(channel.id,inst.id,outbound.chatId,outbound.replyToMessageId);
     const message=parent&&add(parent);
     if(!message)continue;
+    const fullText=outbound.contentPreview.length>=1200 ? store.workGroupSentText(outbound) : undefined;
+    const clipped=fullText!==undefined ? fullText.length>12000 : outbound.contentPreview.length>=1200;
     const reply:WorkGroupReply={
       key:key(outbound.channelId,outbound.chatId,outbound.platformMessageId),
       at:outbound.createdAt,sender:label(service.settings.name,"工作助理"),
-      text:outbound.recalledAt?"回复已撤回":outbound.contentPreview||
+      text:outbound.recalledAt?"回复已撤回":fullText?.slice(0,12000)||outbound.contentPreview||
         (outbound.msgType==="card"?"[卡片]":outbound.msgType==="image"?"[图片]":outbound.msgType==="file"?"[文件]":"[非文本消息]"),
-      recalled:Boolean(outbound.recalledAt),previewOnly:!outbound.recalledAt&&outbound.contentPreview.length>=1200,
+      recalled:Boolean(outbound.recalledAt),previewOnly:!outbound.recalledAt&&clipped,
+      ...(clipped?{previewLength:fullText!==undefined?12000:1200}:{}),
     };
     if(!message.replies.some(r=>r.key===reply.key))message.replies.push(reply);
   }

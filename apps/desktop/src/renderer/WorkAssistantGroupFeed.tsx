@@ -85,7 +85,7 @@ export function WorkAssistantGroupFeed({view,canShowMore=false,showMore}:{
           <div className="work-group-feed-byline"><ArrowUpRight size={14} aria-hidden /><strong>{reply.sender}</strong>
             <small>{moriOperatorUiText("回复此群消息")}</small><Stamp at={reply.at}/></div>
           <div className={"work-group-feed-body"+(reply.recalled?" is-recalled":"")}>{reply.text}</div>
-          {reply.previewOnly&&<small className="work-group-feed-preview">{moriOperatorUiText("显示本地发送记录的前 1200 字符")}</small>}
+          {reply.previewOnly&&<small className="work-group-feed-preview">{moriOperatorUiText(reply.previewLength===12000?"显示本地发送记录的前 12000 字符":"显示本地发送记录的前 1200 字符")}</small>}
         </div>)}
       </article>)}
     </div>

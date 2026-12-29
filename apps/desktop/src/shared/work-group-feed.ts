@@ -7,6 +7,7 @@ export interface WorkGroupReply {
   text: string;
   recalled: boolean;
   previewOnly: boolean;
+  previewLength?: number;
 }
 export interface WorkGroupMessage {
   key: string;
