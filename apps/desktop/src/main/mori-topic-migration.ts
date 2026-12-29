@@ -35,7 +35,7 @@ export function backupBeforeTopicUpgrade(db:DatabaseSync, dbPath:string):string|
 }
 
 export interface LegacyAssistantMetadata {
-  sessions:Array<{threadId:string;title:string;imPlatform?:string}>;
+  sessions:Array<{threadId:string;title:string;imPlatform?:string;introducedChannels?:readonly string[]}>;
   imSessionByKey?:Record<string,string>;
 }
 /** Copy only known metadata. Do not emit it or any legacy secrets in reports. */
@@ -44,7 +44,7 @@ export function readLegacyMetadata(stateFile:string):LegacyAssistantMetadata {
   if(parsed.version!==1||!Array.isArray(parsed.sessions))throw new Error("不支持的旧版助理元数据版本");
   const sessions:LegacyAssistantMetadata["sessions"]=parsed.sessions.map((s:Record<string,unknown>)=>{
     if(typeof s.threadId!=="string"||typeof s.title!=="string")throw new Error("无效旧版会话元数据");
-    return {threadId:s.threadId,title:s.title,...(typeof s.imPlatform==="string"?{imPlatform:s.imPlatform}:{})};
+    return {threadId:s.threadId,title:s.title,...(typeof s.imPlatform==="string"?{imPlatform:s.imPlatform}:{}),...(Array.isArray(s.introducedChannels)?{introducedChannels:s.introducedChannels.filter((x):x is string=>typeof x==="string")}: {})};
   });
   const imSessionByKey=parsed.imSessionByKey??{};
   if(typeof imSessionByKey!=="object"||Array.isArray(imSessionByKey)||Object.values(imSessionByKey).some(v=>typeof v!=="string"))throw new Error("无效旧版消息范围绑定");

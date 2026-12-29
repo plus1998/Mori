@@ -145,7 +145,7 @@ export class MoriTopicStore {
   }
   /** Startup marker is written only after all mappings have committed. Failed runs roll back fully. */
   hasCompletedLegacyMigration():boolean {return Boolean(this.row("SELECT 1 FROM assistant_topic_migration_runs WHERE version=1"));}
-  migrateLegacyOnce(input:{sessions:Array<{threadId:string;title:string;imPlatform?:string}>;imSessionByKey?:Record<string,string>},ownerPrincipalId:string,resolveDesktopAuthority?:(threadId:string)=>TopicAuthority|undefined):{topics:number;items:number;quarantined:number} {
+  migrateLegacyOnce(input:{sessions:Array<{threadId:string;title:string;imPlatform?:string;introducedChannels?:readonly string[]}>;imSessionByKey?:Record<string,string>},ownerPrincipalId:string,resolveDesktopAuthority?:(threadId:string)=>TopicAuthority|undefined):{topics:number;items:number;quarantined:number} {
     return this.transaction(()=>{
       const prior=this.row("SELECT receipt_json FROM assistant_topic_migration_runs WHERE version=1");
       if(prior)return JSON.parse(prior.receipt_json);
@@ -154,7 +154,7 @@ export class MoriTopicStore {
       return result;
     });
   }
-  applyLegacyMetadata(input:{sessions:Array<{threadId:string;title:string;imPlatform?:string}>;imSessionByKey?:Record<string,string>},ownerPrincipalId:string,resolveDesktopAuthority?:(threadId:string)=>TopicAuthority|undefined):{topics:number;items:number;quarantined:number} {
+  applyLegacyMetadata(input:{sessions:Array<{threadId:string;title:string;imPlatform?:string;introducedChannels?:readonly string[]}>;imSessionByKey?:Record<string,string>},ownerPrincipalId:string,resolveDesktopAuthority?:(threadId:string)=>TopicAuthority|undefined):{topics:number;items:number;quarantined:number} {
     return this.transaction(()=>{
       let topics=0,items=0,quarantined=0;const mapped=new Map<string,{topicId:string;auth:TopicAuthority}>();
       for(const session of input.sessions){
@@ -168,7 +168,7 @@ export class MoriTopicStore {
             if(scope&&principal?.authority_version==="legacy-desktop-v1")mapped.set(session.threadId,{topicId:legacy.id,auth:{scopeId:scope.id,principalId:ownerPrincipalId,authorityVersion:principal.authority_version,contextFingerprint:legacy.summary_fingerprint,isOwner:true}});}
           continue;
         }
-        if(session.imPlatform||keys.length){this.recordLegacyMapping("session",session.threadId,undefined,"quarantined");quarantined++;continue;}
+        if(session.imPlatform||session.introducedChannels?.length||keys.length){this.recordLegacyMapping("session",session.threadId,undefined,"quarantined");quarantined++;continue;}
         const verified=resolveDesktopAuthority?.(session.threadId);
         if(resolveDesktopAuthority&&!verified){this.recordLegacyMapping("session",session.threadId,undefined,"quarantined");quarantined++;continue;}
         const scope=verified?this.getScope(verified.scopeId):this.resolveScope({platform:"desktop",channelId:"desktop",chatId:session.threadId,threadKey:session.threadId,chatType:"local",principalId:ownerPrincipalId,authorityVersion:"legacy-desktop-v1"});
