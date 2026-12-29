@@ -70,7 +70,7 @@ export const contextReferenceTools = [
             resultCommit: string,
             integratedCommit: string,
             expectedSpecRevision: {type:"integer", minimum:1},
-            objective: string, resultKey: string,
+            objective: string, actionKey: string, resultKey: string,
             decision: {type:"string",enum:["accepted","changes_requested"]}, evidence: string,
           },
           additionalProperties: false,

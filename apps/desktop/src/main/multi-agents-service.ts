@@ -28,8 +28,12 @@ interface Host {
   cancel(threadId: string): Promise<void | {state:"confirmed"|"requested"|"unknown"; evidence?:string}>;
   /** Read-only reconciliation of the precise old turn; local abort/idle is not proof. */
   stopEvidence?(threadId:string, attemptId?:string): {state:"confirmed"|"unknown";evidence?:string};
+  sendRevision?(input:{runId:string;sourceThreadId:string;memberThreadId:string;taskId:string;revision:number;objective:string;commandId:string}):
+    Promise<{status:string;busMessageId?:string;reason?:string}>;
+  cancelRevisions?(run: MultiAgentsRun,staleOnly?:boolean):void;
+  findRevision?(sourceThreadId:string,commandId:string,targetId:string):string|undefined;
   findNotification?(sourceThreadId:string,commandId:string): string | undefined;
-  notificationEvidence?(busMessageId:string): {state:"consumed"|"accepted"|"unknown"|"not_delivered";reason?:string};
+  notificationEvidence?(busMessageId:string): {state:"consumed"|"accepted"|"unknown"|"not_delivered";reason?:string;attemptId?:string};
   memberReport?(memberThreadId:string,sourceThreadId:string,sinceMs:number): {busMessageId:string;content:string;status:string} | undefined;
   cancelNotifications(threadId: string, runId: string): void;
   changed(threadId: string): void;
@@ -160,6 +164,7 @@ function taskModel(runtime: ThreadRuntimeConfig): MultiAgentsTask["model"] {
 export class MultiAgentsService {
   private timer?: ReturnType<typeof setInterval>;
   private ticking = false;
+  private readonly deliveringRevisions=new Set<string>();
   private firstTick = true;
   private readonly pending = new Map<string, Promise<unknown>>();
   private readonly stopRequests = new Map<
@@ -515,7 +520,8 @@ export class MultiAgentsService {
       delete task.agentStatusAttempt;
       delete task.notifiedTerminalKey;
       task.runtimeAttemptId = attemptId;
-      task.attemptSpecRevision = task.specRevision ?? 1;
+      // A new physical attempt is not proof a queued/steered revision reached the worker.
+      task.attemptSpecRevision = task.revisions?.filter(r=>r.consumedByAttempt===attemptId).at(-1)?.revision ?? 1;
       task.executionState = "running";
       delete task.error;
       const config = this.host.thread(threadId)?.runtimeConfig;
@@ -530,6 +536,7 @@ export class MultiAgentsService {
   async memberAttemptFinished(threadId:string,attemptId:string):Promise<void>{
     const r=this.forThread(threadId).find(x=>trackingStatuses.has(x.status) && x.tasks.some(t=>t.threadId===threadId));
     if (!r) return;
+    await this.deliverGoalRevisions(r.id);
     await this.exclusive(r.id,async()=>{
       const run=this.runs().find(x=>x.id===r.id);
       const task=run?.tasks.find(t=>t.threadId===threadId);
@@ -910,7 +917,7 @@ export class MultiAgentsService {
       "result",
       "error",
       "resultCommit",
-      "integratedCommit","expectedSpecRevision","objective","resultKey","decision","evidence",
+      "integratedCommit","expectedSpecRevision","objective","resultKey","decision","evidence","actionKey",
     ]);
     const taskPatches: Array<Record<string, unknown>> = [];
     if (Array.isArray(args.tasks)) {
@@ -981,13 +988,27 @@ export class MultiAgentsService {
         }
 
         const revision=task.specRevision ?? 1;
+        const stableKey=patch.actionKey ?? (Number.isSafeInteger(patch.expectedSpecRevision)? `${task.id}:rev:${Number(patch.expectedSpecRevision)+1}`:undefined);
+        if (patch.objective!==undefined && typeof stableKey==="string") {
+          const prior=run.tasks.flatMap(t=>(t.revisions??[]).map(r=>({task:t.id,r}))).find(v=>v.r.actionKey===stableKey);
+          if (prior) {
+            if (prior.task!==task.id || prior.r.objective!==String(patch.objective).trim() || prior.r.revision!==Number(patch.expectedSpecRevision)+1)
+              throw new Error("同一动作的目标或内容已修订，请核对。");
+            if (Object.keys(patch).some(k=>!["taskId","conversationId","actionKey","objective","expectedSpecRevision"].includes(k)))
+              throw new Error("重试修订不能附带新动作。");
+            continue;
+          }
+        }
         if (patch.expectedSpecRevision!==undefined && patch.expectedSpecRevision!==revision)
           throw new Error("目标已修订，请核对最新版本。");
         if (patch.objective!==undefined) {
           if (typeof patch.objective!=="string" || !patch.objective.trim() || patch.expectedSpecRevision!==revision ||
               patch.decision || patch.status==="succeeded") throw new Error("修订要求原目标版本，不能同时验收旧结果。");
+          if(typeof stableKey!=="string" || !stableKey.trim() || stableKey.length>200) throw new Error("修订动作键无效。");
+          if(!task.threadId || !this.host.sendRevision) throw new Error("缺少可证的项目成员投递端点。");
           task.instructions=patch.objective.trim();
           task.specRevision=revision+1;
+          (task.revisions??=[]).push({revision:revision+1,actionKey:stableKey,objective:task.instructions,state:"pending"});
           delete task.agentStatusAttempt;
           if (task.status==="succeeded") task.status="queued";
         }
@@ -1007,6 +1028,7 @@ export class MultiAgentsService {
           const latestAttempt = this.host.latestAttempt(task.threadId);
           if (latestAttempt && task.runtimeAttemptId !== latestAttempt.attemptId) {
             task.runtimeAttemptId = latestAttempt.attemptId;
+            task.attemptSpecRevision=task.revisions?.filter(r=>r.consumedByAttempt===latestAttempt.attemptId).at(-1)?.revision??1;
           }
         }
         if (patch.status !== undefined) {
@@ -1110,6 +1132,7 @@ export class MultiAgentsService {
 
     if (shouldCancelQueuedNotifications) {
       try {
+        this.host.cancelRevisions?.(updated);
         this.host.cancelNotifications(updated.sourceThreadId, updated.id);
       } catch (error) {
         console.warn(`[multi-agents] failed to cancel stale notifications for ${updated.id}:`, error);
@@ -1119,7 +1142,70 @@ export class MultiAgentsService {
       const stopped = await this.stopSessions(updated.id, false);
       return this.formatRunStatus(stopped);
     }
+    if(updated.status==="running" && updated.tasks.some(t=>t.revisions?.length)){
+      await this.deliverGoalRevisions(updated.id);
+      return this.formatRunStatus(this.runs().find(v=>v.id===updated.id) ?? updated);
+    }
     return this.formatRunStatus(updated);
+  }
+
+  private async deliverGoalRevisions(runId:string):Promise<void> {
+    const run=this.runs().find(r=>r.id===runId);
+    if(!run || run.status!=="running" || !this.host.sendRevision)return;
+    this.host.cancelRevisions?.(run,true);
+    for(const task of run.tasks) for(const r of task.revisions??[]) {
+      if(!task.threadId || task.status==="cancelled" || r.state==="consumed" || r.held || (r.retryAfterMs??0)>Date.now()) continue;
+      const currentGoal=r.revision===task.specRevision;
+      if(!currentGoal && !["accepted","unknown"].includes(r.state))continue;
+      const commandId=`${run.id}:revision:${task.id}:v${r.revision}`;
+      if(this.deliveringRevisions.has(commandId)) continue;
+      this.deliveringRevisions.add(commandId);
+      try {
+        let state:NonNullable<MultiAgentsTask["revisions"]>[number]["state"]=r.state;
+        let reason=r.detail,attemptId:string|undefined,busMessageId=r.busMessageId,attempts=r.attempts??0,held=false,retryAfterMs:number|undefined;
+        if(state==="accepted"||state==="unknown") {
+          busMessageId??=this.host.findRevision?.(run.sourceThreadId,commandId,task.threadId);
+          const e=busMessageId ? this.host.notificationEvidence?.(busMessageId):undefined;
+          if(!e)continue;
+          if(e.state==="consumed" && e.attemptId) {state="consumed";attemptId=e.attemptId;}
+          else if(e.state==="not_delivered")state="deferred";
+          else if(e.state==="unknown")state="unknown";
+          reason=e.reason??reason;
+        }
+        if(currentGoal && (state==="pending"||state==="deferred")){
+          const dest=task.threadId;
+          let sent:{status:string;busMessageId?:string;reason?:string};
+          try {sent=await this.host.sendRevision({runId,sourceThreadId:run.sourceThreadId,memberThreadId:dest,taskId:task.id,
+            revision:r.revision,objective:r.objective,commandId});}
+          catch {sent={status:"unknown",reason:"未取得修订投递回执，等待核对。"};}
+          busMessageId=sent.busMessageId??busMessageId;reason=sent.reason;
+          state = ["accepted","started_turn","steered","coalescing","queued"].includes(sent.status)?"accepted":
+            ["blocked_muted","blocked_circuit_open","not_delivered"].includes(sent.status)?"deferred":"unknown";
+          if(state==="deferred") {
+            if(sent.status==="not_delivered")attempts++;
+            held=attempts>=MAX_NOTIFICATION_ATTEMPTS;
+            retryAfterMs=Date.now()+Math.min(30_000,1000*(attempts+1));
+          }
+        }
+        await this.exclusive(runId,async()=>{
+          const fresh=this.runs().find(v=>v.id===runId);
+          const currentTask=fresh?.tasks.find(t=>t.id===task.id), revision=currentTask?.revisions?.find(v=>v.revision===r.revision);
+          if(!fresh || !currentTask || !revision || revision.state==="consumed" ||
+            (revision.state===state && revision.busMessageId===busMessageId && revision.detail===reason && revision.consumedByAttempt===attemptId && (revision.attempts??0)===attempts && !!revision.held===held && revision.retryAfterMs===retryAfterMs)) return;
+          revision.state=state;
+          if(attempts)revision.attempts=attempts;
+          if(held)revision.held=true;else delete revision.held;
+          if(retryAfterMs)revision.retryAfterMs=retryAfterMs;else delete revision.retryAfterMs;
+          if(busMessageId)revision.busMessageId=busMessageId;
+          if(reason)revision.detail=reason;else delete revision.detail;
+          if(attemptId) {
+            revision.consumedByAttempt=attemptId;
+            if(currentTask.runtimeAttemptId===attemptId) currentTask.attemptSpecRevision=Math.max(currentTask.attemptSpecRevision??1,r.revision);
+          }
+          this.update(fresh);
+        });
+      }finally{this.deliveringRevisions.delete(commandId);}
+    }
   }
 
   async tool(threadId: string, name: string, args: Record<string, unknown>) {
@@ -1211,6 +1297,7 @@ export class MultiAgentsService {
     for(const task of run.tasks)if(task.status==="queued" && !task.threadId) task.status="cancelled";
     this.update(run); // Proven target/attempt set and stop fence precede *every* native request.
     try {
+      this.host.cancelRevisions?.(run);
       this.host.cancelNotifications(run.sourceThreadId,id);
     } catch (error) {stop.failures.push({threadId:run.sourceThreadId,message:message(error)});}
     const cancel=async(threadId:string)=>{
@@ -1291,6 +1378,9 @@ export class MultiAgentsService {
 
   private resumeDeferred(run:MultiAgentsRun):boolean {
     let changed=false;
+    for (const t of run.tasks) for (const r of t.revisions??[]) if(r.revision===t.specRevision && r.state==="deferred"){
+      delete r.held;delete r.retryAfterMs;delete r.attempts;changed=true;
+    }
     for (const t of run.tasks) for (const r of t.results ?? []) if (r.wake==="deferred" && r.review==="pending") {
       delete r.held;delete r.retryAfterMs;r.wakeAttempts=0;changed=true;
     }
@@ -1299,7 +1389,7 @@ export class MultiAgentsService {
 
   /** Called only on an actual resume/unmute/circuit reset. It does not dispatch or replay work. */
   async resumeNotifications(source?:string):Promise<void> {
-    for (const r of this.runs()) if (trackingStatuses.has(r.status) && (!source || r.sourceThreadId===source)) {
+    for (const r of this.runs()) if (trackingStatuses.has(r.status) && (!source || r.sourceThreadId===source || r.tasks.some(t=>t.threadId===source))) {
       await this.exclusive(r.id,async()=>{
         const current=this.runs().find(x=>x.id===r.id);
         if (current && this.resumeDeferred(current)) this.update(current);
@@ -1319,6 +1409,7 @@ export class MultiAgentsService {
       const attempt = this.host.latestAttempt(task.threadId);
       if (attempt && task.runtimeAttemptId !== attempt.attemptId) {
         task.runtimeAttemptId = attempt.attemptId;
+        task.attemptSpecRevision=task.revisions?.filter(r=>r.consumedByAttempt===attempt.attemptId).at(-1)?.revision??1;
         changed = true;
       }
       if (isAgentManagedTaskStatus(task) && task.status !== "running") continue;
@@ -1449,6 +1540,12 @@ export class MultiAgentsService {
       // Keep the pre-migration transport key for the original goal; do not duplicate its wake.
       const terminalKey = `${attemptKey}:${outcome}${specRevision===1?"":":r"+specRevision}`;
       let observed = task.results?.find(r=>r.key===terminalKey);
+      // The native consumption event can race the terminal observation. Correct its
+      // version in place, with the original transport key, never issue a second wake.
+      if(!observed) {
+        const prior=task.results?.find(r=>r.attemptKey===attemptKey && r.outcome===outcome && r.review==="pending");
+        if(prior && specRevision>prior.specRevision) {prior.specRevision=specRevision; observed=prior; modified=true;}
+      }
 
       const member = run.config.members.find((item) => item.id === task.memberId);
       const memberName = member?.name ?? task.memberId;
@@ -1597,6 +1694,7 @@ export class MultiAgentsService {
           continue;
         }
         if (!trackingStatuses.has(initial.status) || initial.config.mode !== "sessions") continue;
+        await this.deliverGoalRevisions(initial.id);
         const pendingNotifications = await this.exclusive(initial.id, async () => {
           const run = this.runs().find((value) => value.id === initial.id);
           if (!run || !trackingStatuses.has(run.status) || this.stopRequests.has(run.id)) return [];

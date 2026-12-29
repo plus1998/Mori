@@ -751,6 +751,13 @@ export class SessionMessageBus {
     return this.sendProjectMessage(fromThreadId,args,logicalMemberId);
   }
 
+  /** A typed revision from the already authenticated project Main to its own bound member.
+   * The host validates the run relation; ordinary free conversation never edits a goal. */
+  sendMemberRevision(from:string,args:SessionSendMessageArgs):Promise<SessionMessageBusSendResult> {
+    if(!args.clientCommandId || args.meta?.kind!=="multi_agents.goal_revision") throw new Error("缺少目标修订动作键。");
+    return this.sendProjectMessage(from,args,from);
+  }
+
   private async sendProjectMessage(
     fromThreadId: string, args: SessionSendMessageArgs, lifecycleMember?:string,
   ): Promise<SessionMessageBusSendResult> {
@@ -791,6 +798,7 @@ export class SessionMessageBus {
         ? validateNonEmptyText(args.clientCommandId, "clientCommandId", SESSION_MESSAGE_MAX_ID_LENGTH)
         : undefined;
     const { metaJson, metaKind } = validateMeta(args.meta);
+    if (metaKind==="multi_agents.goal_revision" && !lifecycleMember) throw new Error("目标修订只能从经校验的主会话动作提交。");
 
     if (delivery !== "log_only" && recipient.deliverable === false) {
       throw new Error(`目标会话 ${toConversationId} 为只读虚拟通道，仅支持 log_only，不支持 ${delivery} 唤醒。`);
@@ -1020,6 +1028,13 @@ export class SessionMessageBus {
           };
         }
 
+        // A bound revision must carry its exact metadata into the last native authorization
+        // check; do not hide it inside a mixed free-conversation batch.
+        if(lifecycleMember && metaKind==="multi_agents.goal_revision") {
+          const accepted=this.store.createMessage({...baseInput,status:"accepted",targetBusyState,countsForWake:true});
+          this.emitMessage(accepted);
+          return {kind:"deliver_immediate",accepted,delivery:throttled?"queue":"steer",targetBusyState,...(args.meta?{meta:args.meta}:{})};
+        }
         // delivery === "steer"
         const existingBatch = this.pendingBatches.get(toConversationId);
         const immediateInFlight = this.immediateDeliveries.has(toConversationId);

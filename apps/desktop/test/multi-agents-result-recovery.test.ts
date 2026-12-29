@@ -73,6 +73,7 @@ test("legacy running restart never succeeds, result can be deferred on mute and 
     ]);
     let clock = 1000,
       delivered = 0,
+      goalConsumed = false,
       consumed = false;
     const attempts = new Map<string, { attemptId: string; status: string }>();
     const open = () => {
@@ -116,7 +117,16 @@ test("legacy running restart never succeeds, result can be deferred on mute and 
           );
           return { status: r.status, busMessageId: r.busMessageId };
         },
-        notificationEvidence: () => ({ state: consumed ? "consumed" : "accepted" }),
+        sendRevision: async r => {
+          const sent = await bus.sendMemberRevision(r.sourceThreadId, {
+            toConversationId:r.memberThreadId, delivery:"queue", clientCommandId:r.commandId, content:r.objective,
+            meta:{kind:"multi_agents.goal_revision",runId:r.runId,taskId:r.taskId,revision:r.revision},
+          });
+          return {status:sent.status,busMessageId:sent.busMessageId};
+        },
+        notificationEvidence: id => store.getMessage(id)?.metaKind==="multi_agents.goal_revision"
+          ? goalConsumed ? {state:"consumed",attemptId:"attempt2"} : {state:"accepted"}
+          : {state:consumed?"consumed":"accepted"},
       });
       return {
         service,
@@ -165,10 +175,13 @@ test("legacy running restart never succeeds, result can be deferred on mute and 
     expect(delivered).toBe(1);
     expect(h.service.runs()[0]!.tasks[0]!.results![0]).toMatchObject({ wake: "consumed", review: "pending" });
     expect(h.db.prepare("SELECT count(*) n FROM session_messages").get()?.n).toBe(1);
-    await h.service.tool("main", "multi_agents_update", {
-      runId: "r",
-      tasks: [{ taskId: "m", expectedSpecRevision: 1, objective: "new requirement" }],
-    });
+    const revise = {runId:"r",tasks:[{taskId:"m",expectedSpecRevision:1,objective:"new requirement"}]};
+    await h.service.tool("main", "multi_agents_update", revise);
+    const revRun=h.service.runs()[0]!;
+    expect(revRun.tasks[0]!.revisions?.[0]).toMatchObject({revision:2,state:"accepted"});
+    await h.service.tool("main", "multi_agents_update", revise);
+    expect(h.service.runs()[0]?.revision).toBe(revRun.revision);
+    expect(delivered).toBe(2);
     await expect(
       h.service.tool("main", "multi_agents_update", {
         runId: "r",
@@ -189,8 +202,17 @@ test("legacy running restart never succeeds, result can be deferred on mute and 
         tasks: [{ taskId: "m", expectedSpecRevision: 1, objective: "stale concurrent change" }],
       }),
     ).rejects.toThrow("已修订");
-    attempts.set("member", { attemptId: "attempt2", status: "completed" });
+    attempts.set("member", { attemptId: "attempt2", status: "running" });
+    threads.set("member",thread("member","running"));
     await h.service.memberAttemptStarted("member", "attempt2");
+    await h.service.tick();
+    expect(h.service.runs()[0]!.tasks[0]!.attemptSpecRevision).toBe(1);
+    goalConsumed=true;
+    await h.service.tick();
+    expect(h.service.runs()[0]!.tasks[0]!.attemptSpecRevision).toBe(2);
+    expect(h.service.runs()[0]!.tasks[0]!.revisions?.[0]).toMatchObject({state:"consumed",consumedByAttempt:"attempt2"});
+    attempts.set("member", { attemptId: "attempt2", status: "completed" });
+    threads.set("member",thread("member","completed"));
     await h.service.memberAttemptFinished("member", "attempt2");
     await h.service.tick();
     task = h.service.runs()[0]!.tasks[0]!;
@@ -214,7 +236,7 @@ test("legacy running restart never succeeds, result can be deferred on mute and 
     await h.service.tool("main", "multi_agents_update", accept);
     expect(h.service.runs()[0]!.tasks[0]!.results!.filter((r) => r.review === "accepted")).toHaveLength(1);
     expect(h.service.runs()[0]?.status).toBe("completed");
-    expect(delivered).toBe(2);
+    expect(delivered).toBe(3);
     h.close();
   }));
 test("a lost local cancel and a stale native terminal cannot free the target, including after restart", () =>

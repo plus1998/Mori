@@ -5385,6 +5385,13 @@ app
         };
       },
       deliverToThread: async (request) => {
+        if(request.meta?.kind==="multi_agents.goal_revision"){
+          const {runId,taskId,revision}=request.meta;
+          const run=multiAgentsService.forThread(request.origin.fromConversationId).find(r=>r.id===runId&&r.sourceThreadId===request.origin.fromConversationId);
+          const member=run?.tasks.find(t=>t.id===taskId && t.threadId===request.conversationId);
+          if(!run || run.status!=="running" || !member || member.status==="cancelled" || member.specRevision!==revision)
+            return {status:"not_delivered",reason:"现行目标或协作权限已变更，旧修订未投递。"};
+        }
         const thread = conversationStore.getThread(request.conversationId);
         if (!thread) {
           return { status: "not_delivered", reason: `目标会话不存在：${request.conversationId}` };
@@ -5726,6 +5733,33 @@ app
         const latest=sessionMessageBus.listMessages(sourceThreadId,{direction:"inbox",peerConversationId:memberThreadId,limit:1}).items[0];
         return latest && latest.createdAtMs>=sinceMs ? {busMessageId:latest.busMessageId,content:latest.body,status:latest.status}:undefined;
       },
+      sendRevision:async r=>{
+        const member=conversationStore.getThread(r.memberThreadId);
+        if(!member) return {status:"not_delivered",reason:"缺少原成员会话。"};
+        const delivery=resolveMultiAgentsSourceNotificationDelivery({coreKind:member.coreKind,acpAgentId:member.acpAgentId,
+          awaitingUser:getSessionThreadLiveState(r.memberThreadId).awaitingUser});
+        const sent=await sessionMessageBus.sendMemberRevision(r.sourceThreadId,{toConversationId:r.memberThreadId,delivery,
+          content:r.objective,clientCommandId:r.commandId,meta:{kind:"multi_agents.goal_revision",runId:r.runId,taskId:r.taskId,revision:r.revision}});
+        return {status:sent.status,busMessageId:sent.busMessageId,...(sent.statusReason?{reason:sent.statusReason}:{})};
+      },
+      findRevision:(sourceId,commandId,targetId)=>{
+        const record=sessionMessageStore.findByClientCommandId(sourceId,commandId);
+        return record?.toConversationId===targetId && record.metaKind==="multi_agents.goal_revision" ? record.busMessageId:undefined;
+      },
+      cancelRevisions:(run,staleOnly)=>{
+        for(const t of run.tasks) for(const r of t.revisions??[]){
+          if(!t.threadId || r.state==="consumed" || staleOnly && t.specRevision===r.revision && t.status!=="cancelled")continue;
+          const commandId=`${run.id}:revision:${t.id}:v${r.revision}`;
+          const msg=r.busMessageId?sessionMessageStore.getMessage(r.busMessageId):sessionMessageStore.findByClientCommandId(run.sourceThreadId, commandId);
+          if(msg?.metaKind!=="multi_agents.goal_revision" || msg.clientCommandId!==commandId || msg.fromConversationId!==run.sourceThreadId || msg.toConversationId!==t.threadId)continue;
+          const v2Id=msg.v2MessageId ?? sessionMessageDb.prepare(`SELECT json_extract(result_json,'$.messageId') AS id FROM conversation_command_receipts_v2
+            WHERE principal_id='eco-session-bus' AND conversation_id=? AND client_command_id=?`).get(t.threadId,commandId)?.id;
+          const f=msg.followUpId?conversationStore.getThreadFollowUp(t.threadId,msg.followUpId):typeof v2Id==="string"?conversationStore.listThreadFollowUps(t.threadId).find(f=>f.conversationMessageId===v2Id):undefined;
+          if(f?.status!=="queued") continue;
+          const removed=conversationStore.cancelThreadFollowUp(t.threadId,f.id);
+          if(removed)emitThreadFollowUpEvent(removed,"thread.follow_up.cancelled","已取消未消费的旧目标修订。");
+        }
+      },
       findNotification:(sourceId,commandId)=>{
         const record=sessionMessageStore.findByClientCommandId("eco-multi-agents",commandId);
         return record?.toConversationId===sourceId && record.metaKind==="multi_agents.member_lifecycle"?record.busMessageId:undefined;
@@ -5749,9 +5783,9 @@ app
         // Codex V2 finalized a streamed push on the matching user item, whereas Pi,
         // Claude and ACP may finalize on native QUEUE ACCEPTANCE, not consumption.
         if (f?.deliveryMode==="streaming_push")
-          return f.status==="applied" && thread.coreKind==="codex" && msg?.status==="final" ? {state:"consumed"}:{state:"accepted"};
+          return f.status==="applied" && thread.coreKind==="codex" && msg?.status==="final" ? {state:"consumed",...(f.sourceRunAttemptId?{attemptId:f.sourceRunAttemptId}:{})}:{state:"accepted"};
         const run=msg?.runId?conversationStore.conversationV2().getRun(to,msg.runId):msg?.turnId?conversationStore.conversationV2().getRunForTurn(to,msg.turnId):undefined;
-        if(msg?.role==="user" && msg.status==="final" && run?.status==="completed")return {state:"consumed"};
+        if(msg?.role==="user" && msg.status==="final" && run?.status==="completed")return {state:"consumed",attemptId:f?.targetRunAttemptId??run.runId};
         return (m.status==="unknown" || m.status==="failed") ? {state:"unknown"}:{state:"accepted"};
       },
       hasMemberReported: (memberThreadId, sourceThreadId, sinceMs) => {

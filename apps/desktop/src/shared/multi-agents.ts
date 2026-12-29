@@ -57,6 +57,8 @@ export interface MultiAgentsResult {
 }
 export interface MultiAgentsTask extends MultiAgentsTaskInput {
   specRevision?: number;
+  revisions?: Array<{revision:number; actionKey:string; objective:string; state:"pending"|"deferred"|"accepted"|"consumed"|"unknown";
+    busMessageId?:string; detail?:string; consumedByAttempt?:string; attempts?:number; retryAfterMs?:number; held?:boolean}>;
   attemptSpecRevision?: number;
   executionState?: "running" | "completed" | "failed" | "blocked" | "cancelled" | "unknown";
   results?: MultiAgentsResult[];
