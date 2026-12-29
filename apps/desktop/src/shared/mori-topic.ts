@@ -47,7 +47,6 @@ export interface TopicSession {
   principalId: string;
   authorityVersion: string;
   contextFingerprint: string;
-  lastConsumedSeq: number;
 }
 export interface TopicLease {
   topicId: string;

@@ -107,7 +107,7 @@ export class MoriTopicStore {
         CREATE TABLE IF NOT EXISTS assistant_topic_sessions (
           topic_id TEXT NOT NULL REFERENCES assistant_topics(id), thread_id TEXT NOT NULL,
           generation INTEGER NOT NULL, state TEXT NOT NULL, principal_id TEXT NOT NULL,
-          authority_version TEXT NOT NULL, context_fingerprint TEXT NOT NULL, last_consumed_seq INTEGER NOT NULL DEFAULT 0,
+          authority_version TEXT NOT NULL, context_fingerprint TEXT NOT NULL,
           created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(topic_id,generation)
         );
         CREATE UNIQUE INDEX IF NOT EXISTS assistant_topic_current ON assistant_topic_sessions(topic_id) WHERE state='current';
@@ -226,9 +226,6 @@ export class MoriTopicStore {
           chatType: r.chat_type,
         }
       : undefined;
-  }
-  scopeById(id: string): TopicScope | undefined {
-    return this.getScope(id);
   }
   verifyAuthority(auth: TopicAuthority): boolean {
     try {
@@ -692,7 +689,6 @@ export class MoriTopicStore {
       principalId: r.principal_id,
       authorityVersion: r.authority_version,
       contextFingerprint: r.context_fingerprint,
-      lastConsumedSeq: r.last_consumed_seq,
     };
   }
   currentSession(topicId: string, auth: TopicAuthority): TopicSession | undefined {
