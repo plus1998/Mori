@@ -1,6 +1,6 @@
 import { migrateGrokThreads } from "./grok-migration";
 import type { ThreadWorkLocation, ThreadWorktreeRecord } from "../shared/thread-worktree";
-import { PlanExecutionStore, planReferenceId } from "./plan-execution-store";
+import { PlanExecutionStore, planContentHash, planReferenceId, type PlanContent } from "./plan-execution-store";
 import { buildFtsIndexedText, buildFtsMatchQuery } from "./operator-fts-tokenizer";
 import type { PlanExecutionLink, PlanReferenceSnapshot } from "../shared/plan-execution";
 import crypto from "node:crypto";
@@ -639,6 +639,7 @@ const threadOwnedTables = [
   "thread_pending_followups",
   "conversation_followups_v2",
   "thread_pending_plans",
+  "thread_approved_plans",
   "thread_coder_todos",
   "thread_applied_diffs",
   "thread_metrics_snapshots",
@@ -7303,6 +7304,7 @@ export class ConversationStore {
     const results: ConversationAppendResult[] = [];
     try {
       this.deleteUsageLedgerEventsFromCurrentTransaction(conversationId, cutoffCreatedAt);
+      this.rewindApprovedPlan(conversationId, cutoffCreatedAt);
       if (this.isV2OnlyStorage()) {
         this.v2.clearPendingPlan(conversationId, { inCurrentTransaction: true });
       } else {
@@ -7450,6 +7452,7 @@ export class ConversationStore {
         target.row_id,
       );
       this.deleteUsageLedgerEventsFromCurrentTransaction(threadId, cutoffCreatedAt);
+      this.rewindApprovedPlan(threadId, cutoffCreatedAt);
       if (this.tableExists("thread_subagent_sessions")) {
         deleteChanges(
           `DELETE FROM thread_subagent_sessions
@@ -7600,6 +7603,7 @@ export class ConversationStore {
             cutoffRunSequence,
           );
       this.deleteUsageLedgerEventsFromCurrentTransaction(threadId, cutoffCreatedAt);
+      this.rewindApprovedPlan(threadId, cutoffCreatedAt);
       if (this.tableExists("thread_subagent_sessions")) {
         deleteChanges(
           `DELETE FROM thread_subagent_sessions
@@ -7794,6 +7798,7 @@ export class ConversationStore {
     this.db.exec("BEGIN IMMEDIATE");
     const v2Results: ConversationAppendResult[] = [];
     try {
+      this.rewindApprovedPlan(threadId, cutoffCreatedAt);
       const affectedMessageIds = this.listLegacyV2MessageIdsFromRunEvents(threadId, cutoffRunSequence);
       deleteChanges(
         `DELETE FROM thread_user_messages WHERE thread_id = ? AND activity_line_id = ?`,
@@ -11247,6 +11252,66 @@ export class ConversationStore {
   private pendingPlanReference(plan: ThreadPendingPlan): { referenceId: string; version: number } {
     const snapshot = this.planExecutions.capture(plan);
     return { referenceId: snapshot.id, version: snapshot.version };
+  }
+
+  private rewindApprovedPlan(threadId: string, cutoff: string): void {
+    const result = this.db.prepare("DELETE FROM thread_approved_plans WHERE thread_id = ? AND approved_at >= ?")
+      .run(threadId, cutoff);
+    if (result.changes) this.clearThreadClaudePlanFilePath(threadId);
+  }
+
+  saveApprovedPlan(
+    threadId: string,
+    plan: PlanContent & Pick<ThreadPendingPlan, "workspacePath" | "planFilePath">,
+    command?: { principalId: string; clientCommandId: string },
+  ): void {
+    if (!plan.plan.trim()) throw new Error("Approved plan snapshot cannot be empty.");
+    this.v2.initialize();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const snapshot = this.planExecutions.capture({ ...plan, threadId });
+      this.planExecutions.approve(snapshot);
+      this.setThreadClaudePlanFilePath(threadId, plan.planFilePath);
+      if (command) {
+        this.v2.recordCommandCheckpointInCurrentTransaction({
+          principalId: command.principalId,
+          conversationId: threadId,
+          clientCommandId: command.clientCommandId,
+          name: "plan.snapshot_persisted",
+          payload: {
+            storage: "database",
+            planId: snapshot.id,
+            version: snapshot.version,
+            contentHash: planContentHash(snapshot),
+            hashAlgorithm: "sha256",
+          },
+        });
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      rollbackConversationTransaction(this.db);
+      throw error;
+    }
+  }
+
+  getApprovedPlan(threadId: string): PlanReferenceSnapshot | undefined {
+    return this.planExecutions.approved(threadId);
+  }
+
+  verifyApprovedPlan(
+    threadId: string,
+    checkpoint: { planId: string; version: number; contentHash: string },
+  ): { ok: true } | { ok: false; reason: string } {
+    try {
+      const plan = this.getApprovedPlan(threadId);
+      if (!plan || plan.id !== checkpoint.planId || plan.version !== checkpoint.version ||
+          planContentHash(plan) !== checkpoint.contentHash) {
+        return { ok: false, reason: "批准的计划与审批检查点的版本或内容不匹配。" };
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   getPlanReference(id: string): PlanReferenceSnapshot {

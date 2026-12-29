@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { recoverInterruptedPlanCommands } from "../src/main/conversation-plan-command";
 import { createConversationStore } from "../src/main/conversation-store";
 import type { ThreadPendingPlan, ThreadSummary } from "../src/shared/ipc";
 
@@ -53,6 +54,83 @@ async function setup() {
     ...(status !== "running" ? { endedAt: "2026-11-02T00:02:00Z" } : {}),
   });
   return { dir, dbPath, store, thread, pending, planId, attempt };
+}
+
+test("approval pins the exact version across restart, revisions and dismissals without workspace files", async () => {
+  const { dir, dbPath, store, pending, planId } = await setup();
+  expect(store.getApprovedPlan("source")).toBeUndefined();
+  store.saveApprovedPlan("source", { ...pending, planFilePath: "/missing/implementation_plan.md" });
+  store.savePendingPlan({ ...pending, plan: "draft 2" });
+  store.clearPendingPlan("source");
+  const reopened = await createConversationStore(dbPath);
+  expect(reopened.getApprovedPlan("source")).toMatchObject({
+    id: planId, version: 1, userPrompt: pending.userPrompt, analysis: pending.analysis, plan: pending.plan,
+  });
+  expect(reopened.getApprovedPlan("execution")).toBeUndefined();
+  reopened.saveApprovedPlan("source", { ...pending, plan: "draft 2" });
+  expect(reopened.getApprovedPlan("source")).toMatchObject({ version: 2, plan: "draft 2" });
+  expect(reopened.getThreadClaudePlanFilePath("source")).toBeUndefined();
+  expect(reopened.getPlanReference(planId).plan).toBe(pending.plan);
+  expect(await readdir(dir)).not.toContain(".eco");
+  reopened.deleteThread("source");
+  expect(reopened.getApprovedPlan("source")).toBeUndefined();
+});
+
+test("approval rolls back the version, approval and native path when checkpointing fails", async () => {
+  const { store, pending, planId } = await setup();
+  store.saveApprovedPlan("source", { ...pending, planFilePath: "native.md" });
+  expect(() => store.saveApprovedPlan("source", { ...pending, plan: "failed approval" }, {
+    principalId: "principal", clientCommandId: "missing",
+  })).toThrow();
+  expect(store.getApprovedPlan("source")?.id).toBe(planId);
+  expect(store.getThreadClaudePlanFilePath("source")).toBe("native.md");
+  expect(store.searchPlanReferences("failed approval", 10)).toEqual([]);
+  expect(() => store.saveApprovedPlan("source", { ...pending, plan: "   " })).toThrow("empty");
+});
+
+for (const change of ["none", "content", "version", "missing"] as const) {
+  test(`restart verifies database approval against the command checkpoint (${change})`, async () => {
+    const { dir, dbPath, store, pending, planId } = await setup();
+    const v2 = store.conversationV2();
+    v2.ensureConversation("source");
+    const command = v2.acceptCommand({
+      principalId: "principal", conversationId: "source", clientCommandId: "approve",
+      commandType: "plan.resolve",
+      request: { resolution: "approve", input: {}, context: { pendingPlan: pending } },
+      expectedHistoryRevision: 0,
+    });
+    v2.beginCommandExecution("principal", "source", "approve");
+    v2.recordCommandCheckpoint("principal", "source", "approve", "plan.context_frozen", { contextHash: "hash" });
+    store.saveApprovedPlan("source", pending, command);
+    store.clearPendingPlanForCommand("source", command);
+    const payload = v2.getCommandJob("principal", "source", "approve")?.checkpoints
+      .find(item => item.name === "plan.snapshot_persisted")?.payload;
+    expect(payload).toEqual({
+      storage: "database", planId, version: 1, hashAlgorithm: "sha256",
+      contentHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(await readdir(dir)).not.toContain(".eco");
+    const db = new DatabaseSync(dbPath);
+    try {
+      if (change === "content") db.prepare("UPDATE plan_reference_snapshots SET plan = 'changed' WHERE id = ?").run(planId);
+      if (change === "version") db.prepare("UPDATE plan_reference_snapshots SET version = 2 WHERE id = ?").run(planId);
+      if (change === "missing") db.exec("DELETE FROM thread_approved_plans");
+    } finally {
+      db.close();
+    }
+    const reopened = await createConversationStore(dbPath);
+    const result = recoverInterruptedPlanCommands(reopened.conversationV2(), id => reopened.getThread(id), {
+      verifySnapshotArtifact(job, artifact) {
+        if (!("storage" in artifact)) throw new Error("Unexpected legacy snapshot");
+        return reopened.verifyApprovedPlan(job.conversationId, artifact);
+      },
+    });
+    expect(result).toEqual(change === "none" ? { completed: 1, failed: 0 } : { completed: 0, failed: 1 });
+    if (change !== "none") {
+      expect(reopened.conversationV2().getCommandJob("principal", "source", "approve")?.error)
+        .toMatchObject({ code: "integrity_failure" });
+    }
+  });
 }
 
 test("plan references persist immutable numbered content versions across reopening", async () => {

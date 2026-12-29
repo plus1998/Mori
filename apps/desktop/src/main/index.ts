@@ -1456,15 +1456,12 @@ import { WorkspaceGitStatusPublisher } from "./workspace-git-status-publisher";
 import { inspectWorkspace, resolveGitExecutable } from "./workspace-inspect";
 import { WorkspaceReviewService } from "./workspace-review-service";
 import {
-  type ApprovedPlanArtifact,
-  type ApprovedPlanSnapshot,
   approvedPlanRelativePath,
   claudePlanFileExists,
   readApprovedPlanSnapshot,
   readClaudePlanFile,
   resolveWorktreePathHint,
   verifyApprovedPlanArtifact,
-  writeApprovedPlanSnapshot,
 } from "./worktree-lifecycle";
 
 setChildStdinLogger(appendUpstreamLogLine);
@@ -8617,8 +8614,7 @@ async function approveThreadPlan(payload: unknown) {
             request.runtimeConfig ? parseThreadRuntimeConfigInput(request.runtimeConfig) : currentConfig,
             "agent",
           );
-          const snapshot = await persistApprovedPlanForThread(threadId, pendingPlan);
-          checkpoint("plan.snapshot_persisted", approvedPlanCheckpointPayload(snapshot));
+          conversationStore.saveApprovedPlan(threadId, pendingPlan, request);
           conversationStore.saveThreadRuntimeConfigForPlanCommand(threadId, runtimeConfig, request, {
             coreKind: "codex",
             sessionMode: "agent",
@@ -8697,8 +8693,7 @@ async function approveThreadPlan(payload: unknown) {
             request.runtimeConfig ? parseThreadRuntimeConfigInput(request.runtimeConfig) : currentConfig,
             "agent",
           );
-          const snapshot = await persistApprovedPlanForThread(threadId, pendingPlan);
-          checkpoint("plan.snapshot_persisted", approvedPlanCheckpointPayload(snapshot));
+          conversationStore.saveApprovedPlan(threadId, pendingPlan, request);
           conversationStore.saveThreadRuntimeConfigForPlanCommand(threadId, runtimeConfig, request, {
             coreKind: "pi",
             sessionMode: "agent",
@@ -8794,14 +8789,13 @@ async function approveThreadPlan(payload: unknown) {
           }
           const pendingPlan = conversationStore.getPendingPlan(threadId);
           const planFilePath = pendingBridge.planFilePath ?? pendingPlan?.planFilePath;
-          const snapshot = await persistApprovedPlanForThread(threadId, {
+          conversationStore.saveApprovedPlan(threadId, {
             workspacePath: pendingPlan?.workspacePath ?? approvalThread.workspacePath,
             userPrompt: pendingPlan?.userPrompt ?? pendingBridge.userPrompt,
             analysis: pendingPlan?.analysis ?? pendingBridge.analysis,
             plan: pendingPlan?.plan ?? pendingBridge.plan,
             ...(planFilePath ? { planFilePath } : {}),
-          });
-          checkpoint("plan.snapshot_persisted", approvedPlanCheckpointPayload(snapshot));
+          }, request);
           const bridgeRuntimeConfig = withAgentSessionMode(bridgeBaseRuntimeConfig, "agent");
           conversationStore.saveThreadRuntimeConfigForPlanCommand(threadId, bridgeRuntimeConfig, request, {
             coreKind: approvalThread.coreKind ?? "claude",
@@ -8890,8 +8884,7 @@ async function approveThreadPlan(payload: unknown) {
             throw new Error("Thread runtime configuration is missing.");
           }
           const runtimeConfig = withAgentSessionMode(pendingRuntimeConfig ?? currentConfig, "agent");
-          const snapshot = await persistApprovedPlanForThread(threadId, pendingPlan);
-          checkpoint("plan.snapshot_persisted", approvedPlanCheckpointPayload(snapshot));
+          conversationStore.saveApprovedPlan(threadId, pendingPlan, request);
           conversationStore.saveThreadRuntimeConfigForPlanCommand(threadId, runtimeConfig, request, {
             coreKind: "acp",
             sessionMode: "agent",
@@ -8976,17 +8969,15 @@ async function approveThreadPlan(payload: unknown) {
           }
           managedResume = { resumeSessionId: native.sessionId };
         }
-        const snapshot = await persistApprovedPlanForThread(threadId, approval.pendingPlan);
         if (managedClaudeApproval) {
-          // Different client command IDs can race while the snapshot is being written.
-          // Recheck immediately before the synchronous transition that claims this plan.
+          // Recheck immediately before committing the approved version and changing modes.
           assertPlanResolutionContextCurrent(threadId, frozenContext);
           if (activeRunRuntimeState.hasRun(threadId) ||
               conversationStore.getSdkSession(threadId)?.sessionId !== managedResume?.resumeSessionId) {
             throw new Error("Claude 计划会话已变化；计划仍保留，没有重复启动。");
           }
         }
-        checkpoint("plan.snapshot_persisted", approvedPlanCheckpointPayload(snapshot));
+        conversationStore.saveApprovedPlan(threadId, approval.pendingPlan, request);
         conversationStore.saveThreadRuntimeConfigForPlanCommand(threadId, agentRuntimeConfig, request, {
           coreKind: "claude",
           sessionMode: "agent",
@@ -22289,16 +22280,6 @@ async function runCodingThreadExecution(
       : {}),
   };
 
-  // Persist before any await so status refresh can load approved plan from disk.
-  await persistApprovedPlanForThread(threadId, {
-    workspacePath: pending.workspacePath,
-    userPrompt: pending.userPrompt,
-    analysis: pending.analysis,
-    plan: pending.plan,
-    ...(pending.planFilePath ? { planFilePath: pending.planFilePath } : {}),
-    ...(options?.planUserEdited !== undefined ? { planUserEdited: options.planUserEdited } : {}),
-  });
-
   let worktreePlan = resolveWorktreePlan(pending.workspacePath, threadId, pending.worktreePath);
   const controller = new AbortController();
 
@@ -23509,15 +23490,14 @@ async function startClaudeThreadContinuation(
 
   const hasPendingPlan = Boolean(conversationStore.getPendingPlan(input.threadId));
   const claudePlanPath = conversationStore.getThreadClaudePlanFilePath(input.threadId);
-  const hasApprovedPlanOnDisk = claudePlanPath
-    ? await claudePlanFileExists(cwd, claudePlanPath)
-    : false;
+  const hasApprovedPlan = Boolean(conversationStore.getApprovedPlan(input.threadId)) ||
+    Boolean(claudePlanPath && await claudePlanFileExists(cwd, claudePlanPath));
   const hasCoderTodos = conversationStore.listCoderTodos(input.threadId).length > 0;
   const hasAppliedDiff = Boolean(conversationStore.getAppliedDiff(input.threadId));
   const enteredExecutionPhase = threadEnteredExecutionPhase({
     threadStatus: effectiveThread.status,
     hasPendingPlan,
-    hasApprovedPlanOnDisk,
+    hasApprovedPlan,
     enteredExecutionPhase: false,
     hasCoderTodos,
     hasAppliedDiff,
@@ -23529,7 +23509,7 @@ async function startClaudeThreadContinuation(
     followUp: prompt,
     canResume,
     hasPendingPlan,
-    hasApprovedPlanOnDisk,
+    hasApprovedPlan,
     enteredExecutionPhase,
     hasCoderTodos,
     hasAppliedDiff,
@@ -24546,6 +24526,9 @@ function recoverOrphanedRunningThreads(logStartupStage?: (stage: string) => void
       clearPendingPlanForCommand: (threadId, command, checkpointName) =>
         conversationStore.clearPendingPlanForCommand(threadId, command, checkpointName),
       verifySnapshotArtifact: (job, artifact) => {
+        if ("storage" in artifact) {
+          return conversationStore.verifyApprovedPlan(job.conversationId, artifact);
+        }
         const context = job.request.context;
         const thread =
           context && typeof context === "object" && !Array.isArray(context)
@@ -26476,64 +26459,20 @@ async function ensurePendingPlanForExecution(
   worktreePath: string,
   routesJson: string,
 ): Promise<boolean> {
-  if (conversationStore.getPendingPlan(threadId)) {
+  const pending = conversationStore.getPendingPlan(threadId);
+  if (pending) {
+    if (pending.referenceId !== conversationStore.getApprovedPlan(threadId)?.id) {
+      conversationStore.saveApprovedPlan(threadId, pending);
+    }
     return true;
   }
-  const planFilePath = conversationStore.getThreadClaudePlanFilePath(threadId);
-  if (!planFilePath) {
-    return false;
-  }
-  const planText = await readClaudePlanFile(resolveWorktreePlan(workspacePath, threadId).worktreePath, planFilePath);
-  if (!planText) {
-    return false;
-  }
-  const thread = conversationStore.getThread(threadId);
-  conversationStore.savePendingPlan({
-    threadId,
-    userPrompt: thread?.prompt.trim() || "",
-    analysis: "",
-    plan: planText,
-    workspacePath,
-    worktreePath,
-    routesJson,
-    planFilePath,
-  });
+  const planning = await resolveApprovedPlanningContext(threadId, workspacePath);
+  if (!planning) return false;
+  const restored = { ...planning, threadId, workspacePath, worktreePath, routesJson };
+  conversationStore.savePendingPlan(restored);
+  // A native plan from before database approvals becomes a pinned version on first execution.
+  if (planning.planFilePath) conversationStore.saveApprovedPlan(threadId, restored);
   return true;
-}
-
-async function persistApprovedPlanForThread(
-  threadId: string,
-  pending: {
-    workspacePath: string;
-    userPrompt: string;
-    analysis: string;
-    plan: string;
-    planFilePath?: string;
-    planUserEdited?: boolean;
-  },
-): Promise<ApprovedPlanArtifact> {
-  if (pending.planFilePath?.trim()) {
-    conversationStore.setThreadClaudePlanFilePath(threadId, pending.planFilePath.trim());
-  }
-  if (!pending.plan.trim()) {
-    throw new Error("Approved plan snapshot cannot be empty.");
-  }
-  const snapshot: ApprovedPlanSnapshot = {
-    userPrompt: pending.userPrompt,
-    analysis: pending.analysis,
-    plan: pending.plan,
-    ...(pending.planUserEdited ? { planUserEdited: true } : {}),
-  };
-  return writeApprovedPlanSnapshot(pending.workspacePath, threadId, snapshot);
-}
-
-function approvedPlanCheckpointPayload(artifact: ApprovedPlanArtifact): Record<string, unknown> {
-  return {
-    snapshotPath: artifact.absolutePath,
-    snapshotRelativePath: artifact.relativePath,
-    contentHash: artifact.contentHash,
-    hashAlgorithm: "sha256",
-  };
 }
 
 async function buildThreadApprovedPlanView(threadId: string): Promise<ThreadPendingPlan | undefined> {
@@ -26548,9 +26487,10 @@ async function buildThreadApprovedPlanView(threadId: string): Promise<ThreadPend
   }
 
   const worktreePath = resolveWorktreePlan(thread.workspacePath, id).worktreePath;
-  const execution = conversationStore.listPlanExecutions(id).find(link => link.attemptId);
-  if (execution) {
-    const snapshot = conversationStore.getPlanReference(execution.planId);
+  const approved = conversationStore.getApprovedPlan(id);
+  const execution = approved ? undefined : conversationStore.listPlanExecutions(id).find(link => link.attemptId);
+  const snapshot = approved ?? (execution && conversationStore.getPlanReference(execution.planId));
+  if (snapshot) {
     return { threadId: id, userPrompt: snapshot.userPrompt, analysis: snapshot.analysis, plan: snapshot.plan,
       workspacePath: thread.workspacePath, worktreePath, referenceId: snapshot.id, version: snapshot.version };
   }
@@ -26600,6 +26540,17 @@ async function resolvePlanningContextForThread(
         ? { deferredExitPlanToolUseId: pending.deferredExitPlanToolUseId }
         : {}),
     };
+  }
+  return resolveApprovedPlanningContext(threadId, workspacePath);
+}
+
+async function resolveApprovedPlanningContext(
+  threadId: string,
+  workspacePath: string,
+): Promise<EcoPlanningContext | undefined> {
+  const approved = conversationStore.getApprovedPlan(threadId);
+  if (approved) {
+    return { userPrompt: approved.userPrompt, analysis: approved.analysis, plan: approved.plan };
   }
   const planFilePath = conversationStore.getThreadClaudePlanFilePath(threadId);
   if (!planFilePath) {

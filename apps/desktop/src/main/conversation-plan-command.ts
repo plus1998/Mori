@@ -41,11 +41,9 @@ export interface PlanResolutionCommandResult {
   alreadyResolved: boolean;
 }
 
-export interface PlanSnapshotArtifactCheckpoint {
-  absolutePath: string;
-  relativePath: string;
-  contentHash: string;
-}
+export type PlanSnapshotArtifactCheckpoint =
+  | { storage: "database"; planId: string; version: number; contentHash: string }
+  | { absolutePath: string; relativePath: string; contentHash: string };
 
 export type InterruptedPlanCommandDecision =
   | { kind: "preserve_accepted"; job: ConversationCommandJob }
@@ -180,7 +178,7 @@ function storedPlanContext(job: ConversationCommandJob): Record<string, unknown>
 /**
  * The request of an accepted command already contains its frozen pending-plan context,
  * so it can remain accepted for an explicit same-command retry. A claimed command may
- * already have crossed a filesystem, bridge, session-mode, or runtime-launch boundary.
+ * already have crossed a snapshot, bridge, session-mode, or runtime-launch boundary.
  * Recovery only completes a receipt when a terminal local effect or a matching durable
  * runtime attempt proves the approval action happened. Unknown bridge outcomes are never replayed.
  */
@@ -226,10 +224,10 @@ export function recoverInterruptedPlanCommands(
           continue;
         }
         const verified = options.verifySnapshotArtifact?.(job, artifact);
-        if (verified && !verified.ok) {
+        if (!verified?.ok) {
           v2.failCommand(job.principalId, job.conversationId, job.clientCommandId, {
             code: CONVERSATION_V2_ERROR.integrityFailure,
-            message: verified.reason,
+            message: verified?.reason ?? "Approved plan verification is unavailable.",
           });
           failed += 1;
           continue;
@@ -276,19 +274,21 @@ export function recoverInterruptedPlanCommands(
 function storedPlanSnapshotArtifact(job: ConversationCommandJob): PlanSnapshotArtifactCheckpoint | undefined {
   const checkpoint = job.checkpoints.find((candidate) => candidate.name === "plan.snapshot_persisted");
   if (!checkpoint) return undefined;
-  const absolutePath = checkpoint.payload.snapshotPath;
-  const relativePath = checkpoint.payload.snapshotRelativePath;
-  const contentHash = checkpoint.payload.contentHash;
-  const hashAlgorithm = checkpoint.payload.hashAlgorithm;
-  if (
-    typeof absolutePath !== "string" ||
-    !absolutePath.trim() ||
-    typeof relativePath !== "string" ||
-    !relativePath.trim() ||
-    typeof contentHash !== "string" ||
-    !/^[a-f0-9]{64}$/.test(contentHash) ||
-    hashAlgorithm !== "sha256"
-  ) {
+  const { storage, planId, version, contentHash, hashAlgorithm } = checkpoint.payload;
+  if (typeof contentHash !== "string" || !/^[a-f0-9]{64}$/.test(contentHash) || hashAlgorithm !== "sha256") {
+    return undefined;
+  }
+  if (storage === "database") {
+    if (planId !== `plan_${job.conversationId}_${contentHash}` ||
+        typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+      return undefined;
+    }
+    return { storage, planId, version, contentHash };
+  }
+  // Pre-upgrade commands recorded a workspace file instead of a snapshot ID.
+  const { snapshotPath: absolutePath, snapshotRelativePath: relativePath } = checkpoint.payload;
+  if (storage !== undefined || typeof absolutePath !== "string" || !absolutePath.trim() ||
+      typeof relativePath !== "string" || !relativePath.trim()) {
     return undefined;
   }
   return { absolutePath, relativePath, contentHash };

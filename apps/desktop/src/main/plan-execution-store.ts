@@ -4,13 +4,16 @@ import type { ComposerReference } from "../shared/composer-references";
 import type { ThreadPendingPlan } from "../shared/ipc";
 import type { PlanExecutionLink, PlanExecutionStatus, PlanReferenceSnapshot } from "../shared/plan-execution";
 
-export function planReferenceId(
-  plan: Pick<ThreadPendingPlan, "threadId" | "userPrompt" | "analysis" | "plan">,
-): string {
-  const hash = createHash("sha256")
+export type PlanContent = Pick<ThreadPendingPlan, "userPrompt" | "analysis" | "plan">;
+
+export function planContentHash(plan: PlanContent): string {
+  return createHash("sha256")
     .update(JSON.stringify([plan.userPrompt, plan.analysis, plan.plan]))
     .digest("hex");
-  return `plan_${plan.threadId}_${hash}`;
+}
+
+export function planReferenceId(plan: PlanContent & { threadId: string }): string {
+  return `plan_${plan.threadId}_${planContentHash(plan)}`;
 }
 
 /** Common storage, shared by legacy migration and V2-only stores. Call transaction methods inside the host transaction. */
@@ -31,6 +34,11 @@ export class PlanExecutionStore {
         created_at TEXT NOT NULL,
         UNIQUE(source_thread_id, version)
       );
+      CREATE TABLE IF NOT EXISTS thread_approved_plans (
+        thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+        plan_id TEXT NOT NULL REFERENCES plan_reference_snapshots(id),
+        approved_at TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS plan_execution_links (
         id TEXT PRIMARY KEY,
         plan_id TEXT NOT NULL REFERENCES plan_reference_snapshots(id),
@@ -46,7 +54,7 @@ export class PlanExecutionStore {
     `);
   }
 
-  capture(plan: ThreadPendingPlan): PlanReferenceSnapshot {
+  capture(plan: PlanContent & Pick<ThreadPendingPlan, "threadId" | "workspacePath">): PlanReferenceSnapshot {
     const id = planReferenceId(plan);
     this.db
       .prepare(`INSERT OR IGNORE INTO plan_reference_snapshots
@@ -78,7 +86,27 @@ export class PlanExecutionStore {
       FROM plan_reference_snapshots WHERE id = ?`)
       .get(id) as unknown as PlanReferenceSnapshot | undefined;
     if (!row) throw new Error("引用的计划不存在，请重新选择计划。");
+    if (planReferenceId({ ...row, threadId: row.sourceThreadId }) !== id) {
+      throw new Error("计划快照内容与记录的哈希不匹配。");
+    }
     return row;
+  }
+
+  // A newer draft or a dismissed revision must never change the approved version.
+  approve(snapshot: PlanReferenceSnapshot): void {
+    this.db.prepare(`INSERT INTO thread_approved_plans (thread_id, plan_id, approved_at)
+      VALUES (?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET
+      plan_id = excluded.plan_id, approved_at = excluded.approved_at`)
+      .run(snapshot.sourceThreadId, snapshot.id, new Date().toISOString());
+  }
+
+  approved(threadId: string): PlanReferenceSnapshot | undefined {
+    const row = this.db.prepare("SELECT plan_id FROM thread_approved_plans WHERE thread_id = ?")
+      .get(threadId);
+    if (!row) return undefined;
+    const snapshot = this.requireSnapshot(String(row.plan_id));
+    if (snapshot.sourceThreadId !== threadId) throw new Error("批准的计划不属于当前会话。");
+    return snapshot;
   }
 
   references(query: string, limit: number): ComposerReference[] {

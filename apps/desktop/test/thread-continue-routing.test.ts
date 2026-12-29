@@ -1,13 +1,5 @@
 import { expect, test } from "bun:test";
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import {
-  approvedPlanSnapshotExists,
-  deleteApprovedPlanSnapshotIfNewerThan,
-  parseApprovedPlanDocument,
-  writeApprovedPlanSnapshot,
-} from "../src/main/worktree-lifecycle";
+import { parseApprovedPlanDocument } from "../src/main/worktree-lifecycle";
 import {
   continueStatusMessage,
   resolveContinuePhase,
@@ -27,7 +19,7 @@ test("userRequestsPlanRevision detects replan intent", () => {
 test("manual compact resumes the session without approving a pending execution plan", () => {
   const input = {
     sessionMode: "plan" as const, followUp: " /compact \n", canResume: true,
-    hasPendingPlan: true, hasApprovedPlanOnDisk: true, enteredExecutionPhase: true,
+    hasPendingPlan: true, hasApprovedPlan: true, enteredExecutionPhase: true,
     hasCoderTodos: true, hasAppliedDiff: true, threadStatus: "failed" as const, activityLines: [],
   };
   expect(resolveThreadContinueAction(input)).toEqual({ kind: "resume_sdk", phase: "planning" });
@@ -41,7 +33,7 @@ test("threadEnteredExecutionPhase uses plan_cleared and approved file signals", 
     threadEnteredExecutionPhase({
       threadStatus: "awaiting_plan",
       hasPendingPlan: true,
-      hasApprovedPlanOnDisk: false,
+      hasApprovedPlan: false,
       enteredExecutionPhase: false,
       hasCoderTodos: false,
       hasAppliedDiff: false,
@@ -52,7 +44,7 @@ test("threadEnteredExecutionPhase uses plan_cleared and approved file signals", 
     threadEnteredExecutionPhase({
       threadStatus: "blocked",
       hasPendingPlan: false,
-      hasApprovedPlanOnDisk: true,
+      hasApprovedPlan: true,
       enteredExecutionPhase: false,
       hasCoderTodos: false,
       hasAppliedDiff: false,
@@ -66,7 +58,7 @@ test("resolveContinuePhase returns execution after plan_cleared", () => {
     resolveContinuePhase({
       threadStatus: "idle",
       hasPendingPlan: false,
-      hasApprovedPlanOnDisk: true,
+      hasApprovedPlan: true,
       enteredExecutionPhase: true,
       hasCoderTodos: false,
       hasAppliedDiff: false,
@@ -81,7 +73,7 @@ test("awaiting_plan with pending after execution failure resumes execution not r
     canResume: true,
     sessionMode: "plan",
     hasPendingPlan: true,
-    hasApprovedPlanOnDisk: true,
+    hasApprovedPlan: true,
     enteredExecutionPhase: true,
     hasCoderTodos: true,
     hasAppliedDiff: false,
@@ -98,7 +90,7 @@ test("awaiting_plan with pending before approval continues planning session", ()
     canResume: true,
     sessionMode: "plan",
     hasPendingPlan: true,
-    hasApprovedPlanOnDisk: false,
+    hasApprovedPlan: false,
     enteredExecutionPhase: false,
     hasCoderTodos: false,
     hasAppliedDiff: false,
@@ -114,7 +106,7 @@ test("canResume false with approved snapshot resumes execution", () => {
     canResume: false,
     sessionMode: "plan",
     hasPendingPlan: false,
-    hasApprovedPlanOnDisk: true,
+    hasApprovedPlan: true,
     enteredExecutionPhase: true,
     hasCoderTodos: false,
     hasAppliedDiff: false,
@@ -130,7 +122,7 @@ test("explicit replan uses sdk planning when session resumable", () => {
     canResume: true,
     sessionMode: "plan",
     hasPendingPlan: true,
-    hasApprovedPlanOnDisk: true,
+    hasApprovedPlan: true,
     enteredExecutionPhase: true,
     hasCoderTodos: false,
     hasAppliedDiff: false,
@@ -146,7 +138,7 @@ test("continue with extra tests stays on execution route", () => {
     canResume: true,
     sessionMode: "plan",
     hasPendingPlan: false,
-    hasApprovedPlanOnDisk: true,
+    hasApprovedPlan: true,
     enteredExecutionPhase: true,
     hasCoderTodos: true,
     hasAppliedDiff: false,
@@ -162,7 +154,7 @@ test("plan mode off without resumable session starts fresh autonomous handling",
     canResume: false,
     sessionMode: "agent",
     hasPendingPlan: false,
-    hasApprovedPlanOnDisk: false,
+    hasApprovedPlan: false,
     enteredExecutionPhase: false,
     hasCoderTodos: false,
     hasAppliedDiff: false,
@@ -179,7 +171,7 @@ test("agent mode does not enter planning for stale pending plan", () => {
     canResume: true,
     sessionMode: "agent",
     hasPendingPlan: true,
-    hasApprovedPlanOnDisk: false,
+    hasApprovedPlan: false,
     enteredExecutionPhase: false,
     hasCoderTodos: false,
     hasAppliedDiff: false,
@@ -211,22 +203,4 @@ test("parseApprovedPlanDocument round-trips snapshot sections", () => {
   expect(parsed?.analysis).toBe("missing handler");
   expect(parsed?.plan).toContain("## Steps");
   expect(parsed?.planUserEdited).toBe(true);
-});
-
-test("deleteApprovedPlanSnapshotIfNewerThan removes only future snapshots", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "eco-approved-plan-"));
-  await writeApprovedPlanSnapshot(dir, "thr_plan", {
-    userPrompt: "fix export",
-    analysis: "analysis",
-    plan: "plan",
-  });
-
-  expect(
-    await deleteApprovedPlanSnapshotIfNewerThan(dir, "thr_plan", new Date(Date.now() + 60_000).toISOString()),
-  ).toBe(false);
-  expect(await approvedPlanSnapshotExists(dir, "thr_plan")).toBe(true);
-  expect(
-    await deleteApprovedPlanSnapshotIfNewerThan(dir, "thr_plan", new Date(Date.now() - 60_000).toISOString()),
-  ).toBe(true);
-  expect(await approvedPlanSnapshotExists(dir, "thr_plan")).toBe(false);
 });

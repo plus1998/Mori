@@ -29,7 +29,7 @@ export interface ThreadContinueRoutingInput {
   followUp: string;
   canResume: boolean;
   hasPendingPlan: boolean;
-  hasApprovedPlanOnDisk: boolean;
+  hasApprovedPlan: boolean;
   enteredExecutionPhase: boolean;
   hasCoderTodos: boolean;
   hasAppliedDiff: boolean;
@@ -67,7 +67,7 @@ export function userRequestsPlanRevision(followUp: string): boolean {
 export interface ContinuePhaseInput {
   threadStatus: ThreadStatus;
   hasPendingPlan: boolean;
-  hasApprovedPlanOnDisk: boolean;
+  hasApprovedPlan: boolean;
   enteredExecutionPhase: boolean;
   hasCoderTodos: boolean;
   hasAppliedDiff: boolean;
@@ -78,7 +78,7 @@ const EXECUTION_ACTIVITY_MARKERS = ["计划已进入执行阶段", "子代理执
 
 /** Whether the thread has entered phase-2 execution (approved plan or coder work). */
 export function threadEnteredExecutionPhase(input: ContinuePhaseInput): boolean {
-  if (input.hasApprovedPlanOnDisk || input.hasCoderTodos || input.hasAppliedDiff) {
+  if (input.hasApprovedPlan || input.hasCoderTodos || input.hasAppliedDiff) {
     return true;
   }
   if (input.threadStatus === "completed") {
@@ -130,7 +130,7 @@ export function resolveThreadContinueAction(input: ThreadContinueRoutingInput): 
     return { kind: "resume_execution" };
   }
 
-  if (!input.hasPendingPlan && input.hasApprovedPlanOnDisk && enteredExecution) {
+  if (!input.hasPendingPlan && input.hasApprovedPlan && enteredExecution) {
     return { kind: "resume_execution" };
   }
 
@@ -138,7 +138,7 @@ export function resolveThreadContinueAction(input: ThreadContinueRoutingInput): 
     const phase = resolveContinuePhase({
       threadStatus: input.threadStatus,
       hasPendingPlan: input.hasPendingPlan,
-      hasApprovedPlanOnDisk: input.hasApprovedPlanOnDisk,
+      hasApprovedPlan: input.hasApprovedPlan,
       enteredExecutionPhase: enteredExecution,
       hasCoderTodos: input.hasCoderTodos,
       hasAppliedDiff: input.hasAppliedDiff,
@@ -147,7 +147,7 @@ export function resolveThreadContinueAction(input: ThreadContinueRoutingInput): 
     return { kind: "resume_sdk", phase };
   }
 
-  if (enteredExecution && input.hasApprovedPlanOnDisk) {
+  if (enteredExecution && input.hasApprovedPlan) {
     return { kind: "resume_execution" };
   }
 

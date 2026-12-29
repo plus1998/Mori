@@ -9,7 +9,8 @@ import {
   parseApprovedPlanDocument,
   resolveWorktreePathHint,
   verifyApprovedPlanArtifact,
-  writeApprovedPlanSnapshot,
+  readApprovedPlanSnapshot,
+  approvedPlanDocumentHash,
 } from "../src/main/worktree-lifecycle";
 
 /** 跨平台的路径 fixture：POSIX 上保持原样，Windows 上是 `<当前盘>` 下的同一路径。 */
@@ -77,26 +78,31 @@ describe("approved plan snapshot", () => {
     });
   });
 
-  test("atomically writes a deterministic artifact and detects later content drift", async () => {
+  test("reads and verifies legacy files without changing them", async () => {
     const workspacePath = await fs.mkdtemp(path.join(os.tmpdir(), "eco-plan-artifact-"));
-    const artifact = await writeApprovedPlanSnapshot(workspacePath, "thread/unsafe", {
-      userPrompt: "fix export",
-      analysis: "missing handler",
-      plan: "1. add route",
-    });
-    expect(artifact).toEqual({
-      absolutePath: path.join(workspacePath, ".eco", "approved-plans", "thread-unsafe.md"),
-      relativePath: ".eco/approved-plans/thread-unsafe.md",
-      contentHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-    });
-    expect(
-      verifyApprovedPlanArtifact({ workspacePath, threadId: "thread/unsafe", ...artifact }),
-    ).toEqual({ ok: true });
-
-    await fs.writeFile(artifact.absolutePath, "tampered\n", "utf8");
-    expect(
-      verifyApprovedPlanArtifact({ workspacePath, threadId: "thread/unsafe", ...artifact }),
-    ).toMatchObject({ ok: false, reason: expect.stringContaining("content hash") });
+    try {
+      const threadId = "thread/unsafe";
+      const absolutePath = path.join(workspacePath, ".eco", "approved-plans", "thread-unsafe.md");
+      const document = formatApprovedPlanDocument({
+        userPrompt: "fix export", analysis: "missing handler", plan: "1. add route",
+      });
+      await fs.mkdir(path.dirname(absolutePath), { recursive: true });
+      await fs.writeFile(absolutePath, document);
+      const artifact = {
+        workspacePath, threadId, absolutePath,
+        relativePath: ".eco/approved-plans/thread-unsafe.md",
+        contentHash: approvedPlanDocumentHash(document),
+      };
+      expect(await readApprovedPlanSnapshot(workspacePath, threadId)).toMatchObject({ plan: "1. add route" });
+      expect(verifyApprovedPlanArtifact(artifact)).toEqual({ ok: true });
+      expect(await fs.readFile(absolutePath, "utf8")).toBe(document);
+      await fs.writeFile(absolutePath, "tampered\n");
+      expect(verifyApprovedPlanArtifact(artifact)).toMatchObject({
+        ok: false, reason: expect.stringContaining("content hash"),
+      });
+    } finally {
+      await fs.rm(workspacePath, { recursive: true, force: true });
+    }
   });
 });
 

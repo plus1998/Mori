@@ -1009,6 +1009,8 @@ test.skipIf(!sqliteAvailable)("rewindThreadToActivityLine prunes target and late
     worktreePath: "/tmp/project",
     routesJson: "[]",
   });
+  store.saveApprovedPlan(thread.id, store.getPendingPlan(thread.id)!);
+  expect(store.getApprovedPlan(thread.id)?.plan).toBe("plan");
   store.replaceCoderTodos(thread.id, [
     {
       id: "todo_future",
@@ -1088,6 +1090,7 @@ test.skipIf(!sqliteAvailable)("rewindThreadToActivityLine prunes target and late
   });
   expect(store.listThreadRunEvents(thread.id).map((event) => event.id)).toEqual(["evt_first"]);
   expect(store.getUserMessageRecord(thread.id, "act_first")?.upstreamMessageId).toBe("user-first");
+  expect(store.getApprovedPlan(thread.id)).toBeUndefined();
   expect(store.getPendingPlan(thread.id)).toBeUndefined();
   expect(store.listCoderTodos(thread.id)).toEqual([]);
   expect(store.getThreadMetrics(thread.id)).toBeUndefined();
@@ -1447,6 +1450,7 @@ test.skipIf(!sqliteAvailable)("atomically clears a pending plan with its V2 comm
     }),
     sessionMode: "agent" as const,
   };
+  store.saveApprovedPlan(thread.id, store.getPendingPlan(thread.id)!, command);
   store.saveThreadRuntimeConfigForPlanCommand(
     thread.id,
     agentRuntimeConfig,
@@ -1454,14 +1458,6 @@ test.skipIf(!sqliteAvailable)("atomically clears a pending plan with its V2 comm
     { coreKind: "codex", sessionMode: "agent" },
   );
   expect(store.getThreadRuntimeConfig(thread.id)?.sessionMode).toBe("agent");
-  v2.recordCommandCheckpoint(
-    command.principalId,
-    command.conversationId,
-    command.clientCommandId,
-    "plan.snapshot_persisted",
-    { snapshotPath: "/repo/.eco/approved-plans/thr_plan_command_clear.md" },
-  );
-
   store.clearPendingPlanForCommand(thread.id, {
     principalId: command.principalId,
     clientCommandId: command.clientCommandId,

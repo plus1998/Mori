@@ -1,20 +1,15 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createWorktreePlan } from "@eco/workspace";
 
+/** Read-only support for workspace snapshots from older Mori and Eco releases. */
 export interface ApprovedPlanSnapshot {
   userPrompt: string;
   analysis: string;
   plan: string;
   planUserEdited?: boolean;
-}
-
-export interface ApprovedPlanArtifact {
-  absolutePath: string;
-  relativePath: string;
-  contentHash: string;
 }
 
 export function approvedPlanFilePath(workspacePath: string, threadId: string): string {
@@ -48,30 +43,6 @@ export function formatApprovedPlanDocument(snapshot: ApprovedPlanSnapshot): stri
 
 export function approvedPlanDocumentHash(document: string): string {
   return createHash("sha256").update(document, "utf8").digest("hex");
-}
-
-export async function writeApprovedPlanSnapshot(
-  workspacePath: string,
-  threadId: string,
-  snapshot: ApprovedPlanSnapshot,
-): Promise<ApprovedPlanArtifact> {
-  const filePath = approvedPlanFilePath(workspacePath, threadId);
-  const relativePath = approvedPlanRelativePath(threadId);
-  const document = formatApprovedPlanDocument(snapshot);
-  const contentHash = approvedPlanDocumentHash(document);
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const temporaryPath = path.join(
-    path.dirname(filePath),
-    `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`,
-  );
-  try {
-    await fs.writeFile(temporaryPath, document, { encoding: "utf8", flag: "wx" });
-    await fs.rename(temporaryPath, filePath);
-  } catch (error) {
-    await fs.unlink(temporaryPath).catch(() => {});
-    throw error;
-  }
-  return { absolutePath: filePath, relativePath, contentHash };
 }
 
 export function verifyApprovedPlanArtifact(input: {
@@ -200,38 +171,6 @@ export async function readClaudePlanFile(
     return text.trim() || undefined;
   } catch {
     return undefined;
-  }
-}
-
-/** @deprecated Legacy `.eco/approved-plans/` snapshots; new threads use Claude `.claude/plans/`. */
-export async function approvedPlanSnapshotExists(workspacePath: string, threadId: string): Promise<boolean> {
-  try {
-    await fs.access(approvedPlanFilePath(workspacePath, threadId));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function deleteApprovedPlanSnapshotIfNewerThan(
-  workspacePath: string,
-  threadId: string,
-  cutoffIso: string,
-): Promise<boolean> {
-  const cutoffMs = Date.parse(cutoffIso);
-  if (!Number.isFinite(cutoffMs)) {
-    return false;
-  }
-  const filePath = approvedPlanFilePath(workspacePath, threadId);
-  try {
-    const stat = await fs.stat(filePath);
-    if (stat.mtimeMs < cutoffMs) {
-      return false;
-    }
-    await fs.unlink(filePath);
-    return true;
-  } catch {
-    return false;
   }
 }
 
