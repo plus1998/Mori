@@ -5832,7 +5832,8 @@ button.sidebar-settings-meta {
 .run-log-merged-followups {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 9px;
+  padding: 11px 14px 13px;
 }
 
 .run-log-merged-followups-header {
@@ -5841,8 +5842,7 @@ button.sidebar-settings-meta {
   gap: 5px;
   font-size: 11px;
   font-weight: 500;
-  color: var(--follow-up-card-label, currentColor);
-  opacity: 0.78;
+  opacity: 0.65;
 }
 
 .run-log-merged-followups-note {
@@ -5855,17 +5855,18 @@ button.sidebar-settings-meta {
 .run-log-merged-followups-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 10px;
 }
 
 .run-log-merged-followups-item {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 6px 8px;
-  border-radius: 9px;
-  background: color-mix(in srgb, currentColor 4.5%, transparent);
-  border: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.run-log-merged-followups-item + .run-log-merged-followups-item {
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
 }
 
 .run-log-merged-followups-num {
@@ -5873,7 +5874,7 @@ button.sidebar-settings-meta {
   min-width: 18px;
   height: 18px;
   margin-top: 1px;
-  border-radius: 5px;
+  border-radius: 50%;
   background: color-mix(in srgb, currentColor 8%, transparent);
   font-size: 11px;
   font-weight: 600;
@@ -5898,8 +5899,8 @@ button.sidebar-settings-meta {
   word-break: break-word;
 }
 
-.run-log-merged-followups-images {
-  margin: 0;
+.run-log-user-prompt-images.run-log-merged-followups-images {
+  padding: 0;
 }
 
 .follow-up-row.is-editing {
