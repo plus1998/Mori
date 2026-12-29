@@ -189,7 +189,10 @@ export class MoriTopicStore {
         const ids=new Set<string>();let invalid=false;for(const e of executions){try{const ex=JSON.parse(e.execution_json);if(typeof ex.sourceThreadId==="string"&&ex.sourceThreadId)ids.add(ex.sourceThreadId);else invalid=true;}catch{invalid=true;}}
         const only=ids.size===1&&!invalid?mapped.get([...ids][0]!):undefined;
         if(!only){this.recordLegacyMapping("work_item",item.id,undefined,"quarantined");quarantined++;continue;}
-        this.bindWorkItem({topicId:only.topicId,itemId:item.id,auth:only.auth});this.recordLegacyMapping("work_item",item.id,item.id,"mapped");items++;
+        this.bindWorkItem({topicId:only.topicId,itemId:item.id,auth:only.auth});
+        this.run("UPDATE assistant_work_items SET topic_business_state='legacy_closed' WHERE id=? AND status IN ('done','cancelled')",item.id);
+        this.run("UPDATE assistant_executions SET topic_spec_revision=1,topic_execution_state='unknown' WHERE item_id=? AND topic_spec_revision IS NULL",item.id);
+        this.recordLegacyMapping("work_item",item.id,item.id,"mapped");items++;
       }
       return {topics,items,quarantined};
     });

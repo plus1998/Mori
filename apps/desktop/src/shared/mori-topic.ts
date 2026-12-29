@@ -58,7 +58,7 @@ export interface TopicLease {
   authorityVersion: string;
   contextFingerprint: string;
 }
-export type TopicBusinessState = "open" | "awaiting_review" | "changes_requested" | "accepted" | "cancelled";
+export type TopicBusinessState = "open" | "awaiting_review" | "changes_requested" | "accepted" | "cancelled" | "legacy_closed";
 export type TopicExecutionState = "queued" | "running" | "succeeded" | "failed" | "blocked" | "cancelled" | "interrupted" | "unknown";
 export interface TopicWorkItem {
   id: string; topicId: string; title: string; objective: string; status: string;
