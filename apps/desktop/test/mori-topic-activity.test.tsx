@@ -111,6 +111,7 @@ test("T17 真实目录/执行回执和验收分开；UI 文本不泄露原生标
       state: "running",
       auth: f.auth,
     });
+    f.runtime.set(a.id, { actions: [], progress: "等待本体验收" });
     f.runtime.set(c.id, {
       actions: ["approve", "reject"],
       decision: {
@@ -122,6 +123,7 @@ test("T17 真实目录/执行回执和验收分开；UI 文本不泄露原生标
     });
     let v = listTopicActivity(f.store, f.service, f.threadId);
     expect(v.topics[0]?.items.find((w) => w.id === a.id)?.stage).toBe("running");
+    expect(v.topics[0]?.items.find((w) => w.id === a.id)?.progress).toBe("等待验收");
     expect(v.topics[0]?.items.find((w) => w.id === b.id)?.stage).toBe("received");
     expect(v.topics[0]?.items.find((w) => w.id === c.id)?.stage).toBe("decision");
     f.store.topics.recordExecution({

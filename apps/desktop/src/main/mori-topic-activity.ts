@@ -67,6 +67,9 @@ function activityItem(
         /\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|action|reply|lease|smsg)_[a-f\d-]{12,})\b/gi,
         "",
       )
+      .replace(/等待本体验收/g, "等待验收")
+      .replace(/本体验收中/g, "正在验收")
+      .replace(/请本体验收/g, "请助理验收")
       .replace(/后台分身|分身/g, "工作")
       .trim();
   const summary =
