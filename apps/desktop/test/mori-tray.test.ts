@@ -264,11 +264,12 @@ describe("mori-tray manager", () => {
       const personal = manager.requireInstance(PERSONAL_ASSISTANT_ID);
       Object.assign(personal.service.settings, { enabled: true });
       const imThreadId = await personal.service.resolveOrCreateImSession("feishu:default::oc_1", "飞书群", "feishu");
-      expect(personal.service.store.state.currentThreadId).toBe(imThreadId);
+      expect(personal.service.store.state.currentThreadId).toBeUndefined();
 
       const first = await manager.traySend(PERSONAL_ASSISTANT_ID, undefined, "你好", "cmd-tray-1", []);
       expect(first.threadId).not.toBe(imThreadId);
-      expect(personal.service.store.state.currentThreadId).toBe(imThreadId);
+      expect(personal.service.store.state.primaryDesktopThreadId).toBe(first.threadId);
+      expect(personal.service.store.state.currentThreadId).toBeUndefined();
       expect(personal.service.desktopSessions().map((s) => s.threadId)).toEqual([first.threadId]);
 
       const second = await manager.traySend(PERSONAL_ASSISTANT_ID, undefined, "继续", "cmd-tray-2", []);
