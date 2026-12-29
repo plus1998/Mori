@@ -5783,3 +5783,29 @@ test("v3 same-name ambiguity returns both actual objectives and does not mutate 
     expect(f.service["subtasks"].list()).toHaveLength(0);
   }finally{await f.close();}
 },35000);
+
+test("v3 direct work crash gap recovers exact durable Main turn into one factual execution and explicit review",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const item=f.operator.createTopicWorkItem({topicId:f.topic.id,title:"direct crash evidence",objective:"retain exact native answer",sourceKey:"direct-origin",actionKey:"item",auth:f.auth});
+    const action=f.operator.topics.commitAction({sourceKey:"direct-origin",actionKey:"complete",scopeId:f.auth.scopeId,topicId:f.topic.id,itemId:item.id,intent:"direct_completion",targetRef:item.id,payload:{evidence:"verified local answer"},expectedSpecRevision:1,auth:f.auth});
+    const runId="mori-run-crash-direct",threadId=f.threadId;
+    f.operator.topics.prepareDirectWork({actionId:action.id,itemId:item.id,topicId:f.topic.id,specRevision:1,auth:f.auth,threadId,runId,evidence:"verified local answer",review:{sourceKey:"direct-origin",actionKey:"review",evidence:"actual final response meets goal"}});
+    const v2=f.conversations.conversationV2();
+    v2.sendMessage({principalId:"mori-assistant",conversationId:threadId,clientCommandId:"crash-direct",messageId:"mori-user-crash-direct",turnId:runId,text:"direct request"});
+    const event={conversationId:threadId,runId,turnId:runId,occurredAt:new Date().toISOString()};
+    v2.appendRuntime({...event,eventId:randomUUID(),type:"run.started",payload:{status:"running"}});
+    v2.appendRuntime({...event,eventId:randomUUID(),type:"message.created",messageId:"direct-final",payload:{role:"assistant",channel:"answer",status:"final",body:"actual final answer"}});
+    // Before native completion the incomplete operation is not promoted to a successful business result.
+    f.service["recoverDirectWorkReceipts"]();
+    expect(f.operator.topics.readExecutionFacts(item.id,f.topic.id,f.auth)).toHaveLength(0);
+    v2.appendRuntime({...event,eventId:randomUUID(),type:"run.completed",payload:{status:"completed"}});
+    // Same recovery method invoked before queued/backend startup, with actual durable V2 records.
+    f.service["recoverDirectWorkReceipts"]();
+    f.service["recoverDirectWorkReceipts"]();
+    expect(f.operator.topics.readExecutionFacts(item.id,f.topic.id,f.auth)).toHaveLength(1);
+    expect(f.operator.topics.readExecutionFacts(item.id,f.topic.id,f.auth)[0]).toMatchObject({state:"succeeded",receipt:{runId,threadId,answerIds:["direct-final"]}});
+    expect(f.operator.topics.getCurrentWorkItem(item.id,f.auth)?.businessState).toBe("accepted");
+    expect(f.operator.topics.pendingDirectWork()).toHaveLength(0);
+  }finally{await f.close();}
+});

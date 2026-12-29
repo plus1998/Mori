@@ -1517,6 +1517,30 @@ export class MoriTopicStore {
       ...(r.receipt_json ? { receipt: JSON.parse(r.receipt_json) } : {}),
     };
   }
+  /** Trusted UI/controller retry lookup. This does not authorize any native effect;
+   * the caller must revalidate exact payload, target, revision and current authority. */
+  findActionForSource(
+    scopeId: string,
+    sourceKey: string,
+    actionKey: string,
+    auth: TopicAuthority,
+  ): TopicAction | undefined {
+    try {
+      this.verify(auth, scopeId);
+      const row = this.row(
+        "SELECT * FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND action_key=? AND principal_id=? AND authority_version=? AND context_fingerprint=?",
+        scopeId,
+        sourceKey,
+        actionKey,
+        auth.principalId,
+        auth.authorityVersion,
+        auth.contextFingerprint,
+      );
+      return row ? this.mapAction(row) : undefined;
+    } catch {
+      return;
+    }
+  }
   commitAction(input: TopicActionInput): TopicAction {
     return this.transaction(() => {
       const t = this.topicRow(input.topicId, input.auth);
@@ -1779,7 +1803,15 @@ export class MoriTopicStore {
         assert(current, "事项授权已变更");
         return current;
       }
-      assert(this.isActionAuthorized(actionId, auth) && row.prepared_context_json, "直接工作仍待核对");
+      this.verify(auth, row.scope_id);
+      assert(
+        row.status === "prepared" &&
+          row.principal_id === auth.principalId &&
+          row.authority_version === auth.authorityVersion &&
+          row.context_fingerprint === auth.contextFingerprint &&
+          row.prepared_context_json,
+        "直接工作仍待核对",
+      );
       const direct = JSON.parse(row.prepared_context_json) as TopicDirectWorkIntent;
       assert(
         direct.threadId === proof.threadId &&
