@@ -5323,6 +5323,18 @@ test("v3 project Bus uses existing native thread:start, queues conflicting direc
     expect(firstNative).toBeTruthy();
     const firstFacts=operator.topics.readExecutionFacts(first.id,topic.id,auth);
     expect(firstFacts).toHaveLength(1);
+    // Run the actual assistant MCP Bash tool, not a synthetic ledger alone.
+    const resourceKey="mori-project:"+project;
+    const bash=async(id:string,sourceKey:string,command:string,actionKey:string)=>{
+      const args={projectPath:project,command,actionKey};
+      await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_run_project_bash",args}),"feishu",id,[],{targetThreadId:thread,topicAuthority:auth,topicId:topic.id,sourceKey});
+      const rows=(await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8")).trim().split("\n").map(x=>JSON.parse(x));
+      return JSON.parse(rows.filter(x=>x.name==="mori_run_project_bash").at(-1).result.content[0].text);
+    };
+    expect(await bash("bash-conflict","bash-busy","printf X > conflict.txt","conflict")).toMatchObject({state:"not_delivered"});
+    await expect(fs.stat(path.join(project,"conflict.txt"))).rejects.toThrow();
+    expect(bus.executionResources.canAcquire(resourceKey)).toBe(false);
+    expect(f.db.prepare("SELECT count(*) AS n FROM session_execution_effects WHERE resource_key=?").get(resourceKey)).toMatchObject({n:1});
     await send(second.id,"p-second");
     expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(1);
     expect(operator.topics.readExecutionFacts(second.id,topic.id,auth)).toHaveLength(0);
@@ -5350,6 +5362,28 @@ test("v3 project Bus uses existing native thread:start, queues conflicting direc
     }
     expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(2);
     expect(operator.topics.readExecutionFacts(second.id,topic.id,auth)).toHaveLength(1);
+    const secondNative=f.service.store.state.taskIds.find(id=>id!==firstNative)!;
+    const secondRequest=v2.getMessage(secondNative,v2.latestUserMessageId(secondNative)!)!;
+    const secondEvent={conversationId:secondNative,runId:"second-native-terminal",turnId:secondRequest.turnId,occurredAt:new Date().toISOString()};
+    v2.appendRuntime({...secondEvent,type:"run.started",eventId:randomUUID(),payload:{status:"running"}});
+    v2.appendRuntime({...secondEvent,type:"run.completed",eventId:randomUUID(),payload:{status:"completed"}});
+    f.conversations.updateThread(secondNative,{status:"completed",message:""});
+    await f.service.taskChanged(secondNative);
+    expect(bus.executionResources.canAcquire(resourceKey)).toBe(true);
+    const firstBash=await bash("bash-after-project","shell-same-source","printf X >> complete.txt; git --version","shell-once");
+    expect(firstBash).toMatchObject({exitCode:0});
+    expect(firstBash.state).toBeUndefined();
+    expect(bus.executionResources.canAcquire(resourceKey)).toBe(true);
+    expect(await fs.readFile(path.join(project,"complete.txt"),"utf8")).toBe("X");
+    const replay=await bash("bash-replay","shell-same-source","printf X >> complete.txt; git --version","shell-once");
+    expect(replay).toMatchObject({state:"already_executed",receipt:{exitCode:0,scope:"managed-process-group"}});
+    expect(await fs.readFile(path.join(project,"complete.txt"),"utf8")).toBe("X");
+    expect(bus.executionResources.canAcquire(resourceKey)).toBe(true);
+    const persisted=f.db.prepare("SELECT payload,evidence,state FROM session_execution_effects WHERE resource_key=?").all(resourceKey);
+    const shell=persisted.find(r=>String(r.payload).includes('"kind":"bash"'))!;
+    expect(shell.state).toBe("applied");
+    expect(String(shell.payload)).not.toContain("printf");
+    expect(String(shell.evidence)).not.toContain("git version");
   }finally{await f.service.close();bus.dispose();operator.close();f.db.close();}
 },35000);
 
@@ -5448,6 +5482,59 @@ test("v3 scoped worker inherits approved Bash and file capabilities, not recursi
   }finally{await f.close();}
 },35000);
 
+test("v3 scoped worker shell blocks native project writer, interrupted command remains unknown and is not replayed",async()=>{
+  const project=await fs.realpath(await temp());
+  const f=await scopedWorkerFixture({realTaskMessages:true},service=>{service["deps"].desktopProjects=()=>[{path:project,name:"隔离测试项目"}];});
+  try{
+    const resourceKey="mori-project:"+project;
+    const command="printf started > begin.txt; sleep 30; printf forbidden > after.txt";
+    const {item,task}=await f.start("shell-running","mcp-tool:"+JSON.stringify({name:"mori_run_project_bash",args:{projectPath:project,command,actionKey:"one"}}));
+    for(let n=0;n<300;n++){
+      if(await fs.stat(path.join(project,"begin.txt")).then(()=>true,()=>false))break;
+      await Bun.sleep(10);
+    }
+    expect(await fs.readFile(path.join(project,"begin.txt"),"utf8")).toBe("started");
+    expect(f.bus.executionResources.canAcquire(resourceKey)).toBe(false);
+    const projectItem=f.operator.createTopicWorkItem({topicId:f.topic.id,title:"同项目写入",objective:"修改测试项目",sourceKey:"shell-project",actionKey:"item",auth:f.auth});
+    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_task",args:{workItemId:projectItem.id,actionKey:"start",projectPath:project,prompt:"修改测试项目",coreKind:"pi",providerId:"custom",modelId:"custom-model",useWorktree:false}}),"desktop","shell-project",[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
+    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(0);
+    const current=f.operator.topics.getCurrentWorkItem(item.id,f.auth)!;
+    await f.service.controlWorkItem({threadId:f.threadId,topicId:f.topic.id,itemId:item.id,expectedRevision:current.revision,expectedSpecRevision:current.specRevision,commandId:"stop-shell",action:"stop"});
+    for(let n=0;n<300;n++){
+      const row=f.db.prepare("SELECT state FROM session_execution_claims WHERE resource_key=? ORDER BY generation DESC LIMIT 1").get(resourceKey);
+      if(row?.state==="stop_requested")break;
+      await Bun.sleep(10);
+    }
+    expect(f.db.prepare("SELECT state FROM session_execution_claims WHERE resource_key=? ORDER BY generation DESC LIMIT 1").get(resourceKey)).toMatchObject({state:"stop_requested"});
+    expect(f.db.prepare("SELECT state FROM session_execution_effects WHERE resource_key=?").get(resourceKey)).toMatchObject({state:"unknown"});
+    expect(f.bus.executionResources.canAcquire(resourceKey)).toBe(false);
+    await expect(fs.stat(path.join(project,"after.txt"))).rejects.toThrow();
+    const retry=await f.start("shell-retry","mcp-tool:"+JSON.stringify({name:"mori_run_project_bash",args:{projectPath:project,command:"printf duplicate > after.txt",actionKey:"retry"}}));
+    for(let n=0;n<300&&retry.task.status!=="completed";n++)await Bun.sleep(10);
+    expect(retry.task.status).toBe("completed");
+    await expect(fs.stat(path.join(project,"after.txt"))).rejects.toThrow();
+    await f.bus.drainEndpoints(f.service.assistantId);
+    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(0);
+    expect(task.status).not.toBe("running");
+  }finally{await f.close();}
+},35000);
+
+test("v3 shell with explicit background intent retains resource despite normal parent exit",async()=>{
+  const project=await fs.realpath(await temp());
+  const f=await scopedWorkerFixture(undefined,service=>{service["deps"].desktopProjects=()=>[{path:project,name:"隔离测试项目"}];});
+  try{
+    // Short lived synthetic background job; must never run against user data.
+    const {task}=await f.start("shell-detached","mcp-tool:"+JSON.stringify({name:"mori_run_project_bash",args:{projectPath:project,command:"sleep 0.3 >/dev/null 2>&1 &",actionKey:"background"}}));
+    for(let n=0;n<300&&task.status!=="completed";n++)await Bun.sleep(10);
+    expect(task.status).toBe("completed");
+    const resourceKey="mori-project:"+project;
+    expect(f.db.prepare("SELECT state FROM session_execution_claims WHERE resource_key=?").get(resourceKey)).toMatchObject({state:"stop_requested"});
+    expect(f.db.prepare("SELECT state FROM session_execution_effects WHERE resource_key=?").get(resourceKey)).toMatchObject({state:"unknown"});
+    await Bun.sleep(350);
+    expect(f.bus.executionResources.canAcquire(resourceKey)).toBe(false);
+  }finally{await f.close();}
+},35000);
+
 test("v3 scoped worker approval verifies exact decision token, keeps body independent, never exposes Vault secret",async()=>{
   const f=await scopedWorkerFixture();
   try{
@@ -5471,6 +5558,9 @@ test("v3 scoped worker approval verifies exact decision token, keeps body indepe
     const logs=await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8");
     expect(logs).toContain("[已隐藏:vault:demo]");
     expect(logs).not.toContain(secret);
+    const shellEffects=f.db.prepare("SELECT payload,evidence FROM session_execution_effects").all();
+    expect(JSON.stringify(shellEffects)).not.toContain(secret);
+    expect(JSON.stringify(shellEffects)).not.toContain('MORI_VAULT_DEMO');
   }finally{await f.close();}
 },35000);
 

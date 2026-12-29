@@ -139,7 +139,7 @@ import { MORI_TODO_TOOLS, MoriAssistantTodos } from "./mori-assistant-todos";
 import type { WechatNotification } from "./mori-assistant-wechat";
 import { MORI_WORK_TOOL_NAME_SET, MORI_WORK_TOOLS } from "./mori-assistant-work-tools";
 import { requestedResources, withAssistantResource, workerToolAccess } from "./mori-assistant-worker-tools";
-import { runProjectBash } from "./mori-assistant-bash";
+import { runProjectBash, type BashTerminalEvidence } from "./mori-assistant-bash";
 import { configureMoriAssistantGit, legacyMoriAssistantWorkspace, migrateMoriAssistantWorkspace } from "./mori-assistant-workspace";
 import { isMoriComputerAction, type MoriComputerUseAccess } from "./mori-computer-use";
 import { MoriScheduledActions, type MoriScheduledContext } from "./mori-scheduled-actions";
@@ -240,6 +240,8 @@ interface WorkerToolContext {
   access: ReturnType<typeof workerToolAccess>;
   knowledgeRefs: Set<string>;
   accountId?: string;
+  binding: WorkerBinding;
+  taskId: string;
 }
 
 function startTaskTool(workAssistant: boolean): AssistantTool {
@@ -346,10 +348,11 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   ),
   tool(
     "mori_run_project_bash",
-    "执行一条可联网的非交互 Bash 命令，返回退出码和输出。省略 projectPath 时在 Mori 助手自己的工作区执行，可操作文档和 Git 仓库。指定 projectPath 时，仅接受 mori_list_projects 返回的项目目录。需要密码箱敏感信息时传 vaultKeys 数组，ego-browser nodejs 脚本设 egoBrowserNodejs=true，普通 Bash 通过 \"$MORI_VAULT_...\" 环境变量引用，勿在 command 中内联占位符。",
+    "执行一条可联网的非交互 Bash 命令，返回退出码和输出。省略 projectPath 时在 Mori 助手自己的工作区执行，可操作文档和 Git 仓库。指定 projectPath 时，仅接受 mori_list_projects 返回的项目目录。需要密码箱敏感信息时传 vaultKeys 数组，ego-browser nodejs 脚本设 egoBrowserNodejs=true，普通 Bash 通过 \"$MORI_VAULT_...\" 环境变量引用，勿在 command 中内联占位符。与原生项目会话共用资源锁。若尚未执行且资源忙，请等待释放后重新安排；执行结果待核对时不得重复命令。",
     {
       projectPath: text,
       command: { ...text, maxLength: 16_000 },
+      actionKey: { ...text, maxLength: 160, description:"同一操作重试时沿用的稳定标识，不用于对用户展示。" },
       egoBrowserNodejs: {
         type: "boolean",
         description: "使用密码箱运行 ego-browser nodejs 时设为 true。必须传 vaultKeys，command 只写 JavaScript，用 moriVault['条目key'] 读取值，无需自行传递 stdin。",
@@ -1024,7 +1027,7 @@ export class MoriAssistantService {
           tool("mori_ask_subtask", "需要主人补充信息时提问并等待回复。", { question: text }, ["question"]),
         ];
         const worker: WorkerToolContext = {
-          origin: task.origin, events, access, knowledgeRefs: new Set(task.origin.knowledgeRefs),
+          origin: task.origin, events, access, knowledgeRefs: new Set(task.origin.knowledgeRefs), binding, taskId:task.taskId,
           ...(binding.accountId ? { accountId: binding.accountId } : {}),
         };
         const host: AssistantSessionHost = {
@@ -4902,6 +4905,126 @@ export class MoriAssistantService {
       origin,
     );
   }
+  /** The shell is a real writer even when its text looks like a read. Do not
+   * use a second mutex or infer the caller from the currently selected UI lane
+   * when a long-lived worker performs a tool call. */
+  private async runScopedProjectBash(
+    cwd:string, command:string, originalArgs:Record<string,unknown>, callId:string,
+    signal:AbortSignal, env:Record<string,string>|undefined, worker?:WorkerToolContext,
+  ):Promise<unknown> {
+    const run=this.deps.runProjectBash??runProjectBash;
+    if(!this.topicStore)return run(cwd,command,signal,env); // pre-v3 host compatibility
+    const bus=this.sessionBus;
+    const w=worker?.origin.topicWork;
+    const auth=worker?w?.auth:this.lane.topicAuthority;
+    const sourceKey=worker?w?.sourceKey:this.lane.sourceKey;
+    if(!bus||!auth||!sourceKey)throw new Error("本次命令缺少可核验的工作授权或资源调度器，未执行。");
+    const assertCurrent=()=>{
+      signal.throwIfAborted();
+      this.assertTopicAuthority(auth);
+      const original=this.inbox?.get(sourceKey);
+      if(original&&(original.recalledAt||["cancelled","rejected","unknown"].includes(original.state)))
+        throw new Error("原请求已撤回或待核对，命令未执行。");
+      if(w){
+        const item=this.topicStore!.getCurrentWorkItem(w.itemId,auth);
+        if(!item||item.specRevision!==w.specRevision)throw new Error("本次执行目标已变更，命令未执行。");
+      }else{
+        for(const lease of this.lane.topicLeases.values())
+          if(!this.topicStore!.validateLease(lease))throw new Error("话题写入授权已失效，命令未执行。");
+      }
+      if(!this.settings.enabled||this.closed)throw new Error("当前助理已停止，命令未执行。");
+    };
+    assertCurrent();
+    // Recheck both path and authority after a potentially long vault approval;
+    // the canonical key is identical to direct native project creation.
+    const explicitPath=originalArgs.projectPath;
+    const rawPath=typeof explicitPath==="string"?this.taskProjectPath(explicitPath):this.workspacePath;
+    if(typeof explicitPath==="string"&&!this.projects().includes(rawPath))
+      throw new Error("项目授权已变化，命令未执行。");
+    const realCwd=await realpath(rawPath);
+    if(realCwd!==cwd&&typeof explicitPath==="string")throw new Error("项目实际路径已变化，命令未执行。");
+    assertCurrent();
+    const settings=worker?undefined:this.activeEffectiveSettings;
+    const agent=worker?.binding.agent??settings?.agent;
+    const model=worker?.binding.model??(settings?.agent==="grok"?settings.grokModel:
+      settings?.agent==="antigravity"?settings.agyModel:settings?.model);
+    const provider=agent==="grok"||agent==="antigravity"?agent:
+      (worker?.binding.modelSource??settings?.modelSource)==="chatgpt"?"codex":
+      worker?.binding.providerId??settings?.providerId;
+    const effort=agent==="antigravity"?(worker?worker.binding.agyThinkingLevel:this.lane.effectiveAgyThinkingLevel):
+      worker?.binding.reasoningEffort??settings?.reasoningEffort;
+    const accountId=worker?worker.binding.accountId:
+      agent==="grok"?settings?.grokAccountId:agent==="antigravity"?settings?.agyAccountId:this.runtimeAccount;
+    if(!agent||!model||!provider||((agent==="grok"||agent==="antigravity"||(worker?.binding.modelSource??settings?.modelSource)==="chatgpt")&&!accountId))
+      throw new Error("未确定实际执行模型和账号，命令未执行。");
+    const account=accountId??"provider:"+provider;
+    const digest=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
+    if(originalArgs.actionKey!==undefined&&(typeof originalArgs.actionKey!=="string"||!originalArgs.actionKey.trim()||
+      originalArgs.actionKey.length>160))throw new Error("actionKey 须为不超过160字符的非空标识。");
+    const stableAction=typeof originalArgs.actionKey==="string"?originalArgs.actionKey:callId;
+    const workRef="bash:"+digest([auth.scopeId,sourceKey,worker?.taskId??"body",stableAction]);
+    const attemptId="bash-attempt:"+randomUUID(); // one physical attempt; logical action remains stable
+    const subjectId=w?.itemId??this.lane.selectedTopicId??auth.scopeId;
+    const resourceKey="mori-project:"+realCwd;
+    const resources=bus.executionResources;
+    const blocked={state:"not_delivered",message:"项目正由另一执行会话使用或前次执行仍待核对；本命令未开始。请等资源释放后再安排。"};
+    let lease;
+    try{
+      lease=resources.claim({resourceKey,assistantId:this.assistantId,scopeId:auth.scopeId,subjectId,permissionKey:this.topicPermissionKey(auth),
+        workRef,attemptId,actual:{provider,harness:agent==="grok"||agent==="antigravity"?"acp":agent,model,...(effort?{effort}:{}),
+          ...(accountId?{pinnedAccountId:accountId}:{})},accountId:account,authorizedAccounts:[account]});
+    }catch(error){
+      if(error instanceof SessionResourceBusy)return blocked;
+      throw error;
+    }
+    const effect={actionKey:workRef,payload:{kind:"bash",commandDigest:digest([originalArgs.command,originalArgs.vaultKeys??[],originalArgs.egoBrowserNodejs===true]),project:realCwd}};
+    // Persist no command plaintext, vault values, stdout, stderr, or secret
+    // environment. The effect records one invocation, not business success.
+    let already;
+    try{
+      resources.assertWritable(lease);
+      already=resources.beginEffect(lease,effect);
+    }catch(error){
+      resources.confirmStopped(lease,{kind:"reconciled",reference:"shell-preflight-no-dispatch"});
+      void bus.drainEndpoints(this.assistantId).catch(()=>{});
+      throw error;
+    }
+    if(already.disposition==="applied"){
+      resources.confirmStopped(lease,{kind:"reconciled",reference:"shell-original-effect-already-recorded"});
+      void bus.drainEndpoints(this.assistantId).catch(()=>{});
+      return {state:"already_executed",receipt:already.receipt,message:"原命令已有真实退出回执，不重复执行。"};
+    }
+    if(already.disposition!=="execute"){
+      resources.requestStop(lease);
+      return {state:"unknown",message:"原命令执行结果待核对，不重复执行。"};
+    }
+    try{assertCurrent();}catch(error){
+      // No managed process has been launched. This is a definite pre-dispatch
+      // denial, not an ambiguous native stop.
+      resources.settleEffect(lease,{...effect,state:"not_applied",evidence:{reason:"pre-dispatch authority or cancellation fence"}});
+      resources.confirmStopped(lease,{kind:"reconciled",reference:"shell-authorization-no-dispatch"});
+      void bus.drainEndpoints(this.assistantId).catch(()=>{});
+      throw error;
+    }
+    // At this point effect state is unknown until actual invocation evidence.
+    // No auto retry/lease release on abort, error or uncertain process scope.
+    let terminal:BashTerminalEvidence|undefined;
+    try{
+      const result=await run(realCwd,command,signal,env,120_000,evidence=>{terminal=evidence;});
+      if(signal.aborted||!terminal||terminal.exitCode!==result.exitCode){
+        resources.requestStop(lease);
+        return {...result,state:"unknown",message:"已看到命令返回，但未能核实本地受管理进程组终止或命令可能脱离；资源与外部效果待核对，勿重复。"};
+      }
+      resources.settleEffect(lease,{...effect,state:"applied",evidence:{exitCode:terminal.exitCode,pid:terminal.pid,scope:terminal.scope}});
+      resources.confirmStopped(lease,{kind:"native_terminal",reference:"managed-bash-group:"+terminal.pid+":"+terminal.exitCode});
+      void bus.drainEndpoints(this.assistantId).catch(()=>{});
+      return result;
+    }catch(error){
+      resources.requestStop(lease);
+      throw error;
+    }
+  }
+
   private async callRedactedTool(
     name: string,
     args: Record<string, unknown>,
@@ -5349,7 +5472,7 @@ export class MoriAssistantService {
           env = resolved.env;
         }
       }
-      return (this.deps.runProjectBash ?? runProjectBash)(cwd, command, signal, env);
+      return this.runScopedProjectBash(cwd,command,args,callId,signal,env,worker);
     }
     if (name === "mori_list_models") return this.deps.modelSettings();
     if (name === "mori_list_threads") {
