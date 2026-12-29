@@ -58,11 +58,13 @@ export interface WorkerTask extends SubtaskView {
   previous?: string;
   order: number;
   pendingSpecRevisions?: Record<string, number>;
+  quotaAttempts?: Array<{nativeId?:string;accountId?:string;state:"quota_exhausted"}>;
 }
 
 type Task = WorkerTask;
 export interface WorkerEvents {
   signal: AbortSignal;
+  noteTool():void;
   file(path: string): void;
   captured(id: string): void;
   ready(): void;
@@ -77,6 +79,8 @@ interface Host {
   dir: string;
   settings(): MoriAssistantSettings;
   create(task: Readonly<Task>, events: WorkerEvents): Promise<AssistantSession>;
+  retryBinding?(task:Readonly<Task>,excluded:ReadonlySet<string>):Promise<WorkerBinding|undefined>;
+  isQuotaError?(error:string):boolean;
   busy(): boolean;
   release?(key: string): void;
   review?(
@@ -127,6 +131,7 @@ function view(task: Task, desktop = false): SubtaskView {
     summaryFor,
     approvalDetail,
     pendingSpecRevisions,
+    quotaAttempts,
     files,
     ...publicFields
   } = task;
@@ -471,6 +476,8 @@ export class AssistantSubtasks {
 
   private async run(task: Task, active: Active) {
     let sending = false;
+    let toolInvocations=0;
+    const excludedAccounts=new Set<string>();
     const finals = new Map<string, string>();
     const alive = () =>
       !this.closed &&
@@ -478,6 +485,7 @@ export class AssistantSubtasks {
       ["starting", "running", "question"].includes(task.status);
     const events: WorkerEvents = {
       signal: active.abort.signal,
+      noteTool:()=>{toolInvocations++;},
       file: (file) => {
         if (alive()) {
           (task.files ??= []).push(file);
@@ -555,34 +563,62 @@ export class AssistantSubtasks {
       },
     };
     try {
-      const session = (active.session = await this.host.create(task, events));
-      if (!alive()) return;
-      const settings = { ...this.host.settings(), ...task.binding };
-      const existing = task.recovery ? task.nativeId : undefined;
-      if (task.recovery && !existing) throw new Error("缺少原生会话，未执行恢复。");
-      const nativeId = await session.openThread(settings, existing, task.taskId);
-      if (existing && nativeId !== existing) throw new Error("原生会话 ID 不一致，未继续执行。");
-      if (nativeId) task.nativeId = nativeId;
-      if (!alive()) return;
-      this.save(task);
-      sending = true;
-      const taskPrompt = task.recovery
-        ? "原任务曾中断。先核对原生历史和已执行操作，避免重复副作用。只执行本次补充要求。\n" +
-            task.recovery.instruction
-        : task.prompt;
-      await session.send(
-        task.origin.source === "wechat"
-          ? appendDeliveryInstructions(taskPrompt, deliveryHint({ kind: "remote_message", source: "wechat" }, !!existing))
-          : taskPrompt,
-        settings,
-        "task",
-      );
-      if (!alive()) return;
-      const result = [...finals.values()].at(-1)?.trim();
-      if (!result) throw new Error("分身结束但没有可核验的最终答复。");
-      task.result = result;
-      task.progress = "已完成";
-      task.status = "completed";
+      while(true){
+        try{
+          const session = (active.session = await this.host.create(task, events));
+          if (!alive()) return;
+          const settings = { ...this.host.settings(), ...task.binding };
+          const existing = task.recovery ? task.nativeId : undefined;
+          if (task.recovery && !existing) throw new Error("缺少原生会话，未执行恢复。");
+          const nativeId = await session.openThread(settings, existing, task.taskId);
+          if (existing && nativeId !== existing) throw new Error("原生会话 ID 不一致，未继续执行。");
+          if (nativeId) task.nativeId = nativeId;
+          if (!alive()) return;
+          this.save(task);
+          sending = true;
+          const taskPrompt = task.recovery
+            ? "原任务曾中断。先核对原生历史和已执行操作，避免重复副作用。只执行本次补充要求。\n" +
+                task.recovery.instruction
+            : task.prompt;
+          await session.send(
+            task.origin.source === "wechat"
+              ? appendDeliveryInstructions(taskPrompt, deliveryHint({ kind: "remote_message", source: "wechat" }, !!existing))
+              : taskPrompt,
+            settings,
+            "task",
+          );
+          if (!alive()) return;
+          const result = [...finals.values()].at(-1)?.trim();
+          if (!result) throw new Error("分身结束但没有可核验的最终答复。");
+          task.result = result;
+          task.progress = "已完成";
+          task.status = "completed";
+          break;
+        }catch(error){
+          const accountId=task.binding.accountId;
+          if(!accountId||!this.host.retryBinding||!this.host.isQuotaError?.(reason(error))||toolInvocations||
+             task.inputs.length||task.recovery||!alive())throw error;
+          const exclusion=task.binding.recommended?task.binding.agent+":"+accountId:accountId;
+          excludedAccounts.add(exclusion);
+          if(excludedAccounts.size>=8)throw error;
+          const next=await this.host.retryBinding(task,excludedAccounts);
+          if(!next||next.accountId===accountId||next.agent!==task.binding.agent||next.model!==task.binding.model||
+             next.reasoningEffort!==task.binding.reasoningEffort||next.agyThinkingLevel!==task.binding.agyThinkingLevel)throw error;
+          // Quota denied a pure model attempt. No tool/accepted steer crossed the
+          // boundary, so a fresh same-model native handle is safe; keep old handle as evidence.
+          await active.session?.close();
+          delete active.session;
+          task.quotaAttempts??=[];
+          task.quotaAttempts.push({...(task.nativeId?{nativeId:task.nativeId}:{}),accountId,state:"quota_exhausted"});
+          delete task.nativeId;
+          task.binding=next;
+          task.status="starting";
+          task.progress="额度不足，正在由兼容授权账号继续";
+          finals.clear();
+          this.save(task);
+        }
+      }
+
     } catch (error) {
       if (alive()) {
         task.progress = reason(error);

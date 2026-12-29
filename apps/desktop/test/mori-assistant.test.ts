@@ -338,6 +338,10 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    const args=text==='computer-catalog'?{}:{name:text==='computer-read'?'list_apps':'click',arguments:text==='computer-read'?{}:{app:'test',index:1}};
    callMcp(computer,name,args).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.startsWith('v3-quota-tool:')){
+   const request=JSON.parse(text.slice('v3-quota-tool:'.length).split('\\n')[0]);
+   callMcp(tasks,request.name,request.args,true).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
   else if(text.startsWith('mcp-tool:')||text.startsWith('activity-mcp-tool:')){
    const request=JSON.parse(text.slice(text.indexOf('mcp-tool:')+'mcp-tool:'.length).split('\\n')[0]);
    callMcp(browser?.enabled_tools.includes(request.name)?browser:mcp?.enabled_tools.includes(request.name)?mcp:computer?.enabled_tools.includes(request.name)?computer:scheduling?.enabled_tools.includes(request.name)?scheduling:models?.enabled_tools.includes(request.name)?models:tasks,request.name,request.args).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
@@ -5733,7 +5737,8 @@ test("v3 body executes a different topic while an earlier topic remains busy, sa
 },25000);
 
 test("v3 body dispatches real background work via scoped durable bus; result awaits explicit body review",async()=>{
-  const f=await fixture({assistantKind:"work"});
+  const f=await accountSelectionFixture({assistantKind:"work"});
+  await f.service.saveSettings({...f.service.settings,accountIds:["a","b"],autoSwitchAccounts:true});
   const operator=new OperatorStore(":memory:",{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
   const {SessionMessageStore}=await import("../src/main/session-message-store");
   const {SessionMessageBus}=await import("../src/main/session-message-bus");
@@ -5752,7 +5757,7 @@ test("v3 body dispatches real background work via scoped durable bus; result awa
     const topic=operator.topics.createTopic({scopeId:scope.id,title:"调查三种执行工具",auth});
     operator.topics.bindSession({topicId:topic.id,threadId:thread,auth});
     const item=operator.createTopicWorkItem({topicId:topic.id,title:"调查 Codex",objective:"调查 Codex CLI 能力",sourceKey:"user-source",actionKey:"codex",auth});
-    const args={title:"调查 Codex",prompt:"独立调查 Codex CLI",key:"once",workItemId:item.id};
+    const args={title:"调查 Codex",prompt:"quota-first",key:"once",workItemId:item.id};
     await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_subtask",args}),"feishu","v3-start",[],{
       targetThreadId:thread,topicAuthority:auth,topicId:topic.id,sourceKey:"user-source",
       imMeta:{platform:"feishu",channelId:"feishu:test",chatId:"chat",chatType:"direct",senderPlatformId:"owner",senderIsOwner:true,platformMessageId:"original"}
@@ -5764,10 +5769,34 @@ test("v3 body dispatches real background work via scoped durable bus; result awa
     const facts=operator.topics.readExecutionFacts(item.id,topic.id,auth);
     expect(facts).toHaveLength(1);
     expect(facts[0]?.state).toBe("succeeded");
+    const worker=f.service["subtasks"].workersForItem(item.id)[0]!;
+    expect(worker.binding.accountId).toBe("b");
+    expect(worker.quotaAttempts).toHaveLength(1);
+    expect(worker.quotaAttempts?.[0]?.accountId).toBe("a");
     const pending=operator.topics.listWorkItems(topic.id,auth).find(i=>i.id===item.id);
     expect(pending?.businessState).toBe("awaiting_review");
     expect(operator.topics.listReplySubscriptions(item.id,topic.id,auth)).toHaveLength(1);
     for(let n=0;n<600&&f.service.isRunning;n++)await Bun.sleep(10);
     expect(operator.topics.listWorkItems(topic.id,auth).find(i=>i.id===item.id)?.businessState).not.toBe("accepted");
   }finally{await f.service.close();bus.dispose();operator.close();f.db.close();}
+},30000);
+
+test("v3 body takes over on compatible account after a committed logical item action",async()=>{
+  const f=await accountSelectionFixture({assistantKind:"work"});
+  const operator=new OperatorStore(":memory:",{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
+  try{
+    await f.service.saveSettings({...f.service.settings,accountIds:["a","b"],autoSwitchAccounts:true});
+    f.service.topicStore=operator.topics;
+    f.service.createTopicWorkItem=input=>operator.createTopicWorkItem(input);
+    f.service.verifyTopicAuthority=()=>true;
+    const thread=await f.service.resolveOrCreateImSession("feishu:test::quota","额度接力");
+    const scope=operator.topics.resolveScope({platform:"feishu",channelId:"feishu:test",chatId:"quota",threadKey:"quota",chatType:"direct",principalId:"owner",authorityVersion:"fixture-grant"});
+    const auth={scopeId:scope.id,principalId:"owner",authorityVersion:"fixture-grant",contextFingerprint:"fixture-quota",isOwner:true};
+    const topic=operator.topics.createTopic({scopeId:scope.id,title:"独立事项",auth});
+    operator.topics.bindSession({topicId:topic.id,threadId:thread,auth});
+    await f.service.send("v3-quota-tool:"+JSON.stringify({name:"mori_topic_create_item",args:{topicId:topic.id,title:"调查 Pi",objective:"确认 CLI 可用性",actionKey:"create-once"}}),"feishu","v3-quota",[],{topicAuthority:auth,topicId:topic.id,sourceKey:"quota-user",targetThreadId:thread});
+    expect(f.tokenAccountIds).toEqual(["a","b"]);
+    expect(operator.topics.listWorkItems(topic.id,auth)).toHaveLength(1);
+    expect(f.service.getRunAnswerText("v3-quota")).toContain("[系统接力提示]");
+  }finally{await f.service.close();operator.close();f.db.close();}
 },30000);
