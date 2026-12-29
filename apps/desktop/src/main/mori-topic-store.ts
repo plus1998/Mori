@@ -221,6 +221,23 @@ export class MoriTopicStore {
     if (!r || !(r.creator_principal_id===auth.principalId||auth.allowedTopicIds?.includes(r.id)||auth.isOwner)) return undefined;
     return this.mapTopic(r,auth);
   }
+  /** An exact verified original message reference may identify one Topic. Ambiguous or
+   * revoked references return undefined and require the scoped semantic decision turn. */
+  resolveTopicForSource(sourceKey:string,auth:TopicAuthority):TopicSession|undefined {
+    try{
+      this.verify(auth,auth.scopeId);
+      const rows=this.rows("SELECT topic_id,item_id,receipt_json FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND status='committed'",auth.scopeId,sourceKey,auth.principalId,auth.authorityVersion,auth.contextFingerprint);
+      const ids=new Set<string>();
+      for(const r of rows){
+        const itemId=r.item_id??(r.receipt_json?JSON.parse(r.receipt_json)?.itemId:undefined);
+        const item=itemId?this.row("SELECT topic_id FROM assistant_work_items WHERE id=?",itemId):undefined;
+        const t=item?.topic_id??r.topic_id;
+        if(itemId)this.workRow(itemId,t,auth);else this.topicRow(t,auth);
+        ids.add(t);
+      }
+      return ids.size===1?this.currentSession([...ids][0]!,auth):undefined;
+    }catch{return undefined;}
+  }
   createTopic(input:{scopeId:string;title:string;summary?:string;auth:TopicAuthority;legacyThreadId?:string;needsClassification?:boolean;sourceKey?:string;actionKey?:string}):TopicRecord {
     return this.transaction(()=>{
       this.verify(input.auth,input.scopeId);assert(input.title.trim(),"话题名称不能为空");
@@ -314,7 +331,7 @@ export class MoriTopicStore {
   }
   moveWorkItem(input:{itemId:string;topicId:string;toTopicId:string;expectedSpecRevision:number;expectedRevision?:number;sourceKey:string;actionKey:string;auth:TopicAuthority}):TopicWorkItem {
     return this.transaction(()=>{
-      const destination=this.topicRow(input.toTopicId,input.auth); assert(destination.lifecycle==="open"&&destination.scope_id===input.auth.scopeId,"目标话题无权或未打开");
+      const destination=this.topicRow(input.toTopicId,input.auth); assert(destination.lifecycle==="open"&&destination.scope_id===input.auth.scopeId&&destination.creator_principal_id===input.auth.principalId&&destination.summary_fingerprint===input.auth.contextFingerprint,"目标话题无权或未打开");
       const existing=this.row("SELECT * FROM assistant_message_bindings WHERE scope_id=? AND source_key=? AND action_key=?",input.auth.scopeId,input.sourceKey,input.actionKey);
       if(existing?.status==="committed") {assert(existing.intent==="move_work"&&existing.item_id===input.itemId&&existing.target_ref===input.toTopicId&&existing.topic_id===input.topicId&&existing.expected_spec_revision===input.expectedSpecRevision&&existing.principal_id===input.auth.principalId&&existing.authority_version===input.auth.authorityVersion&&existing.context_fingerprint===input.auth.contextFingerprint,"动作冲突"); return this.mapWork(this.workRow(input.itemId,input.toTopicId,input.auth));}
       const r=this.workRow(input.itemId,input.topicId,input.auth);assert(r.spec_revision===input.expectedSpecRevision&&(input.expectedRevision===undefined||r.revision===input.expectedRevision),"事项目标已更新");
