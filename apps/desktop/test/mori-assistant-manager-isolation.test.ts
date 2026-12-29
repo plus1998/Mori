@@ -1286,6 +1286,10 @@ test("点击桌面提醒时个人助理会话优先在悬浮窗展示，工作�
       { threadId: "thr_work_1", title: "工作提醒", updatedAt: "2026-12-22T09:02:00.000Z" },
     ];
     workInst.service.store.state.currentThreadId = "thr_work_1";
+    const stamp=new Date().toISOString();
+    for(const [id,title,assistant] of [["thr_personal_a","日常提醒",personal],["thr_personal_b","当前对话",personal],["thr_work_1","工作提醒",workInst]] as const){
+      conversations.saveThread({id,title,prompt:"",workspacePath:assistant.service.workspacePath,status:"idle",message:"",createdAt:stamp,updatedAt:stamp,coreKind:"codex"});
+    }
 
     let selectCount = 0;
     const origSelect = personal.service.selectSession.bind(personal.service);
@@ -1296,19 +1300,19 @@ test("点击桌面提醒时个人助理会话优先在悬浮窗展示，工作�
 
     const noticeOpen = handlers.get(MORI_ASSISTANT_CHANNELS.noticeOpen)!;
 
-    // 1. Personal assistant different session: switches session and opens floating panel.
+    // 1. Notification history is shown in a floating overlay; the main entry stays fixed.
     notices.set(1, { id: 1, kind: "reminder", threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "充电", persistent: true });
     await noticeOpen(1, false);
-    expect(personal.service.store.state.currentThreadId).toBe("thr_personal_a");
-    expect(selectCount).toBe(1);
-    expect(showPanelCalls).toEqual([{ revealChat: true }]);
+    expect(personal.service.store.state.currentThreadId).toBe("thr_personal_b");
+    expect(selectCount).toBe(0);
+    expect(showPanelCalls).toEqual([{ revealChat: true,historyThreadId:"thr_personal_a" }]);
     expect(openedInMain).toEqual([]);
 
     // 2. Personal assistant same session: opens floating panel without re-selecting.
     notices.set(2, { id: 2, kind: "reminder", threadId: "thr_personal_a", title: "Mori 个人助理提醒", body: "再提醒", persistent: true });
     await noticeOpen(2, false);
-    expect(selectCount).toBe(1);
-    expect(showPanelCalls).toEqual([{ revealChat: true }, { revealChat: true }]);
+    expect(selectCount).toBe(0);
+    expect(showPanelCalls).toEqual([{ revealChat: true,historyThreadId:"thr_personal_a" }, { revealChat: true,historyThreadId:"thr_personal_a" }]);
     expect(openedInMain).toEqual([]);
 
     // 3. Dismissed notice notifies desktop read sync without opening any window.
@@ -1473,6 +1477,14 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
     const hist=await history(owner,PERSONAL_ASSISTANT_ID,a.first,"conversation") as import("../src/shared/assistant-topic-activity").TopicSidebarHistory;
     expect(hist.session).toMatchObject({threadId:a.first,state:"retired"});
     expect(service.store.state.currentThreadId).toBe(selectionBefore);
+    const sessionsBefore=service.store.state.sessions.map(s=>s.threadId);
+    const draftBefore=service.store.state.draft;
+    await handlers.get(M.newSession)!(owner,PERSONAL_ASSISTANT_ID);
+    expect(service.store.state.currentThreadId).toBe(selectionBefore);
+    expect(service.store.state.primaryDesktopThreadId).toBe(selectionBefore);
+    expect(service.store.state.sessions.map(s=>s.threadId)).toEqual(sessionsBefore);
+    expect(service.store.state.draft).toBe(draftBefore);
+    await expect(Promise.resolve(handlers.get(M.selectSession)!(owner,a.first,PERSONAL_ASSISTANT_ID))).rejects.toThrow("活动");
     await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,a.first,"conversation"))).rejects.toThrow("不可打开");
     store.revokeScopePrincipal(a.auth.scopeId,a.auth.principalId);
     expect((await view()).topics.map(t=>t.title)).toEqual(["另一项工作"]);
@@ -1527,8 +1539,23 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
     expect((await workView()).topics.map(t=>t.title)).toEqual(["飞书本人活动"]);
     expect((await workView()).topics[0]?.sessions[0]).toMatchObject({threadId:mine.thread,platform:"feishu"});
     const workSelected=w.service.store.state.currentThreadId;
+    const v2=w.service["deps"].conversations.conversationV2();
+    for(const who of ["owner","other"]){
+      const id="mori-user-history-"+who,run="mori-run-history-"+who,now=new Date().toISOString();
+      v2.sendMessage({principalId:"mori-assistant",conversationId:mine.thread,clientCommandId:id,messageId:id,turnId:run,text:who==="owner"?"已授权本人的历史请求":"PRIVATE FOREIGN HISTORY"});
+      w.service.store.state.sourceByMessage[id]="feishu";
+      w.service.store.state.imMessageMetaByMessage??={};
+      w.service.store.state.imMessageMetaByMessage[id]={platform:"feishu",channelId,chatType:"group",chatId:"fixture-group",
+        senderIsOwner:who==="owner",senderPlatformId:who==="owner"?"paired-owner":"same-group-member",senderDisplayName:who};
+      const e={conversationId:mine.thread,runId:run,turnId:run,occurredAt:new Date(Date.now()+1).toISOString()};
+      v2.appendRuntime({...e,eventId:crypto.randomUUID(),type:"run.started",payload:{status:"running"}});
+      v2.appendRuntime({...e,eventId:crypto.randomUUID(),type:"message.created",messageId:"answer-"+who,payload:{role:"assistant",channel:"answer",status:"final",body:who==="owner"?"已授权本人的历史回复":"PRIVATE FOREIGN REPLY"}});
+      v2.appendRuntime({...e,eventId:crypto.randomUUID(),type:"run.completed",payload:{status:"completed"}});
+    }
     const workHistory=await history(owner,work.id,mine.thread,"conversation") as import("../src/shared/assistant-topic-activity").TopicSidebarHistory;
     expect(workHistory.session.threadId).toBe(mine.thread);
+    expect(workHistory.messages.map(m=>m.body)).toEqual(["已授权本人的历史请求","已授权本人的历史回复"]);
+    expect(JSON.stringify(workHistory)).not.toContain("PRIVATE FOREIGN");
     expect(w.service.store.state.currentThreadId).toBe(workSelected);
     await expect(Promise.resolve(history(owner,work.id,other.thread,"conversation"))).rejects.toThrow("不可查看");
     await op.toggleChannel({channelId,enabled:false});

@@ -972,10 +972,21 @@ export class MoriAssistantService {
   primaryDesktopThreadId(): string | undefined {
     const state=this.store.state;
     if(state.primaryDesktopThreadId&&this.isDesktopThread(state.primaryDesktopThreadId))return state.primaryDesktopThreadId;
-    const eligible=(id:string)=>this.isDesktopThread(id)&&
-      (!this.topicStore?.topicSessionByThread(id)||this.topicStore.topicSessionByThread(id)?.state==="current");
-    if(state.currentThreadId&&eligible(state.currentThreadId))return state.currentThreadId;
+    const eligible=(id:string)=>{
+      if(!this.isDesktopThread(id))return false;
+      const binding=this.topicStore?.topicSessionByThread(id);
+      const scope=binding?this.topicStore?.getTopicScopeForThread(id):undefined;
+      // An allocator-created physical Topic context is not a new user entry.
+      // Existing original root threads remain valid anchors after rotation.
+      return !binding || scope?.platform==="desktop"&&scope.channelId===this.assistantId&&scope.threadKey===id;
+    };
+    if(state.currentThreadId){
+      if(eligible(state.currentThreadId))return state.currentThreadId;
+      const original=this.topicStore?.getTopicScopeForThread(state.currentThreadId);
+      if(original?.platform==="desktop"&&original.channelId===this.assistantId&&eligible(original.threadKey))return original.threadKey;
+    }
     return this.desktopSessions().find(s=>eligible(s.threadId))?.threadId;
+
   }
 
   async openMainDesktopConversation(): Promise<void> {
@@ -4591,7 +4602,8 @@ export class MoriAssistantService {
         const projected=visible.map(item=>{
           const facts=store.readExecutionFacts(item.id,topic.id,auth).filter(f=>f.specRevision===item.specRevision&&!f.superseded).map(f=>f.state);
           const runtime=this.readDesktopWorkItemRuntime(auth,topic.id,item.id),dates=store.readWorkActivityDates(item.id,topic.id,auth);
-          const stage=workActivityStage(item,facts,runtime);
+          const stage=(facts.includes("unknown")||runtime.inputStatus==="unknown")&&item.businessState!=="legacy_closed"?
+            "reconcile":workActivityStage(item,facts,runtime);
           const settled=["accepted","cancelled","legacy_closed"].includes(item.businessState)&&
             ["done","stopped","historical"].includes(stage)&&runtime.inputStatus!=="unknown"&&!runtime.stopPending&&
             !facts.some(f=>["unknown","running","queued","blocked","interrupted"].includes(f));

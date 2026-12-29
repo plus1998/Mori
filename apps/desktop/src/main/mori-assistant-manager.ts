@@ -1795,8 +1795,9 @@ export class MoriAssistantManager {
     this.handle(M.selectSession, async (id: unknown, assistantId?: unknown) => {
       const inst = this.requireInstance(typeof assistantId === "string" ? assistantId : undefined);
       const threadId = String(id);
-      if(inst.service.topicStore&&inst.service.isDesktopThread(threadId)){
-        if(inst.service.primaryDesktopThreadId()!==threadId)throw Error("请在活动中查看原会话。");
+      if(inst.service.topicStore){
+        if(!inst.service.isDesktopThread(threadId)||inst.service.primaryDesktopThreadId()!==threadId)
+          throw Error("请在活动中查看原会话。");
         await inst.service.openMainDesktopConversation();
       }else await inst.service.selectSession(threadId);
       this.deps.personalHostExtras?.onSessionSelected?.(inst.id, threadId);

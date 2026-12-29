@@ -83,8 +83,8 @@ async function seedCards() {
   const v2=conv.conversationV2();
   for(let i=1;i<=35;i++){
     const suffix=String(i).padStart(2,"0"),id="history-user-"+suffix,run="history-run-"+suffix;
-    const at=new Date(Date.UTC(2024,0,1,0,i)).toISOString();
     v2.sendMessage({principalId:"mori-assistant",conversationId:otherHistoryId,clientCommandId:id,messageId:id,turnId:run,text:"历史原请求 "+suffix});
+    const at=new Date().toISOString();
     const event={conversationId:otherHistoryId,runId:run,turnId:run,occurredAt:at};
     v2.appendRuntime({...event,eventId:randomUUID(),type:"run.started",payload:{status:"running"}});
     v2.appendRuntime({...event,eventId:randomUUID(),type:"message.finalized",messageId:id,payload:{status:"final"}});

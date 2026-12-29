@@ -228,8 +228,12 @@ export class MoriAssistantHost {
       return this.service.escalateFollowUp(req.followUpId, req.expectedContentVersion);
     });
     handle(C.draft, (value) => this.service.setDraft(value));
-    handle(C.newSession, () => this.service.newSession());
-    handle(C.selectSession, (id: string) => this.service.selectSession(id));
+    handle(C.newSession, () => this.service.openMainDesktopConversation());
+    handle(C.openMainConversation, () => this.service.openMainDesktopConversation());
+    handle(C.selectSession, (id:string)=>{
+      if(this.service.primaryDesktopThreadId()!==id)throw Error("请在活动中查看原会话。");
+      return this.service.openMainDesktopConversation();
+    });
     handle(C.respond, (request: { id: string; answer: string }) =>
       this.service.respond(request.id, request.answer),
     );

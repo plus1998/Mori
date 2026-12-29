@@ -478,7 +478,6 @@ const api = {
   moriAssistantFollowUpEscalate(request: MoriQueueControl): Promise<void> { return ipcRenderer.invoke(MORI.followUpEscalate, request); },
   moriAssistantSetDraft(text: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.draft, text, assistantId); },
   moriAssistantOpenMainConversation(assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.openMainConversation, assistantId); },
-  moriAssistantSelectSession(id: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.selectSession, id, assistantId); },
   moriAssistantRespond(id: string, answer: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.respond, { id, answer, ...(assistantId ? { assistantId } : {}) }); },
   moriAssistantVaultList(assistantId?: string): Promise<import("../shared/mori-vault").MoriVaultEntryPublic[]> { return ipcRenderer.invoke(MORI.vaultList, assistantId); },
   moriAssistantVaultReveal(id: string, assistantId?: string): Promise<{ id: string; value: string }> { return ipcRenderer.invoke(MORI.vaultReveal, id, assistantId); },
