@@ -26,10 +26,10 @@ Sources: `apps/desktop/src/main/mori-assistant-manager.ts`, `apps/desktop/src/ma
   - Uses a custom redacted logger so SDK / Axios exceptions never leak secrets;
   - Keeps `@larksuiteoapi/node-sdk` external in the main-process bundle.
 
-## 3. Triage, identity boundaries & dispatch loop
+## 3. Durable intake, topics & execution
 
-- **First-stage triage**: Configurable triage engine (with Dry-Run / Replay Diff) enforcing principal roles (`owner` / `trusted` / `colleague` / `guest`).
-- **Background delegation**: Work assistants can coordinate background helper instances and accept completed results. Follow-up items support scheduled checks and send reminders back on the originating channel.
+- **Durable intake and authority**: Validate the app, target, sender and effective permissions, then register messages idempotently. JEV provides relevance, urgency and correction hints rather than making dispatch decisions. A writable session has one active turn; unsupported or rejected mid-turn input remains queued.
+- **Topics and work items**: The assistant coordinates scoped topics and work items over the shared session message bus. Background work inherits the assistant’s resolved model and harness. The user sees progress, decisions, verification and results rather than separate worker profiles. Native completion is not business acceptance; scheduled results preserve their original authorized return address.
 - **Isolated knowledge base**: Each assistant owns an isolated local knowledge base and Markdown directory; queries read the local copy first, with explicit refresh, remote version checks, and write-back approval.
 
 ## 4. Source entry points
@@ -41,3 +41,5 @@ Sources: `apps/desktop/src/main/mori-assistant-manager.ts`, `apps/desktop/src/ma
 - `apps/desktop/src/main/operator-knowledge-service.ts`: isolated knowledge base search and maintenance
 - `apps/desktop/src/main/feishu-im-adapter.ts` / `feishu-rooms.ts`: Feishu long connections, redacted logging, and group rooms
 - `apps/desktop/src/main/operator-colleague-agent.ts` / `inbound-image.ts`: colleague delegation and inbound image handling
+
+See the [Topic migration runbook (Chinese)](assistant-topic-migration.md) for rehearsals and rollback boundaries. The earlier triage design is historical.
