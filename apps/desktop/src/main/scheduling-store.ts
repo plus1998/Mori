@@ -46,6 +46,23 @@ export class SchedulingStore {
   list(): ScheduleDefinition[] {
     return (this.db.prepare("SELECT data FROM schedule_definitions ORDER BY rowid DESC").all() as JsonRow[]).map(row => JSON.parse(row.data));
   }
+  /** A removal must not silently orphan future work or an uncertain receipt addressed to this assistant. */
+  hasUnresolvedAssistantSchedules(threadIds: readonly string[]): boolean {
+    if(!threadIds.length)return false;
+    const ids=JSON.stringify(threadIds);
+    return Boolean(this.db.prepare(`
+      SELECT 1 FROM schedule_definitions
+        WHERE enabled=1 AND next_run_at IS NOT NULL
+          AND json_extract(data,'$.kind') IN ('assistant_action','session_message')
+          AND json_extract(data,'$.threadId') IN (SELECT value FROM json_each(?))
+      UNION ALL
+      SELECT 1 FROM schedule_occurrences
+        WHERE status IN ('pending','dispatching','running','waiting_user','unknown')
+          AND json_extract(data,'$.definition.kind') IN ('assistant_action','session_message')
+          AND json_extract(data,'$.definition.threadId') IN (SELECT value FROM json_each(?))
+      LIMIT 1
+    `).get(ids,ids));
+  }
   /** Include claimed one-shots and manual runs even after their definition is paused or removed. */
   hasWorkRequiringAwake(): boolean {
     return Boolean(this.db.prepare(`

@@ -293,7 +293,7 @@ export function MoriHeaderAssistantSwitcher({
 export function MoriRemoveAssistantAction({assistant,onRemove}:{assistant:AssistantProfileSummary;onRemove:()=>void}) {
   const personal=assistant.kind==="personal";
   const blocked=personal || assistant.removalBlocked!==false || assistant.status==="running" || assistant.status==="waiting" || (assistant.pendingApprovalCount??0)>0;
-  const hint=personal ? "内置个人助理不可移除。" : blocked ? "仍有运行、排队、待确认或待核对的工作，暂不能移除。" : "仅从助理列表移除，本地资料会保留。";
+  const hint=personal ? "内置个人助理不可移除。" : blocked ? "仍有运行、排队、待确认、待核对或后续跟进，暂不能移除。" : "仅从助理列表移除，本地资料会保留。";
   const hintId=useId();
   return <div className="mori-customization-remove">
     <button type="button" className="mori-customization-remove-button" aria-haspopup="dialog" aria-describedby={hintId}
@@ -492,7 +492,7 @@ export function MoriAssistantSidebar({
                 className={`mori-sidebar-tab${selected ? " is-active" : ""}`}
                 onClick={() => onSelectTab(tab.id)}
               >
-                <span>{tab.id === "topics" ? i18n.t("moriSidebar.topics") : moriOperatorUiText(tab.label)}</span>
+                <span>{tab.id === "topics" ? i18n.t("moriSidebar.topics") : tab.id === "followups" ? i18n.t("moriSidebar.followups") : moriOperatorUiText(tab.label)}</span>
               </button>
             );
           })}

@@ -1314,7 +1314,7 @@ export class MoriAssistantManager {
   private hasUnresolvedAssistantWork(inst: ManagedAssistantInstance): boolean {
     const store=inst.operator.store;
     try {
-      return Boolean(inst.service.removalBlocked || store.listRequestCards(1,"pending_owner").length ||
+      return Boolean(inst.service.removalBlocked || store.hasUnresolvedScheduledWorkItem() || store.listRequestCards(1,"pending_owner").length ||
         store.listOutboxByStatus(["pending","sending","unknown"],1).length ||
         store.listDispatchJobsByStatus(["awaiting_reply_review"]).length ||
         store.listMemoryProposals({status:"pending_owner",limit:1}).length ||

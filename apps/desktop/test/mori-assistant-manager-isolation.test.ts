@@ -1595,6 +1595,11 @@ test("assistant management refuses removing a work assistant with an existing ac
     const idle=await manager.createWorkAssistant({name:"待审批的闲置助理",templateId:"developer"});
     const idleInstance=manager.requireInstance(idle.id);
     expect(manager.listSummaries().find(a=>a.id===idle.id)?.removalBlocked).toBe(false);
+    const future=idleInstance.operator.store.saveWorkItem({title:"已安排后续",nextFollowUpAt:"2099-12-01T01:00:00.000Z",visibilityScope:"owner_only",notifyChannel:"desktop"});
+    expect(manager.listSummaries().find(a=>a.id===idle.id)?.removalBlocked).toBe(true);
+    await expect(Promise.resolve(remove(owner,{assistantId:idle.id,deleteData:false}))).rejects.toThrow("仍有运行");
+    idleInstance.operator.store.saveWorkItem({id:future.id,expectedRevision:future.revision,nextFollowUpAt:null});
+    expect(manager.listSummaries().find(a=>a.id===idle.id)?.removalBlocked).toBe(false);
     idleInstance.operator.store.saveMemoryProposal({
       id:"fixture-removal-review",type:"fact",visibilityScope:"owner_only",title:"需要确认记忆",content:"纯合成记忆",importance:.5,pinned:false,
       proposalKind:"ordinary",reason:"等待确认",status:"pending_owner",createdAt:now,updatedAt:now});
@@ -1920,6 +1925,9 @@ test("owner follow-up IPC lists only persisted original-scope work, updates futu
     };
     const scheduled=svc.create({kind:"assistant_action",name:"原定时提醒",prompt:"检查提醒",requestId:"synthetic-schedule",
       threadId:follow.threadId,action:{type:"reminder"},notification:{channel:"desktop"},trigger:{type:"at",at:future}});
+    expect(schedules.hasUnresolvedAssistantSchedules([follow.threadId])).toBe(true);
+    expect(schedules.hasUnresolvedAssistantSchedules([ambient.threadId])).toBe(false);
+    expect(manager.listSummaries().find(a=>a.id===inst.id)?.removalBlocked).toBe(true);
     let rows=await list(owner,inst.id) as Row[];
     expect(rows.map(r=>r.title).sort()).toEqual(["原定时提醒","合法旧跟进","真实跟进"].sort());
     const get=(id:string)=>rows.find(r=>r.id===id)!;
@@ -1943,6 +1951,7 @@ test("owner follow-up IPC lists only persisted original-scope work, updates futu
     expect(get(follow.item.id)).toMatchObject({group:"history",canCancel:false,canReschedule:false});
     await act(owner,inst.id,cmd(get(scheduled.id),"cancel"));
     expect(schedules.get(scheduled.id)).toBeUndefined();
+    expect(schedules.hasUnresolvedAssistantSchedules([follow.threadId])).toBe(false);
     expect(service.store.state.currentThreadId).toBe(ambient.threadId);
   }finally{await manager.close();fs.rmSync(dir,{recursive:true,force:true});}
 });

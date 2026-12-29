@@ -275,6 +275,7 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   await page.getByRole("option",{name:"English",exact:true}).click();
   await expect(page.locator("html")).toHaveAttribute("lang","en-US");
   await nav.getByRole("button",{name:"Back",exact:true}).click();
+  await expect(sidebar.getByRole("tab",{name:"Follow-ups",exact:true})).toBeVisible();
   await sidebar.getByRole("tab",{name:"Customize",exact:true}).click();
   const englishGeometry=await inspectMenu(zhPersonal,"en-US","customization-personal-english");
   await sidebar.getByRole("button",{name:"Message rules",exact:true}).click();

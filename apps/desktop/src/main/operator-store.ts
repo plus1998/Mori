@@ -3921,6 +3921,16 @@ export class OperatorStore {
 
   /** Historical tracker records with no current Topic and no external target.
    * Never filter the normal bounded 200-row catalogue after reading it. */
+  hasUnresolvedScheduledWorkItem():boolean {
+    // A future arrangement is an unresolved obligation, even when the worker is idle.
+    // This is a scoped assistant DB, not a global catalogue; query existence directly.
+    return Boolean(this.db.prepare(`
+      SELECT 1 FROM assistant_work_items WHERE next_follow_up_at IS NOT NULL
+        AND status NOT IN ('done','cancelled')
+        AND COALESCE(topic_business_state,'')<>'legacy_closed'
+      LIMIT 1`).get());
+  }
+
   listLegacyLocalFollowUps():AssistantWorkItemRecord[]{
     return (this.db.prepare(`${WORK_ITEM_SELECT_WITH_LOG_SUMMARY}
       WHERE w.topic_id IS NULL AND w.notify_channel='desktop' AND w.notify_target_json IS NULL

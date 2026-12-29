@@ -409,7 +409,7 @@ function MoriAssistantRemovalDialog({assistant,onClose,onRemoved}:{
       const current=list.find(a=>a.id===assistant.id);
       if(active!==assistant.id||!current||current.kind!=="work")throw Error(moriOperatorUiText("当前助理已改变，请重新打开。"));
       if(current.removalBlocked!==false||current.status==="running"||current.status==="waiting"||(current.pendingApprovalCount??0)>0)
-        throw Error(moriOperatorUiText("仍有运行、排队、待确认或待核对的工作，暂不能移除。"));
+        throw Error(moriOperatorUiText("仍有运行、排队、待确认、待核对或后续跟进，暂不能移除。"));
       const outcome=await api.moriAssistantsDelete({assistantId:assistant.id,deleteData:false});
       if(!outcome.deleted)throw Error(moriOperatorUiText("未能移除助理，请重试。"));
       onRemoved(outcome.activeAssistantId);

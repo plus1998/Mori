@@ -236,9 +236,13 @@ async function seedCards() {
   const unresolved=op.createTopicWorkItem({topicId:unknownTopic.id,title:"核对未确认结果",objective:"不可假装完成",auth:otherAuth,sourceKey:"unknown",actionKey:"create"});
   const unknownFact={itemId:unresolved.id,topicId:unknownTopic.id,specRevision:1,attempt:"one",executionKey:"fixture-uncertain",auth:otherAuth};
   topics.registerExecution({...unknownFact,execution:{key:unknownFact.executionKey,status:"queued"}});
+  topics.updateWorkFollowUp({itemId:unresolved.id,topicId:unknownTopic.id,expectedRevision:op.getWorkItem(unresolved.id)!.revision,expectedSpecRevision:unresolved.specRevision,
+    nextFollowUpAt:"2099-12-28T03:00:00.000Z",sourceKey:"unknown-schedule",actionKey:"schedule",auth:otherAuth});
   topics.recordExecution({...unknownFact,state:"unknown"});
+  const legacy=op.saveWorkItem({title:"原历史跟进记录",objective:"原本地旧记录",nextFollowUpAt:"2099-12-26T03:00:00.000Z",notifyChannel:"desktop",visibilityScope:"owner_only"});
+  for(let i=1;i<=6;i++)op.saveWorkItem({title:`已关闭旧跟进 ${i}`,objective:"保留已有本地记录",status:"done",notifyChannel:"desktop",visibilityScope:"owner_only"});
   db.close();
-  return { selected, target, source, subscription, sqlite,pendingReview,oldActive };
+  return { selected, target, source, subscription, sqlite,pendingReview,oldActive,legacy };
 }
 const cards = nativeRounds ? undefined : await seedCards();
 const groupFixture=workGroupMode?await seedWorkGroupFixture(profile,home):undefined;
@@ -466,7 +470,7 @@ try {
   } else if (nativeRounds) {
     await runNativeTopicScenario(page, root, profile, await allocatePort(), projectOrigin,modelComposer);
   } else {
-    const { selected, target, source, subscription, sqlite,pendingReview,oldActive } = cards!;
+    const { selected, target, source, subscription, sqlite,pendingReview,oldActive,legacy } = cards!;
     const sidebar=page.locator(".mori-codex-sidebar");
     if(!await sidebar.isVisible())await page.getByRole("button",{name:"打开工作区卡片"}).click();
     await expect(sidebar.getByRole("tab",{name:"活动",exact:true})).toBeVisible();
@@ -502,6 +506,97 @@ try {
     await sleep(350);
     await sidebar.getByRole("tab",{name:"活动",exact:true}).click();
     await expect.poll(()=>sidebar.locator(".mori-sidebar-body").evaluate(e=>e.scrollTop)).toBe(0);
+    // An actual reminder stays tied to the original conversation and is far in the future.
+    const schedule=await page.evaluate(threadId=>window.eco!.createSchedule({
+      kind:"assistant_action",name:"原定时提醒",prompt:"合成隔离提醒",requestId:"followups-gui-fixture",
+      threadId,action:{type:"reminder"},notification:{channel:"desktop"},trigger:{type:"at",at:"2099-12-25T03:00:00.000Z"},
+    }),threadId);
+    const followups=sidebar.getByRole("tab",{name:"跟进",exact:true});
+    await expect(followups).toBeVisible();
+    const followFeed=await page.locator(".mori-messages").elementHandle();
+    const followComposer=await page.locator(".mori-composer-wrap").elementHandle();
+    const followBefore=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
+    await followups.click();
+    const followPanel=sidebar.getByRole("tabpanel",{name:"跟进",exact:true});
+    const followRow=(name:string)=>followPanel.locator(".mori-followup-row").filter({has:page.getByText(name,{exact:true})});
+    await expect(followRow("独立采购后续安排")).toBeVisible();
+    await expect(followRow("核对车票费用")).toBeVisible();
+    await expect(followRow("核对未确认结果")).toContainText("待核对");
+    await expect(followRow("准备备选路线")).toHaveCount(0);
+    await expect(followRow("原定时提醒")).toBeVisible();
+    await expect(followRow("原历史跟进记录")).toBeVisible();
+    await page.screenshot({path:path.join(root,"followups-sidebar.png")});
+    const newTime="2099-12-29T10:30";
+    const newAbsolute=new Date(newTime).toISOString();
+    await followRow("独立采购后续安排").click();
+    let followDialog=page.getByRole("dialog",{name:"独立采购后续安排",exact:true});
+    await expect(followDialog.getByText("执行中",{exact:true})).toBeVisible();
+    await followDialog.getByRole("button",{name:"调整跟进时间",exact:true}).click();
+    await followDialog.locator('input[type="datetime-local"]').fill(newTime);
+    await followDialog.getByRole("button",{name:"确认",exact:true}).click();
+    await expect.poll(()=>{
+      const db=new DatabaseSync(sqlite,{readOnly:true});
+      try { return db.prepare("SELECT next_follow_up_at FROM assistant_work_items WHERE id=?").get(oldActive.id)?.next_follow_up_at; }
+      finally { db.close(); }
+    }).toBe(newAbsolute);
+    await expect(followDialog.getByRole("button",{name:"取消后续跟进",exact:true})).toBeVisible();
+    await page.screenshot({path:path.join(root,"followups-topic-reschedule.png")});
+    await followDialog.getByRole("button",{name:"取消后续跟进",exact:true}).click();
+    await followDialog.getByRole("button",{name:"确认",exact:true}).click();
+    await expect.poll(()=>{
+      const db=new DatabaseSync(sqlite,{readOnly:true});
+      try { return db.prepare("SELECT next_follow_up_at FROM assistant_work_items WHERE id=?").get(oldActive.id)?.next_follow_up_at; }
+      finally { db.close(); }
+    }).toBeNull();
+    await expect(followDialog.getByText(/执行中.*无后续安排/)).toBeVisible();
+    await followDialog.getByRole("button",{name:"关闭",exact:true}).click();
+    await expect(followRow("独立采购后续安排")).toHaveCount(0);
+    await followPanel.locator("button.mori-followup-group-title").filter({hasText:"历史跟进"}).click();
+    await expect(followRow("独立采购后续安排")).toBeVisible();
+    await expect(followRow("已关闭旧跟进 1")).toContainText("历史已关闭");
+    await page.screenshot({path:path.join(root,"followups-history.png")});
+    await followRow("原定时提醒").click();
+    followDialog=page.getByRole("dialog",{name:"原定时提醒",exact:true});
+    await followDialog.getByRole("button",{name:"调整跟进时间",exact:true}).click();
+    await followDialog.locator('input[type="datetime-local"]').fill(newTime);
+    await followDialog.getByRole("button",{name:"确认",exact:true}).click();
+    await expect.poll(async()=>page.evaluate(async id=>(await window.eco!.listSchedules()).schedules.find(s=>s.id===id)?.nextRunAt,schedule.id)).toBe(newAbsolute);
+    await expect(followDialog.getByRole("button",{name:"取消后续跟进",exact:true})).toBeVisible();
+    await followDialog.getByRole("button",{name:"取消后续跟进",exact:true}).click();
+    await followDialog.getByRole("button",{name:"确认",exact:true}).click();
+    await expect.poll(async()=>page.evaluate(async id=>(await window.eco!.listSchedules()).schedules.some(s=>s.id===id),schedule.id)).toBe(false);
+    await followDialog.getByRole("button",{name:"关闭",exact:true}).click();
+    await followRow("原历史跟进记录").click();
+    followDialog=page.getByRole("dialog",{name:"原历史跟进记录",exact:true});
+    await followDialog.getByRole("button",{name:"编辑跟进记录",exact:true}).click();
+    await followDialog.getByRole("textbox",{name:"标题",exact:true}).fill("已编辑原历史跟进");
+    await followDialog.getByRole("button",{name:"确认",exact:true}).click();
+    await expect.poll(()=>{
+      const db=new DatabaseSync(sqlite,{readOnly:true});
+      try { return db.prepare("SELECT title FROM assistant_work_items WHERE id=?").get(legacy.id)?.title; }
+      finally { db.close(); }
+    }).toBe("已编辑原历史跟进");
+    const editedFollowDialog=page.getByRole("dialog",{name:"已编辑原历史跟进",exact:true});
+    await expect(editedFollowDialog).toBeVisible();
+    await editedFollowDialog.getByRole("button",{name:"关闭",exact:true}).click();
+    expect(await followFeed!.evaluate(e=>e.isConnected&&document.querySelector(".mori-messages")===e)).toBe(true);
+    expect(await followComposer!.evaluate(e=>e.isConnected&&document.querySelector(".mori-composer-wrap")===e)).toBe(true);
+    const followAfter=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
+    expect(followAfter.currentThreadId).toBe(followBefore.currentThreadId);
+    expect(followAfter.draft).toBe(followBefore.draft);
+    // The same pinned header protects the real follow-up content at compact height.
+    await testApp.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.setContentSize(540,620));
+    await sleep(350);
+    const followGeometry=await assertSidebarHeaderPinned(page,followPanel.locator(".mori-followup-row").last(),root,"followups-pinned-540.png");
+    await testApp.evaluate(({BrowserWindow},size)=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.setContentSize(size[0]!,size[1]!),originalSize);
+    await sleep(350);
+    await sidebar.getByRole("tab",{name:"活动",exact:true}).click();
+    await expect.poll(()=>sidebar.locator(".mori-sidebar-body").evaluate(e=>e.scrollTop)).toBe(0);
+    await fs.writeFile(path.join(root,"followups-reconciliation.json"),JSON.stringify({
+      topicRescheduled:true,topicNextCancelled:true,topicStillRunning:true,historyPreserved:true,
+      actualSchedulerRescheduled:true,actualScheduleCancelled:true,legacyRecordEdited:true,unknownNotCompleted:true,ordinaryNotFollowup:true,
+      mainFeedAndComposerSameNodes:true,primaryUnchanged:true,followGeometry
+    },null,2));
     const pending=sidebar.getByRole("region",{name:"待处理",exact:true});
     await fs.writeFile(path.join(root,"sidebar-fixed-header-reconciliation.json"),JSON.stringify(fixedHeaderGeometry,null,2));
     const beforePending=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
@@ -547,10 +642,10 @@ try {
     await sidebar.getByRole("button",{name:/独立采购后续安排.*执行中/}).click();
     const oldScopeDialog=page.getByRole("dialog",{name:"独立采购后续安排",exact:true});
     await expect(oldScopeDialog.getByText("执行中",{exact:true})).toBeVisible();
-    await expect(oldScopeDialog.getByRole("button",{name:"取消后续跟进",exact:true})).toBeVisible();
+    // The follow-up tab already cancelled this future arrangement; the activity detail
+    // still has the same legitimate execution and can move/revise/append.
+    await expect(oldScopeDialog.getByRole("button",{name:"取消后续跟进",exact:true})).toHaveCount(0);
     await expect(oldScopeDialog.getByRole("button",{name:/更正所属话题|更正所属活动|转移事项/})).toBeEnabled();
-    await oldScopeDialog.getByRole("button",{name:"取消后续跟进",exact:true}).click();
-    await oldScopeDialog.getByRole("button",{name:"确认",exact:true}).click();
     await expect.poll(()=>{
       const db=new DatabaseSync(sqlite,{readOnly:true});
       try{return db.prepare("SELECT next_follow_up_at FROM assistant_work_items WHERE id=?").get(oldActive.id)?.next_follow_up_at;}

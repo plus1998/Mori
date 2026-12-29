@@ -1411,6 +1411,7 @@ export class MoriAssistantService {
   /** Removing a registry entry must not silently cancel a live native or queued user task. */
   get removalBlocked(): boolean {
     if(this.executionRouteLocked||this.isWaitingForInput||this.inbox?.listPending(1).length)return true;
+    if(this.deps.schedules.hasUnresolvedAssistantSchedules(this.store.state.sessions.map(session=>session.threadId)))return true;
     const projects=this.store.state.topicProjectExecutions??{};
     const nativeIds=new Set([...this.store.state.taskIds,...Object.keys(projects)]);
     for(const id of nativeIds){
