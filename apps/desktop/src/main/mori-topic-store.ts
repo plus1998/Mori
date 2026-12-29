@@ -1397,10 +1397,15 @@ export class MoriTopicStore {
       return this.mapWork(this.workRow(input.itemId, input.toTopicId, input.auth));
     });
   }
-  catalog(scopeId: string, auth: TopicAuthority): TopicCatalogEntry[] {
+  catalog(
+    scopeId: string,
+    auth: TopicAuthority,
+    verifyLive?: (auth: TopicAuthority) => boolean,
+  ): TopicCatalogEntry[] {
     return this.listTopics(scopeId, auth).map((topic) => ({
       topic,
       items: this.listWorkItems(topic.id, auth),
+      ...(verifyLive ? { sharedSummaries: this.listTopicSharedSummaries(topic.id, auth, verifyLive) } : {}),
     }));
   }
   mutateWorkItem(input: {

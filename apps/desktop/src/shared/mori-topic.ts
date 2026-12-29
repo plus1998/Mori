@@ -136,6 +136,7 @@ export interface TopicReplySubscription {
 export interface TopicCatalogEntry {
   topic: TopicRecord;
   items: TopicWorkItem[];
+  sharedSummaries?: Array<{ shareId: string; summary: string; state: TopicShareGrant["state"] }>;
 }
 
 /** A host-confirmed, material-limited cross-scope publication. Never grants raw
