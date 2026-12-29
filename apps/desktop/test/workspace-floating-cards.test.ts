@@ -24,11 +24,12 @@ function label(role: ComposerAgentModelLabel["role"], main = false): ComposerAge
   };
 }
 
-test("config sections expand by default for at most two items", () => {
+test("config sections expand by default for at most three items", () => {
   expect(defaultConfigSectionExpanded(0)).toBe(true);
   expect(defaultConfigSectionExpanded(1)).toBe(true);
   expect(defaultConfigSectionExpanded(2)).toBe(true);
-  expect(defaultConfigSectionExpanded(3)).toBe(false);
+  expect(defaultConfigSectionExpanded(3)).toBe(true);
+  expect(defaultConfigSectionExpanded(4)).toBe(false);
 });
 
 test("agent orchestration switches remain editable for an editable active thread", () => {
@@ -49,8 +50,8 @@ test("agent orchestration switches remain editable for an editable active thread
   expect(markup).not.toMatch(/role="switch"[^>]*disabled/);
 });
 
-test("agent orchestration defaults collapsed when more than two subagents", () => {
-  const markup = renderToStaticMarkup(
+test("agent orchestration defaults expanded for three subagents and collapsed for four", () => {
+  const threeMarkup = renderToStaticMarkup(
     createElement(WorkspaceFloatingCards, {
       hasActiveThread: true,
       agentModelLabels: [label("explore"), label("coder"), label("reviewer")],
@@ -60,9 +61,36 @@ test("agent orchestration defaults collapsed when more than two subagents", () =
     }),
   );
 
-  expect(markup).toContain('aria-controls="workspace-agents-body"');
-  expect(markup).toContain('aria-expanded="false"');
-  expect(markup).not.toContain('id="workspace-agents-body"');
+  expect(threeMarkup).toContain('aria-controls="workspace-agents-body"');
+  expect(threeMarkup).toContain('aria-expanded="true"');
+  expect(threeMarkup).toContain('id="workspace-agents-body"');
+
+  const fourMarkup = renderToStaticMarkup(
+    createElement(WorkspaceFloatingCards, {
+      hasActiveThread: true,
+      agentModelLabels: [label("explore"), label("coder"), label("reviewer"), label("tester")],
+      subagentEnabled: { ...settings, coder: true },
+      canEditComposerConfig: true,
+      onToggleComposerSubagent: () => {},
+    }),
+  );
+
+  expect(fourMarkup).toContain('aria-controls="workspace-agents-body"');
+  expect(fourMarkup).toContain('aria-expanded="false"');
+  expect(fourMarkup).not.toContain('id="workspace-agents-body"');
+});
+
+test("agy builtin reference expands by default when count is at most three", () => {
+  const markup = renderToStaticMarkup(
+    createElement(WorkspaceFloatingCards, {
+      hasActiveThread: true,
+      showAntigravityBuiltinReference: true,
+    }),
+  );
+
+  expect(markup).toContain('aria-controls="workspace-agy-agents-body"');
+  expect(markup).toContain('aria-expanded="true"');
+  expect(markup).toContain('id="workspace-agy-agents-body"');
 });
 
 test("agent orchestration is hidden when the snapshot only has the main agent", () => {

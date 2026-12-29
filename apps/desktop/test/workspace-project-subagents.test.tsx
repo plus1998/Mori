@@ -91,3 +91,40 @@ test("Claude picker keeps separate switches for built-in and custom roles", () =
   expect(output).toContain("在本轮点名「Explore」");
   expect(output).toContain("在本轮点名「Review」");
 });
+
+test("project subagents card collapses by default while loading or with more than three enabled roles", () => {
+  const loadingOutput = renderLocalized(<WorkspaceFloatingCards hasActiveThread projectSubagents={{}} />, "zh-CN");
+  expect(loadingOutput).toContain('aria-controls="workspace-agents-body"');
+  expect(loadingOutput).toContain('aria-expanded="false"');
+  expect(loadingOutput).not.toContain('id="workspace-agents-body"');
+
+  const fourRoles: ProjectSubagentSettingsView = {
+    ...fixture,
+    roles: [
+      { roleId: "r1", enabled: true, selection: { mode: "follow-main" } },
+      { roleId: "r2", enabled: true, selection: { mode: "follow-main" } },
+      { roleId: "r3", enabled: true, selection: { mode: "follow-main" } },
+      { roleId: "r4", enabled: true, selection: { mode: "follow-main" } },
+    ],
+    definitions: [
+      { roleId: "r1", agentKey: "r1", name: "R1", templateId: "r1", source: "mori" },
+      { roleId: "r2", agentKey: "r2", name: "R2", templateId: "r2", source: "mori" },
+      { roleId: "r3", agentKey: "r3", name: "R3", templateId: "r3", source: "mori" },
+      { roleId: "r4", agentKey: "r4", name: "R4", templateId: "r4", source: "mori" },
+    ],
+  };
+  const fourOutput = renderLocalized(<WorkspaceFloatingCards hasActiveThread projectSubagents={{ view: fourRoles }} />, "zh-CN");
+  expect(fourOutput).toContain('aria-controls="workspace-agents-body"');
+  expect(fourOutput).toContain('aria-expanded="false"');
+  expect(fourOutput).not.toContain('id="workspace-agents-body"');
+
+  const threeRoles: ProjectSubagentSettingsView = {
+    ...fourRoles,
+    roles: fourRoles.roles.slice(0, 3),
+    definitions: fourRoles.definitions.slice(0, 3),
+  };
+  const threeOutput = renderLocalized(<WorkspaceFloatingCards hasActiveThread projectSubagents={{ view: threeRoles }} />, "zh-CN");
+  expect(threeOutput).toContain('aria-controls="workspace-agents-body"');
+  expect(threeOutput).toContain('aria-expanded="true"');
+  expect(threeOutput).toContain('id="workspace-agents-body"');
+});

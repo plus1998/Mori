@@ -333,9 +333,9 @@ export function WorkspacePanelSection({
   );
 }
 
-/** Sections with more than two items start collapsed to keep the workspace panel scannable. */
+/** Sections with more than three items start collapsed to keep the workspace panel scannable. */
 export function defaultConfigSectionExpanded(itemCount: number): boolean {
-  return itemCount <= 2;
+  return itemCount <= 3;
 }
 
 function SubagentRunsCardBody({
@@ -944,6 +944,9 @@ export function WorkspaceFloatingCards({
     (skill) => composerSkillsEnabled?.[skill.settingsKey ?? skill.skillFilePath],
   ).length;
   const subagentLabels = agentModelLabels.filter((label) => !label.main);
+  const enabledProjectSubagentsCount = projectSubagents?.view
+    ? projectSubagents.view.roles.filter((role) => role.enabled).length
+    : undefined;
   const grokAgentsCount =
     (grokAgentsRoster?.agents.length ?? 0) + (grokAgentsRoster?.builtins.length ?? 0);
   const showGrokAgentsRoster = Boolean(hasActiveThread && grokAgentsRoster && grokAgentsCount > 0);
@@ -1365,13 +1368,18 @@ export function WorkspaceFloatingCards({
 
         {projectSubagents ? (
           <WorkspacePanelSection
+            key={enabledProjectSubagentsCount === undefined ? "loading" : "loaded"}
             id="workspace-agents"
             title={t("workspaceCards.subagentConfiguration")}
-            defaultExpanded
+            defaultExpanded={
+              enabledProjectSubagentsCount !== undefined
+                ? defaultConfigSectionExpanded(enabledProjectSubagentsCount)
+                : false
+            }
             summary={
               <>
                 <Users size={14} aria-hidden />
-                {projectSubagents.view && <span>{projectSubagents.view.roles.filter(role => role.enabled).length}</span>}
+                {enabledProjectSubagentsCount !== undefined && <span>{enabledProjectSubagentsCount}</span>}
               </>
             }
             maxBodyHeight={320}
@@ -1408,7 +1416,7 @@ export function WorkspaceFloatingCards({
           <WorkspacePanelSection
             id="workspace-agy-agents"
             title={t("workspaceCards.subagentConfiguration")}
-            defaultExpanded
+            defaultExpanded={defaultConfigSectionExpanded(ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES.length)}
             summary={<><Users size={14} aria-hidden /><span>{ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES.length}</span></>}
             maxBodyHeight={320}
           >
