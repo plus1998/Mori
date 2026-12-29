@@ -48,5 +48,5 @@ export interface SessionEndpointAdapter {
   onReceipt?(command: SessionEndpointCommand, receipt: SessionEndpointReceipt): void;
 }
 export type SessionEndpointBus = Pick<import("./session-message-bus").SessionMessageBus,
-  "registerEndpointAdapter" | "dispatchEndpoint" | "drainEndpoints" | "recordEndpointReceipt">;
+  "registerEndpointAdapter" | "dispatchEndpoint" | "drainEndpoints" | "recordEndpointReceipt" | "continueEndpoint" | "executionResources">;
 

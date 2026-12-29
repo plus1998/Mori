@@ -7,6 +7,10 @@ import type {
   SessionMessageStatus,
 } from "../shared/session-messaging";
 
+import type { SessionEndpointCommand, SessionEndpointReceipt } from "./session-endpoint";
+import { SessionExecutionResources } from "./session-execution-resources";
+import { sessionEndpointControlId, stableEndpointJson, type EndpointRecord } from "./session-endpoint-record";
+
 export const GLOBAL_SESSION_MESSAGE_CONTROL_ID = "__global__";
 export const PAIR_CONTROL_PREFIX = "pair:";
 
@@ -296,8 +300,10 @@ function rowToControlState(
 }
 
 export class SessionMessageStore {
+  readonly executionResources: SessionExecutionResources;
   constructor(private readonly db: DatabaseSync) {
     this.initialize();
+    this.executionResources = new SessionExecutionResources(db);
   }
 
   private initialize(): void {
@@ -379,7 +385,19 @@ export class SessionMessageStore {
     if (!existingColumns.has("status_reason")) {
       this.db.exec("ALTER TABLE session_messages ADD COLUMN status_reason TEXT;");
     }
+    // In-place, additive extension of the existing transport. No duplicate message/queue table.
+    for (const [column, type] of Object.entries({
+      endpoint_owner: "TEXT", endpoint_scope: "TEXT", endpoint_source: "TEXT", endpoint_action: "TEXT",
+      endpoint_request: "TEXT", endpoint_receipt: "TEXT", endpoint_state: "TEXT",
+      endpoint_epoch: "INTEGER NOT NULL DEFAULT 0", endpoint_attempts: "INTEGER NOT NULL DEFAULT 0",
+      endpoint_next_turn: "INTEGER NOT NULL DEFAULT 0", endpoint_hold: "INTEGER NOT NULL DEFAULT 0",
+      endpoint_after_ms: "INTEGER NOT NULL DEFAULT 0",
+    })) if (!existingColumns.has(column)) this.db.exec(`ALTER TABLE session_messages ADD COLUMN ${column} ${type}`);
     this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_session_endpoint_action
+        ON session_messages(endpoint_owner,endpoint_scope,endpoint_source,endpoint_action) WHERE endpoint_owner IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_session_endpoint_ready
+        ON session_messages(endpoint_owner,endpoint_state,endpoint_after_ms) WHERE endpoint_owner IS NOT NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS idx_session_messages_from_client_cmd
         ON session_messages (from_thread_id, client_command_id)
         WHERE client_command_id IS NOT NULL;
@@ -466,6 +484,60 @@ export class SessionMessageStore {
       throw new Error(`Failed to read inserted session message: ${input.busMessageId}`);
     }
     return created;
+  }
+
+  reserveEndpoint(command: SessionEndpointCommand, busMessageId: string, now: number): EndpointRecord {
+    const {body, ...metadata} = command;
+    const encoded = stableEndpointJson(metadata);
+    if (Buffer.byteLength(encoded) > 64 * 1024) throw new Error("会话动作元数据过长。");
+    return this.withTransaction(() => {
+      const old = this.db.prepare(`SELECT bus_message_id, endpoint_request, body FROM session_messages
+        WHERE endpoint_owner=? AND endpoint_scope=? AND endpoint_source=? AND endpoint_action=?`)
+        .get(command.assistantId,command.scopeId,command.sourceKey,command.actionKey);
+      if (old) {
+        if (old.endpoint_request !== encoded || old.body !== body) throw new Error("同一逻辑动作的目标、版本、权限或内容冲突，须重新核对。");
+        return this.getEndpoint(command.assistantId,String(old.bus_message_id))!;
+      }
+      this.createMessage({
+        busMessageId, fromConversationId:sessionEndpointControlId(command,command.from),fromTitle:command.from.kind,
+        toConversationId:sessionEndpointControlId(command,command.to),toTitle:command.to.kind,
+        body,delivery:command.delivery ?? "steer",metaKind:"endpoint."+command.operation,
+        status:"queued",countsForWake:false,createdAtMs:now,
+      });
+      const receipt: SessionEndpointReceipt = {busMessageId,state:"queued"};
+      this.db.prepare(`UPDATE session_messages SET endpoint_owner=?,endpoint_scope=?,endpoint_source=?,endpoint_action=?,
+        endpoint_request=?,endpoint_receipt=?,endpoint_state=? WHERE bus_message_id=?`)
+        .run(command.assistantId,command.scopeId,command.sourceKey,command.actionKey,encoded,JSON.stringify(receipt),receipt.state,busMessageId);
+      return this.getEndpoint(command.assistantId,busMessageId)!;
+    });
+  }
+
+  getEndpoint(owner: string, id: string): EndpointRecord | undefined {
+    const row = this.db.prepare(`SELECT body,endpoint_request,endpoint_receipt,endpoint_epoch,endpoint_attempts,endpoint_next_turn,endpoint_hold
+      FROM session_messages WHERE bus_message_id=? AND endpoint_owner=?`).get(id,owner);
+    if (!row) return;
+    return {command:{...JSON.parse(String(row.endpoint_request)),body:String(row.body)},receipt:JSON.parse(String(row.endpoint_receipt)),
+      epoch:Number(row.endpoint_epoch),attempts:Number(row.endpoint_attempts),nextTurn:!!row.endpoint_next_turn,held:!!row.endpoint_hold};
+  }
+
+  readyEndpointIds(owner: string, now: number, reconcile: boolean): string[] {
+    return this.db.prepare(`SELECT bus_message_id FROM session_messages WHERE endpoint_owner=? AND endpoint_hold=0 AND endpoint_after_ms<=?
+      AND endpoint_state IN ('queued','deferred'${reconcile ? ",'unknown','accepted'" : ""})
+      ORDER BY CASE WHEN meta_kind='endpoint.cancel' THEN 0 ELSE 1 END, created_at_ms, rowid`).all(owner,now).map(x=>String(x.bus_message_id));
+  }
+
+  // Guard the actual boundary with a database CAS, not an in-memory per-process lock.
+  // If the process dies after this claim, 'unknown' is durable and must be reconciled, never replayed.
+  advanceEndpoint(old: EndpointRecord, r: SessionEndpointReceipt, now: number,
+    options: {attempt?:boolean; nextTurn?:boolean; hold?:boolean; afterMs?:number; countsForWake?:boolean} = {}): EndpointRecord & {applied:boolean} {
+    const status = r.state === "deferred" ? "logged_only" : r.state;
+    const changed = this.db.prepare(`UPDATE session_messages SET endpoint_state=?,endpoint_receipt=?,status=?,status_reason=?,endpoint_epoch=endpoint_epoch+1,
+      endpoint_attempts=endpoint_attempts+?,endpoint_next_turn=?,endpoint_hold=?,endpoint_after_ms=?,counts_for_wake=?,updated_at=?,updated_at_ms=?
+      WHERE bus_message_id=? AND endpoint_owner=? AND endpoint_epoch=?`).run(r.state,JSON.stringify(r),status,r.detail ?? null,
+      options.attempt ? 1:0, (options.nextTurn ?? old.nextTurn) ? 1:0,(options.hold ?? old.held) ? 1:0,options.afterMs ?? 0,
+      options.countsForWake || ["consumed","accepted","stopped"].includes(r.state) ? 1:0,
+      toIso(now),now,r.busMessageId,old.command.assistantId,old.epoch);
+    return {...this.getEndpoint(old.command.assistantId,r.busMessageId)!,applied:changed.changes===1};
   }
 
   findByClientCommandId(
@@ -593,7 +665,7 @@ export class SessionMessageStore {
     }
     const limit = Math.max(1, Math.min(MAX_LIST_MESSAGES_LIMIT, Math.trunc(rawLimit)));
 
-    const where: string[] = [];
+    const where: string[] = ["endpoint_owner IS NULL"];
     const params: Array<string | number> = [];
 
     if (direction === "inbox") {
