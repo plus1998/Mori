@@ -289,6 +289,7 @@ export interface AnthropicProxyUsageInfo {
 export type AnthropicProxyUsageHandler = (info: AnthropicProxyUsageInfo) => void | Promise<unknown>;
 
 export interface AnthropicProxyStartOptions {
+  authorizeRequest?: ClaudeBridgeBinding["callbacks"]["authorizeRequest"];
   resolveManagedClaudeCandidate?: ManagedClaudeBridgeRouting["resolveCandidate"];
   managedClaudeDynamicOutput?: boolean;
   threadId?: string;
@@ -400,6 +401,7 @@ export function registerAnthropicModelBinding(
     ...(options?.threadId?.trim() ? { threadId: options.threadId.trim() } : {}),
     ...(options?.runAttemptId?.trim() ? { runAttemptId: options.runAttemptId.trim() } : {}),
     callbacks: {
+      ...(options?.authorizeRequest ? { authorizeRequest: options.authorizeRequest } : {}),
       ...(options?.resolveRequestRole ? { resolveRequestRole: options.resolveRequestRole } : {}),
       ...(options?.resolveCountTokensInput
         ? { resolveCountTokensInput: options.resolveCountTokensInput }
@@ -525,6 +527,11 @@ export async function prepareClaudeBridgeMessagesRequest(input: {
   })();
 
   try {
+    if(!admitScopedSdkRequest(binding,{face:input.path==="/v1/models"?"models":"messages",
+      ...(input.requestedModel?{requestedModel:input.requestedModel}:{}),
+      ...(input.candidateRoute?{candidateRoute:input.candidateRoute}:{})})){
+      releaseLease();return {kind:"response",response:scopedSdkDenied()};
+    }
     return await prepareAgainstBinding(
       binding,
       {
@@ -605,6 +612,10 @@ export async function prepareGatewayBindingForwardRequest(input: {
   })();
 
   try {
+    if(!admitScopedSdkRequest(binding,{face:input.face,...(input.requestedModel?{requestedModel:input.requestedModel}:{}),
+      ...(input.candidateRoute?{candidateRoute:input.candidateRoute}:{})})){
+      releaseLease();return {kind:"response",response:scopedSdkDenied()};
+    }
     const sessionRoutes = binding.routes as AnthropicProxyResolvedRoute[];
     const boundRoute = resolveRequestBindingRoute(
       binding,
@@ -691,6 +702,13 @@ export async function prepareGatewayBindingForwardRequest(input: {
     releaseLease();
     throw error;
   }
+}
+
+function admitScopedSdkRequest(binding:ClaudeBridgeBinding,input:Parameters<NonNullable<ClaudeBridgeBinding["callbacks"]["authorizeRequest"]>>[0]):boolean {
+  try{return binding.callbacks.authorizeRequest?.(input)??true;}catch{return false;}
+}
+function scopedSdkDenied():Response{
+  return Response.json({error:{type:"permission_error",code:"sdk_binding_denied",message:"SDK 会话授权或绑定模型已失效。未发起上游请求。"}},{status:403});
 }
 
 async function prepareAgainstBinding(

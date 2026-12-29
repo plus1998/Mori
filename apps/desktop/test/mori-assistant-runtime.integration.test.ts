@@ -1,3 +1,4 @@
+import { createMoriSdkTestBridge } from "./helpers/mori-sdk-test-bridge";
 import { expect, test } from "bun:test";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -550,6 +551,7 @@ for (const agent of ["pi", "claude"] as const) {
             });
           },
         });
+        const bridge=await createMoriSdkTestBridge(upstream.url.origin,"anthropic");
         try {
           const settings = {
             ...DEFAULT_MORI_ASSISTANT_SETTINGS,
@@ -588,11 +590,7 @@ for (const agent of ["pi", "claude"] as const) {
               },
               agent,
               path.join(root, agent),
-              {
-                providerId: "custom",
-                apiCompat: "anthropic",
-                gatewayBaseUrl: "http://127.0.0.1:" + upstream.port + "/v1",
-              },
+              bridge.route,
               (id) => {
                 if (native) expect(id).toBe(native);
                 native = id;
@@ -615,6 +613,7 @@ for (const agent of ["pi", "claude"] as const) {
           expect(bodies.some((body) => body.tools?.some((t) => t.name.includes(toolName)))).toBe(true);
           expect(bodies.some((body) => body.tools?.some((t) => /^bash$/i.test(t.name)))).toBe(false);
         } finally {
+          bridge.close();
           upstream.stop(true);
           await fs.rm(root, { recursive: true, force: true });
         }
@@ -747,7 +746,8 @@ for (const agent of ["codex", "claude", "pi"] as const) {
         return new Response(completedStream(protocol), { headers: { "Content-Type": "text/event-stream" } });
       },
     });
-    const route = { providerId: "custom", apiCompat: protocol, gatewayBaseUrl: "http://127.0.0.1:" + upstream.port + "/v1" } as const;
+    const bridge=agent==="codex"?undefined:await createMoriSdkTestBridge(upstream.url.origin,protocol);
+    const route = bridge?.route??{ providerId: "custom", apiCompat: protocol, gatewayBaseUrl: "http://127.0.0.1:" + upstream.port + "/v1" } as const;
     const settings = { ...DEFAULT_MORI_ASSISTANT_SETTINGS, agent, name: "TestMori",
       model: "custom-model", modelSource: "custom" as const, providerId: "custom" };
     let native: string | undefined;
@@ -783,6 +783,6 @@ for (const agent of ["codex", "claude", "pi"] as const) {
       expect(JSON.stringify(bodies.at(-1))).toContain("first restricted turn");
       expect(JSON.stringify(bodies)).toContain("restricted-test");
       expect(JSON.stringify(bodies)).toContain("TestMori");
-    } finally { upstream.stop(true); await fs.rm(root, { recursive: true, force: true }); }
+    } finally { bridge?.close(); upstream.stop(true); await fs.rm(root, { recursive: true, force: true }); }
   }, 30000);
 }

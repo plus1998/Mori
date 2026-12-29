@@ -70,6 +70,8 @@ export function readClaudeBridgeMessagesRequestLogicalId(
 }
 
 export interface ClaudeBridgeBindingCallbacks {
+  /** Additional host-only admission for an isolated, single-route SDK session. */
+  authorizeRequest?: (input:{face:"models"|"messages"|"responses"|"chat_completions";requestedModel?:string;candidateRoute?:CandidateModelRequestRoute})=>boolean;
   resolveRequestRole?: (headers: Headers) => RuntimeAgentRole | undefined;
   onMessagesRequest?: ClaudeBridgeMessagesRequestCallback;
   onUsage?: (info: ClaudeBridgeBindingUsageInfo) => void | Promise<unknown>;

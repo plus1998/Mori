@@ -1,3 +1,4 @@
+import { createAssistantSdkBindingFactory } from "./mori-assistant-sdk-binding";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sendGitInput } from "./git-stdin";
 import { QuotaPoolStore } from "./quota-pool-store";
@@ -13016,6 +13017,7 @@ async function registerIpcHandlers(): Promise<void> {
         providerId,
         apiCompat,
         gatewayBaseUrl: `${getGlobalEcoBridgeBaseUrl()}/v1`,
+        openSdkBinding:createAssistantSdkBindingFactory(providerStore,providerId,getGlobalEcoBridgeBaseUrl()),
         ...(provider.authMethod === "chatgpt_subscription" ? {} : {
           candidateModelIds: Object.fromEntries(chat.flatMap((candidate) => [
             [candidate.id, candidate.id],

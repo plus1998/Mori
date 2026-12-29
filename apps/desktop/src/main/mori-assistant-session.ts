@@ -50,6 +50,9 @@ export interface PreparedAssistantSession {
 export class UnsupportedIsolationError extends Error {}
 
 export interface AssistantSessionHost {
+  /** Revalidated at each isolated SDK provider request, not only tool calls. */
+  verifyModelRequest?():void;
+  gatewayThreadId?:string;
   restricted?: { instructions: string; verify(): void };
   worker?: boolean;
   assistantKind?: AssistantKind;

@@ -69,6 +69,8 @@ export interface AssistantCustomProviderRoute {
   providerId: string;
   apiCompat: ChatApiCompat;
   gatewayBaseUrl: string;
+  /** Host creates a registered credential only when a Pi/Claude session opens. */
+  openSdkBinding?: import("./mori-assistant-sdk-binding").AssistantSdkBindingFactory;
 }
 
 function isTaskTool(tool: AssistantTool): boolean {

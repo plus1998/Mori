@@ -1,3 +1,4 @@
+import { createMoriSdkTestBridge } from "./helpers/mori-sdk-test-bridge";
 import { describe, expect, test } from "bun:test";
 import type {
   ChannelAddress,
@@ -1905,6 +1906,7 @@ test("同事 Pi 会话只加载受限工具，重启后恢复同一发言人的�
         { headers: { "Content-Type": "text/event-stream" } });
     },
   });
+  const sdkBridge=await createMoriSdkTestBridge(server.url.origin,"openai_chat_completions","local","mock");
   let adapter!: FakeFeishuAdapter;
   const channelId = DEFAULT_FEISHU_CHANNEL_ID;
   const start = async () => {
@@ -1914,10 +1916,7 @@ test("同事 Pi 会话只加载受限工具，重启后恢复同一发言人的�
       prepareColleagueSession: async () => ({
         settings: { ...DEFAULT_MORI_ASSISTANT_SETTINGS, agent: "pi", model: "mock", modelSource: "custom", providerId: "local" },
         binding: "pi-test", current: () => true,
-        create: async (host, home, captured) => new AssistantSdkSession(host, "pi", home, {
-          providerId: "local", gatewayBaseUrl: "http://127.0.0.1:" + server.port + "/v1",
-          apiCompat: "openai_chat_completions",
-        }, captured),
+        create: async (host, home, captured) => new AssistantSdkSession(host, "pi", home, sdkBridge.route, captured),
       }),
       desktopProjects: () => [{ path: root, name: "Test" }], broadcastChanged: () => {},
       runOwnerOperator: async ({ batch, message, singleApprovalId }) => {
@@ -2079,7 +2078,7 @@ test("同事 Pi 会话只加载受限工具，重启后恢复同一发言人的�
     expect(adapter.sentTexts).toHaveLength(beforeDisable);
   } finally {
     await host.close();
-    server.stop(true);
+    sdkBridge.close(); server.stop(true);
     rmSync(root, { recursive: true, force: true });
   }
 }, 30000);

@@ -1110,6 +1110,16 @@ export class MoriAssistantService {
           ...(binding.accountId ? { accountId: binding.accountId } : {}),
         };
         const host: AssistantSessionHost = {
+          verifyModelRequest:()=>{
+            events.signal.throwIfAborted();
+            if(this.closed||!this.settings.enabled)throw new Error("后台执行授权已失效。");
+            const work=task.origin.topicWork;
+            if(work){
+              this.assertTopicAuthority(work.auth);
+              const source=this.inbox?.get(work.sourceKey);
+              if(source&&(source.recalledAt||["cancelled","rejected","unknown"].includes(source.state)))throw new Error("原请求已撤回。");
+            }
+          },
           worker: true,
           assistantKind: this.assistantKind,
           cwd: path.join(dir, task.taskId, "workspace"),
@@ -3768,6 +3778,17 @@ export class MoriAssistantService {
       return this.laneContext.run(lane, fn);
     };
     const host: AssistantSessionHost = {
+      gatewayThreadId:threadId,
+      verifyModelRequest:()=>{
+        if(this.closed||!this.settings.enabled||lane.runtimeEpoch!==runtimeEpoch||!lane.runId||lane.runAbort?.signal.aborted)
+          throw new Error("助理执行授权或代次已失效。");
+        if(lane.topicAuthority){
+          this.assertTopicAuthority(lane.topicAuthority);
+          const source=lane.sourceKey&&this.inbox?.get(lane.sourceKey);
+          if(source&&(source.recalledAt||["cancelled","rejected","unknown"].includes(source.state)))throw new Error("原请求已撤回。");
+          for(const lease of lane.topicLeases.values())if(!this.topicStore?.validateLease(lease))throw new Error("话题执行授权已失效。");
+        }
+      },
       assistantKind: this.assistantKind,
       cwd: this.workspacePath,
       tools,
