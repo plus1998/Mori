@@ -604,4 +604,40 @@ describe("persistent Topic catalog", () => {
     s.revokeScopePrincipal(b.sc.id, b.auth.principalId);
     expect(() => s.getTopicShare(second.id, a.auth, b.auth)).toThrow();
   });
+  test("authority version change invalidates summarized material, old native session and active lease; confirmed new generation only", () => {
+    const { o, s, scope } = fixture();
+    const initial = scope();
+    const t = s.createTopic({
+      scopeId: initial.sc.id,
+      title: "private A",
+      summary: "old sensitive material",
+      auth: initial.auth,
+    });
+    const item = o.createTopicWorkItem({
+      topicId: t.id,
+      title: "private goal",
+      objective: "old authorized attachment",
+      auth: initial.auth,
+      sourceKey: "old",
+      actionKey: "new",
+    });
+    const session = s.bindSession({ topicId: t.id, threadId: "native-old", auth: initial.auth });
+    const lease = s.acquireTurn(t.id, initial.auth, "native-old", "active", 100, 100)!;
+    const updated = scope({ authorityVersion: "v2" }),
+      fresh = { ...updated.auth, contextFingerprint: "fresh-context" };
+    expect(initial.sc.id).toBe(updated.sc.id);
+    expect(s.verifyAuthority(initial.auth)).toBeFalse();
+    expect(s.validateLease(lease, 101)).toBeFalse();
+    expect(s.renewTurn(lease, 102)).toBeUndefined();
+    expect(s.getTopic(t.id, fresh).summary).toBe("");
+    expect(s.getTopic(t.id, fresh).needsClassification).toBeTrue();
+    expect(s.canReadWorkItemEvidence(item.id, t.id, fresh)).toBeFalse();
+    expect(s.currentSession(t.id, fresh)).toBeUndefined();
+    expect(() => s.bindSession({ topicId: t.id, threadId: "native-old", auth: fresh })).toThrow();
+    expect(() => s.markSessionInterrupted(t.id, session.generation, false)).toThrow();
+    expect(() => s.bindSession({ topicId: t.id, threadId: "fresh-native", auth: fresh })).toThrow();
+    s.markSessionInterrupted(t.id, session.generation, true);
+    expect(() => s.bindSession({ topicId: t.id, threadId: "native-old", auth: fresh })).toThrow();
+    expect(s.bindSession({ topicId: t.id, threadId: "fresh-native", auth: fresh }).generation).toBe(2);
+  });
 });
