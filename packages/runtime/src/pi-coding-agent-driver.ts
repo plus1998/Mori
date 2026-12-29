@@ -1,3 +1,4 @@
+import { PiTrackedInputs, type PiInputObservation, type PiTrackedInputDisposition } from "./pi-tracked-input.js";
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import type { ResolvedModelRoute } from "../../model-router/src";
 import { type AgentEvent, createAgentEvent, isCompactCommand } from "../../shared/src";
@@ -197,6 +198,7 @@ export interface PiSessionHandle {
    * delivery; callers must keep their own queued copy instead of pretending it landed.
    */
   steer: (text: string) => Promise<void>;
+  steerCommand?: (text:string, seen:PiInputObservation) => Promise<PiTrackedInputDisposition>;
   /** Rebind model + attempt credential without disposing conversation state. */
   rebind: (input: PiSessionRebindInput) => Promise<void>;
   /**
@@ -612,6 +614,14 @@ export async function steerPiThreadMidTurn(
     throw new PiMidTurnUnavailable("PI session is not live for this thread.");
   }
   await session.steer(text);
+}
+
+/** A missing typed adapter is definite non-delivery: the host preserves its ordinary durable next-turn queue. */
+export async function steerPiThreadCommand(
+  threadId:string, text:string, observation:PiInputObservation, registry:PiSessionRegistry=globalPiSessionRegistry,
+):Promise<PiTrackedInputDisposition>{
+  const tracked=registry.get(piParentSessionKey(threadId));
+  return tracked?.steerCommand ? tracked.steerCommand(text,observation):"not_delivered";
 }
 
 export class PiCodingAgentDriver implements AgentRuntimeDriver {
@@ -1267,9 +1277,11 @@ async function createDefaultPiSessionWithRuntime(
   // The native startup hook waits for direct tools. Its UI warnings are otherwise
   // swallowed in RPC mode; block the provider request if that startup failed or timed out.
   let disposed = false;
+  const trackedInputs=new PiTrackedInputs(session);
   markSessionOwned();
   const disposeSession = () => {
     disposed = true;
+    trackedInputs.close();
     return disposePiSdkSession(session);
   };
   const nativeStream = session.agent.streamFunction;
@@ -1340,6 +1352,7 @@ async function createDefaultPiSessionWithRuntime(
     abort: abortSession,
     dispose: disposeSession,
     ...createPiMidTurnHandle(session),
+    steerCommand:(text,seen)=>trackedInputs.steer(text,seen),
     rebind: async (rebindInput) => {
       const nextAuthProvider = mapApiCompatToPiAuthProvider(rebindInput.apiCompat);
       await modelRuntime.setRuntimeApiKey(nextAuthProvider, rebindInput.apiKey);

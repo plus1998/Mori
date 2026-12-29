@@ -117,6 +117,10 @@ export class SessionExecutionResources {
         return lease;
       }
       if (prev && prev.state !== "stopped") throw new Error("原写入者尚未证实停止，不可重用资源。");
+      // Opening another checkout/window (or a different resource name) does not prove
+      // that the previous physical worker of the same logical work has stopped.
+      if(this.one("SELECT 1 FROM session_execution_claims WHERE work_key=? AND state!='stopped' AND (attempt_id!=? OR json_extract(lease_json,'$.accountId')!=?) LIMIT 1",
+        work,fields.attemptId,fields.accountId)) throw new Error("原工作执行者尚未证实停止，不可改派其他资源。");
       const orig = this.one(
         "SELECT binding,authority FROM session_execution_claims WHERE work_key=? LIMIT 1",
         work,

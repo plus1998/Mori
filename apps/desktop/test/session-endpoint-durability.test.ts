@@ -110,6 +110,8 @@ describe("real SessionMessageBus restricted endpoints", () => {
           .state,
       ).toBe("consumed");
       expect((await h.bus.dispatchEndpoint(cmds[0]!)).state).toBe("consumed");
+      expect(()=>h.bus.recordEndpointReceipt("bud",id,{state:"consumed",turnId:"unrelated"})).toThrow("标识不符");
+      expect(()=>h.bus.recordEndpointReceipt("bud",id,{state:"not_delivered"})).toThrow("终态回执冲突");
       expect(seen.length).toBe(3);
       const project = await h.bus.sendMessage("main", {
         toConversationId: "worker",
@@ -286,6 +288,7 @@ describe("native write fences and safe account handover", () => {
       expect(() => resources.assertWritable(one)).toThrow();
       const next = { ...req, accountId: "b", attemptId: "2" };
       expect(() => resources.claim(next)).toThrow("尚未证实停止");
+      expect(() => resources.claim({...next,resourceKey:"separate-checkout"})).toThrow("尚未证实停止");
       db.close();
       db = new DatabaseSync(path);
       resources = new SessionExecutionResources(db);

@@ -391,7 +391,7 @@ export class SessionMessageStore {
       endpoint_request: "TEXT", endpoint_receipt: "TEXT", endpoint_state: "TEXT",
       endpoint_epoch: "INTEGER NOT NULL DEFAULT 0", endpoint_attempts: "INTEGER NOT NULL DEFAULT 0",
       endpoint_next_turn: "INTEGER NOT NULL DEFAULT 0", endpoint_hold: "INTEGER NOT NULL DEFAULT 0",
-      endpoint_after_ms: "INTEGER NOT NULL DEFAULT 0",
+      endpoint_after_ms: "INTEGER NOT NULL DEFAULT 0", native_input_state:"TEXT", native_input_attempt:"TEXT", native_input_ref:"TEXT",
     })) if (!existingColumns.has(column)) this.db.exec(`ALTER TABLE session_messages ADD COLUMN ${column} ${type}`);
     this.db.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_session_endpoint_action
@@ -529,7 +529,13 @@ export class SessionMessageStore {
   readyEndpointIds(owner: string, now: number, reconcile: boolean): string[] {
     return this.db.prepare(`SELECT bus_message_id FROM session_messages WHERE endpoint_owner=? AND endpoint_hold=0 AND endpoint_after_ms<=?
       AND endpoint_state IN ('queued','deferred'${reconcile ? ",'unknown','accepted'" : ""})
-      ORDER BY CASE WHEN meta_kind='endpoint.cancel' THEN 0 ELSE 1 END, created_at_ms, rowid`).all(owner,now).map(x=>String(x.bus_message_id));
+      ORDER BY CASE WHEN meta_kind='endpoint.cancel' AND endpoint_state IN ('queued','deferred') THEN 0 ELSE 1 END, endpoint_after_ms, created_at_ms, rowid LIMIT 64`).all(owner,now).map(x=>String(x.bus_message_id));
+  }
+
+  delayEndpointInspection(old:EndpointRecord,afterMs:number):void{
+    // Scheduling only, not a logical transition; preserve epoch for a racing native ack.
+    this.db.prepare("UPDATE session_messages SET endpoint_after_ms=? WHERE bus_message_id=? AND endpoint_owner=? AND endpoint_epoch=?")
+      .run(afterMs,old.receipt.busMessageId,old.command.assistantId,old.epoch);
   }
 
   // Guard the actual boundary with a database CAS, not an in-memory per-process lock.
@@ -544,6 +550,21 @@ export class SessionMessageStore {
       options.countsForWake || ["consumed","accepted","stopped"].includes(r.state) ? 1:0,
       toIso(now),now,r.busMessageId,old.command.assistantId,old.epoch);
     return {...this.getEndpoint(old.command.assistantId,r.busMessageId)!,applied:changed.changes===1};
+  }
+
+  /** Host-only proof from a typed native input observation. An unrelated target or a new
+   * attempt must never consume/reassign an earlier logical command. No text lookup. */
+  recordNativeInput(id:string, target:string, attempt:string, state:"consumed"|"unknown", reference?:string):boolean {
+    if(!attempt || (state==="consumed" && !reference))return false;
+    const result=this.db.prepare(`UPDATE session_messages SET native_input_state=?,native_input_attempt=?,native_input_ref=?
+      WHERE bus_message_id=? AND endpoint_owner IS NULL AND to_thread_id=? AND (native_input_attempt IS NULL OR native_input_attempt=?)
+      AND (native_input_state IS NULL OR native_input_state='unknown' OR (native_input_state='consumed' AND ?='consumed' AND native_input_ref=?))`)
+      .run(state,attempt,reference??null,id,target,attempt,state,reference??null);
+    return result.changes===1;
+  }
+  nativeInput(id:string,target:string):{state:"consumed"|"unknown";attemptId:string}|undefined{
+    const row=this.db.prepare("SELECT native_input_state s,native_input_attempt a FROM session_messages WHERE bus_message_id=? AND to_thread_id=? AND endpoint_owner IS NULL").get(id,target);
+    return row && typeof row.a==="string" && (row.s==="consumed"||row.s==="unknown")?{state:row.s,attemptId:row.a}:undefined;
   }
 
   claimUndeliveredNotice(id:string,now:number): boolean {

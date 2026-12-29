@@ -280,3 +280,19 @@ test("a lost local cancel and a stale native terminal cannot free the target, in
     expect(s.runs()[0]).toMatchObject({ status: "cancelled", tasks: [{ executionState: "cancelled" }] });
     s.close();
   }));
+
+test("a restored project Bus accepts only the exact native input target and attempt; an uncertain callback cannot overwrite consumption",()=>withDb(async path=>{
+  let db=new DatabaseSync(path),store=new SessionMessageStore(db);
+  const m=store.createMessage({busMessageId:"pm1",fromConversationId:"main",toConversationId:"member",fromTitle:"Main",toTitle:"Member",
+    status:"accepted",countsForWake:true,body:"synthetic",delivery:"steer",createdAtMs:100});
+  expect(store.nativeInput(m.busMessageId,"member")).toBeUndefined();
+  expect(store.recordNativeInput(m.busMessageId,"other","a","consumed","ref-a")).toBe(false);
+  expect(store.recordNativeInput(m.busMessageId,"member","a","unknown")).toBe(true);
+  expect(store.recordNativeInput(m.busMessageId,"member","b","consumed","ref-b")).toBe(false);
+  expect(store.recordNativeInput(m.busMessageId,"member","a","consumed","ref-a")).toBe(true);
+  db.close();db=new DatabaseSync(path);store=new SessionMessageStore(db);
+  expect(store.nativeInput(m.busMessageId,"member")).toEqual({state:"consumed",attemptId:"a"});
+  expect(store.recordNativeInput(m.busMessageId,"member","a","unknown")).toBe(false);
+  expect(store.recordNativeInput(m.busMessageId,"member","a","consumed","different")).toBe(false);
+  db.close();
+}));

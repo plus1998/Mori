@@ -221,6 +221,7 @@ import {
   type SessionCapturedPayload,
   type SubagentRunPhase,
   steerPiThreadMidTurn,
+  steerPiThreadCommand,
   toAcpMcpServers,
 } from "@eco/runtime";
 import { steerCodexTurn } from "@eco/runtime/codex-turn-steer";
@@ -5776,12 +5777,15 @@ app
           WHERE principal_id='eco-session-bus' AND conversation_id=? AND client_command_id=?`).get(to,original)?.id;
         const messageId=typeof accepted==="string"?accepted:undefined;
         const f=m.followUpId?conversationStore.getThreadFollowUp(to,m.followUpId):messageId?conversationStore.listThreadFollowUps(to).find(x=>x.conversationMessageId===messageId):undefined;
+        const nativeReceipt=sessionMessageStore.nativeInput(id,to);
+        if(nativeReceipt)return nativeReceipt;
         if(f && (f.status==="failed"||f.status==="cancelled"||f.status==="superseded")) return {state:"unknown",reason:"原通知终态需要核对。"};
         const msg=messageId?conversationStore.conversationV2().getMessage(to,messageId):undefined;
         if (!msg && (m.status==="unknown" || m.status==="failed" || m.status==="accepted" || m.status==="coalescing"))
           return {state:"unknown",reason:"尚无可核对的原生消费凭据。"};
-        // Codex V2 finalized a streamed push on the matching user item, whereas Pi,
-        // Claude and ACP may finalize on native QUEUE ACCEPTANCE, not consumption.
+        // Codex V2 finalizes a streamed push on its matching user item. Pi's
+        // typed observer above is authoritative; legacy Pi/Claude/ACP applied
+        // alone is only acceptance and cannot be promoted to consumption.
         if (f?.deliveryMode==="streaming_push")
           return f.status==="applied" && thread.coreKind==="codex" && msg?.status==="final" ? {state:"consumed",...(f.sourceRunAttemptId?{attemptId:f.sourceRunAttemptId}:{})}:{state:"accepted"};
         const run=msg?.runId?conversationStore.conversationV2().getRun(to,msg.runId):msg?.turnId?conversationStore.conversationV2().getRunForTurn(to,msg.turnId):undefined;
@@ -24154,6 +24158,12 @@ async function tryDeliverFollowUpViaMidTurn(
   }
 
   const finalizeWhenConsumed = finalizeCodexPrompt;
+  const origin=claimed.conversationMessageId?conversationStore.conversationV2().getMessage(thread.id,claimed.conversationMessageId)?.origin:undefined;
+  // Preserve ordinary Pi conversation input, skill/extension hooks and composition.
+  // The typed host-authored operations below need a native correlation id.
+  const tracked=origin?.kind==="session_message" &&
+    ["multi_agents.goal_revision","multi_agents.member_lifecycle"].includes(origin.metaKind??"") ? origin:undefined;
+  const sourceAttempt=tracked ? resolveCurrentRunAttemptId(thread.id):undefined;
   const push = isCodex
     ? await codexMidTurnPorts.tryPushUserText(thread.id, runtimePrompt, {
         clientUserMessageId: followUp.id,
@@ -24163,6 +24173,7 @@ async function tryDeliverFollowUpViaMidTurn(
             onConsumed: (observedAt) => {
               try {
                 finalizeWhenConsumed(observedAt);
+                if(tracked && sourceAttempt) sessionMessageStore.recordNativeInput(tracked.busMessageId,thread.id,sourceAttempt,"consumed",claimed.id);
                 const applied = conversationStore.markThreadFollowUpStreamingPushApplied(thread.id, claimed.id);
                 if (!applied) throw new Error("Codex user item could not be committed to the follow-up.");
                 emitThreadFollowUpEvent(applied, "thread.follow_up.applied", "已注入当前 Codex 回合。");
@@ -24178,7 +24189,7 @@ async function tryDeliverFollowUpViaMidTurn(
         } : {}),
       })
     : isPi
-      ? await pushPiMidTurnSteer(thread.id, runtimePrompt)
+      ? tracked ? await pushPiBusInput(thread.id,runtimePrompt,tracked.busMessageId,sourceAttempt) : await pushPiMidTurnSteer(thread.id, runtimePrompt)
       : isAntigravityAcp
         ? await steerAntigravityAcpMidTurn(thread.id, runtimePrompt, acpAttachments)
         : await claudeMidTurnPorts.tryPushUserText(thread.id, runtimePrompt, {
@@ -24341,6 +24352,19 @@ function markMidTurnFollowUpDeliveryUnknown(
  * no longer accepting, so the caller requeues the row instead of pretending it landed.
  * PI steering is always recoverable in-process, so failures are never `deliveryUnknown`.
  */
+async function pushPiBusInput(threadId:string,prompt:string,id:string,attempt:string|undefined):
+  Promise<{ok:true}|{ok:false;reason:string;retriable:boolean;deliveryUnknown:boolean}> {
+  if(!attempt)return {ok:false,reason:"缺少原生执行绑定，保留为下一轮。",retriable:true,deliveryUnknown:false};
+  const result=await steerPiThreadCommand(threadId,prompt,{
+    commandId:id,
+    onConsumed:ref=>{sessionMessageStore.recordNativeInput(id,threadId,attempt,"consumed",ref);},
+    onUnconfirmed:()=>{sessionMessageStore.recordNativeInput(id,threadId,attempt,"unknown");},
+  });
+  if(result==="accepted")return {ok:true};
+  return {ok:false,reason:result==="unknown"?"未取得 PI 收件回执，不自动重投。":"PI 当前不支持带凭证的插话，已保留下一轮。",
+    retriable:result==="not_delivered",deliveryUnknown:result==="unknown"};
+}
+
 async function pushPiMidTurnSteer(
   threadId: string,
   prompt: string,

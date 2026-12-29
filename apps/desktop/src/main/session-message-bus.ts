@@ -1531,12 +1531,15 @@ export class SessionMessageBus {
 
   private finishEndpoint(record: EndpointRecord, ack: SessionEndpointAck): SessionEndpointReceipt {
     const previous=record.receipt;
-    if (previous.state==="consumed" || previous.state==="stopped" || previous.state==="not_delivered") return previous;
-    if (!["unknown","accepted"].includes(previous.state)) throw new Error("动作尚未进入原生投递。");
     if (!ack || !["accepted","consumed","not_delivered","unknown","stopped"].includes(ack.state) ||
       (ack.state==="stopped" && record.command.operation!=="cancel")) throw new Error("无效的原生回执。");
     if ((previous.nativeId && ack.nativeId && previous.nativeId!==ack.nativeId) ||
         (previous.turnId && ack.turnId && previous.turnId!==ack.turnId)) throw new Error("原生回执标识不符，须核对。");
+    if(previous.state==="consumed" || previous.state==="stopped" || previous.state==="not_delivered"){
+      if(["consumed","stopped","not_delivered"].includes(ack.state) && ack.state!==previous.state)throw new Error("原生终态回执冲突，须核对。");
+      return previous;
+    }
+    if (!["unknown","accepted"].includes(previous.state)) throw new Error("动作尚未进入原生投递。");
     if (previous.state==="accepted" && ack.state==="unknown") return previous;
     const merged={...previous,...ack};
     if (ack.state==="not_delivered") {
@@ -1582,6 +1585,7 @@ export class SessionMessageBus {
       const adapter=this.adapters.get(owner);
       if (!adapter || this.disposed || record.held) return r;
       if (!adapter.authorize(c)) {
+        this.store.delayEndpointInspection(record,this.now()+10000);
         if (["queued","deferred"].includes(r.state)) return this.acknowledgeEndpoint(record,{state:"not_delivered",detail:"权限、代次或目标版本已变更；未再投递。"}).receipt;
         return r;
       }
@@ -1590,13 +1594,14 @@ export class SessionMessageBus {
           const evidence=await adapter.reconcile(structuredClone(c),{busMessageId:id});
           if (evidence) return this.finishEndpoint(record,evidence);
         }
+        this.store.delayEndpointInspection(record,this.now()+5000);
         return r;
       }
       if (r.state!=="queued" && r.state!=="deferred") return r;
       const now=this.now();
       const to=sessionEndpointControlId(c,c.to), from=sessionEndpointControlId(c,c.from);
       const hold=(detail:string,held=false,afterMs=now+2000) => {
-        if (r.state==="deferred" && r.detail===detail && record.held===held) return r;
+        if (r.state==="deferred" && r.detail===detail && record.held===held) {this.store.delayEndpointInspection(record,afterMs);return r;}
         return this.acknowledgeEndpoint(record,{state:"deferred",detail},{hold:held,afterMs}).receipt;
       };
       if (c.delivery==="log_only" && !record.nextTurn) return hold("仅记录，待原负责人恢复。",true);
@@ -1624,7 +1629,7 @@ export class SessionMessageBus {
       const canSteer=!record.nextTurn && c.delivery!=="queue" && live.canSteer && c.operation!=="start" && c.operation!=="resume";
       if (!control && (live.awaitingUser || (live.busy && !canSteer))) {
         const detail=live.awaitingUser?"原端点等待用户，已保留下一轮。":"原端点不接受本轮插话，已保留下一轮。";
-        if (r.state==="queued"&&r.detail===detail) return r;
+        if (r.state==="queued"&&r.detail===detail) {this.store.delayEndpointInspection(record,now+1000);return r;}
         return this.acknowledgeEndpoint(record,{state:"queued",detail},{nextTurn:true,afterMs:now+1000}).receipt;
       }
       const mode:SessionEndpointAttempt["mode"]=control?"control":live.busy?"steer":"next_turn";
