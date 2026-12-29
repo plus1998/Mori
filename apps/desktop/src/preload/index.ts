@@ -453,6 +453,12 @@ const api = {
   moriReviseProjectTopicGoal(projectThreadId:string,input:import("../shared/assistant-topic-activity").ProjectGoalRevision):Promise<void>{
     return ipcRenderer.invoke(MORI.reviseProjectTopicGoal,projectThreadId,input);
   },
+  moriAssistantTopicSidebar(assistantId:string):Promise<import("../shared/assistant-topic-activity").TopicSidebarView>{
+    return ipcRenderer.invoke(MORI.topicSidebar,assistantId);
+  },
+  moriAssistantOpenTopicSidebarSession(assistantId:string,threadId:string,kind:"conversation"|"project"):Promise<void>{
+    return ipcRenderer.invoke(MORI.openTopicSidebarSession,assistantId,threadId,kind);
+  },
   moriAssistantTopicActivity(assistantId: string, threadId: string): Promise<import("../shared/assistant-topic-activity").TopicActivityView> {
     return ipcRenderer.invoke(MORI.topicActivity, assistantId, threadId);
   },

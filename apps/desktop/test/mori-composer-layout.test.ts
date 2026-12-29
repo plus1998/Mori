@@ -39,7 +39,10 @@ test("Mori session controls and its browser entry share the workspace cards", ()
   const sidebar = source("MoriAssistantDock.tsx");
   expect(mori).toMatch(/cardsTarget &&\s*createPortal\(\s*<MoriAssistantSidebar[\s\S]*?cardsTarget,/);
   expect(sidebar).toContain("onClick={() => onSwitchSession(item.threadId)}");
-  expect(sidebar).toContain("onClick={() => onOpenTask(task.id)}");
+  expect(sidebar).toContain("onClick={()=>onOpenSession(s)}");
+  expect(sidebar).toContain("moriAssistantTopicSidebar(assistantId)");
+  expect(mori).toContain("moriAssistantOpenTopicSidebarSession(activeAssistantId,id,topicKind)");
+  expect(sidebar).not.toContain("onOpenTask(task.id)");
   expect(app).toContain("sessionControlsRef: setMoriCardsTarget");
   expect(mori).not.toContain('className="mori-tasks"');
   expect(app).toContain('cardsTarget={moriCardsTarget}');

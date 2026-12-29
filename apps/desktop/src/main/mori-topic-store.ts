@@ -285,6 +285,12 @@ export class MoriTopicStore {
     );
     return r ? this.getScope(r.scope_id) : undefined;
   }
+  /** Read an already-existing original local scope, including before its first Topic is bound. */
+  desktopScopeForSourceThread(channelId: string, threadId: string): TopicScope | undefined {
+    const r = this.row("SELECT id FROM assistant_conversation_scopes WHERE platform='desktop' AND chat_type='local' AND channel_id=? AND chat_id=? AND thread_key=?",channelId,threadId,threadId);
+    return r ? this.getScope(r.id) : undefined;
+  }
+
   revokeScopePrincipal(scopeId: string, principalId: string) {
     this.run(
       "DELETE FROM assistant_scope_principals WHERE scope_id=? AND principal_id=?",
@@ -729,6 +735,12 @@ export class MoriTopicStore {
     return this.rows("SELECT * FROM assistant_topics WHERE scope_id=? ORDER BY updated_at DESC,id", scopeId)
       .filter((r) => this.hasTopicMembership(r, auth))
       .map((r) => this.mapTopic(r, auth));
+  }
+  canReadTopicContent(id: string, auth: TopicAuthority): boolean {
+    try{
+      const r=this.topicRow(id,auth);
+      return r.creator_principal_id===auth.principalId && r.summary_fingerprint===auth.contextFingerprint;
+    }catch{return false;}
   }
   getTopic(id: string, auth: TopicAuthority): TopicRecord {
     return this.mapTopic(this.topicRow(id, auth), auth);

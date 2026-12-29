@@ -24,7 +24,7 @@ import { SettingsButton, SettingsSelect, SettingsTextarea } from "./components/S
 import { moriOperatorUiText as ui } from "./mori-ui-copy";
 import "./assistant-topic-activity.css";
 
-const stageText: Record<TopicActivityStage, string> = {
+export const stageText: Record<TopicActivityStage, string> = {
   received: "已收到",
   queued: "已排队",
   running: "执行中",

@@ -1657,6 +1657,24 @@ export class MoriAssistantManager {
       if (!inst) throw Error("事项关联已改变，请重新打开。");
       await reviseBoundProjectGoal(inst.operator.store,inst.service,projectThreadId,value);
     }, true);
+    this.handle(M.topicSidebar, (id) => {
+      if(typeof id!=="string" || id!==this.registry.getActiveAssistantId())return {topics:[],unassigned:[]};
+      return this.requireInstance(id).service.desktopTopicSidebar();
+    },true);
+    this.handle(M.openTopicSidebarSession, async (id,threadId,kind) => {
+      if(typeof id!=="string" || id!==this.registry.getActiveAssistantId() || typeof threadId!=="string" ||
+        (kind!=="conversation"&&kind!=="project"))throw Error("当前主题会话不可打开。");
+      const inst=this.requireInstance(id), view=inst.service.desktopTopicSidebar();
+      const target=[...view.unassigned,...view.topics.flatMap(t=>t.sessions)].find(s=>s.threadId===threadId&&s.kind===kind);
+      if(!target)throw Error("当前主题会话不可打开，关联或权限已改变。");
+      if(target.kind==="project"){
+        this.personalHost?.windows.hidePanel();
+        await this.deps.createBaseAssistantDeps().openThread(threadId);
+      }else{
+        await inst.service.selectSession(threadId);
+        this.deps.personalHostExtras?.onSessionSelected?.(inst.id,threadId);
+      }
+    },true);
     this.handle(M.topicActivity, (id, threadId) => {
       if (typeof id !== "string" || !id || typeof threadId !== "string" || !threadId) throw new Error("请选择助理和对话。");
       const {operator,service}=this.requireInstance(id);

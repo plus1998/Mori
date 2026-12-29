@@ -84,6 +84,24 @@ export interface ProjectGoalRevision {
 export interface TopicActivityView {
   topics: TopicActivityGroup[];
 }
+/** Owner desktop navigation, separate from the selected conversation's mutation API. */
+export interface TopicSidebarSession {
+  threadId: string;
+  title: string;
+  kind: "conversation" | "project";
+  state?: "current" | "retired" | "interrupted";
+}
+export interface TopicSidebarView {
+  topics: Array<{
+    id: string;
+    title: string;
+    updatedAt: string;
+    open: boolean;
+    sessions: TopicSidebarSession[];
+    items: Array<{ id: string; title: string; stage: TopicActivityStage }>;
+  }>;
+  unassigned: TopicSidebarSession[];
+}
 export type JevClassification =
   | { status: "classified"; related: number; urgent: number; correction: number; risk: number }
   | { status: "unavailable"; reason: string };

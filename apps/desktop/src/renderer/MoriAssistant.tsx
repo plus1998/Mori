@@ -1811,16 +1811,6 @@ export function MoriAssistantSettingsPanel({
   );
 }
 
-const taskStatus = {
-  running: "正在执行",
-  queued: "排队中",
-  completed: "已完成",
-  failed: "执行失败",
-  awaiting_plan: "等待确认",
-  blocked: "需要处理",
-  idle: "空闲",
-};
-
 const LazyFileViewer = lazy(() =>
   import("./WorkspaceFileViewer").then(({ WorkspaceFileViewer }) => ({ default: WorkspaceFileViewer })),
 );
@@ -1892,7 +1882,7 @@ export function MoriAssistantPanel({
   );
   const isPersonalAssistant = activeAssistantId === PERSONAL_ASSISTANT_ID;
   const [identityModalAssistantId, setIdentityModalAssistantId] = useState<string | null>(null);
-  const [sidebarTab, setSidebarTab] = useState<MoriSidebarTab>("activity");
+  const [sidebarTab, setSidebarTab] = useState<MoriSidebarTab>("topics");
   const [selectedFeishuRoomId, setSelectedFeishuRoomId] = useState<string | undefined>(undefined);
   const [selectedApproval, setSelectedApproval] = useState<SelectedApprovalItem | null>(null);
   useEffect(() => {
@@ -1906,7 +1896,7 @@ export function MoriAssistantPanel({
       const nextProfile = assistants.find((item) => item.id === nextId);
       setSidebarTab(
         nextId === PERSONAL_ASSISTANT_ID
-          ? "activity"
+          ? "topics"
           : nextProfile?.hasFeishuChannel
             ? "groups"
             : "home",
@@ -2583,7 +2573,7 @@ export function MoriAssistantPanel({
     });
     setOlderLoading(false);
   };
-  const switchSession = async (id?: string) => {
+  const switchSession = async (id?: string, topicKind?: "conversation"|"project") => {
     setWorkPage("chat");
     if (sessionBusy || sending) return;
     attachmentRevision.current += 1;
@@ -2591,7 +2581,8 @@ export function MoriAssistantPanel({
     await perform(async () => {
       await flushDraft();
       if (id) {
-        await desktopApi().moriAssistantSelectSession(id, activeAssistantId);
+        if(topicKind) await desktopApi().moriAssistantOpenTopicSidebarSession(activeAssistantId,id,topicKind);
+        else await desktopApi().moriAssistantSelectSession(id, activeAssistantId);
       } else {
         await desktopApi().moriAssistantNewSession(activeAssistantId);
         latestDraft.current = "";
@@ -3557,7 +3548,7 @@ export function MoriAssistantPanel({
       setSidebarTab(tab);
       if (!isPersonalAssistant) {
         if (tab === "home") setWorkPage("home");
-        else if (tab === "chat") setWorkPage("chat");
+        else if (tab === "topics") setWorkPage("chat");
         else if (tab === "groups") setWorkPage("groups");
         else if (tab === "approvals") setWorkPage("inbox");
       }
@@ -3584,10 +3575,8 @@ export function MoriAssistantPanel({
             onSelectTab={handleSelectSidebarTab}
             onCustomize={() => setIdentityModalAssistantId(activeDockAssistant.id)}
             onCollapseSidebar={onCloseCards}
-            tasks={snapshot?.tasks ?? []}
-            taskStatusLabels={taskStatus}
-            onOpenTask={(taskId) => void perform(() => desktopApi().moriAssistantOpenTask(taskId))}
-            sessions={sessions ?? []}
+            onOpenTopicSession={(session) => void switchSession(session.threadId,session.kind)}
+            sessions={snapshot?.sessions ?? []}
             currentSessionId={sessionId}
             sessionBusy={sessionBusy || sending}
             historyQuery={historyQuery}
@@ -3700,7 +3689,7 @@ export function MoriAssistantPanel({
                     onOpenCards?.();
                   }}
                   chat={(id) => {
-                    setSidebarTab("chat");
+                    setSidebarTab("topics");
                     if (id) void switchSession(id);
                     else setWorkPage("chat");
                   }}

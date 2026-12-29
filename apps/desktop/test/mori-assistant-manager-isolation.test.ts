@@ -92,6 +92,8 @@ function createTestManager(
   const mcpStore = new McpStore(new DatabaseSync(path.join(dataDir, "mcp.sqlite")));
   mcpStore.initialize();
 
+  const selectedSessions: Array<{ assistantId: string; threadId: string }> = [];
+  const dismissedNotices: Array<{ id: number; threadId: string; kind: string }> = [];
   const manager = new MoriAssistantManager({
     ...ownerDesktop,
     dataDir,
@@ -1391,5 +1393,61 @@ test("legacy saveWorkItem IPC cannot create unscoped work; explicit existing his
     expect(host.store.listWorkItems()).toHaveLength(before+1);
     await expect(Promise.resolve(save({},{id:"not-an-existing-item",title:"假冒旧记录"},PERSONAL_ASSISTANT_ID))).rejects.toThrow();
     expect(host.store.listWorkItems()).toHaveLength(before+1);
+  }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
+});
+
+
+test("owner Topic sidebar lists real permitted topics across desktop sessions, opens historic originals, and denies revoked or external sessions",async()=>{
+  const dataDir=makeTempDir("mori-sidebar-topic-");
+  const handlers=new Map<string,(e:unknown,...args:unknown[])=>unknown>();
+  const owner={owner:true};
+  const {manager}=createTestManager(dataDir,new Map(),{},false,{
+    isOwnerDesktopFrame:e=>e===owner,
+    ipcMain:{handle:(k,cb)=>{handlers.set(k,cb)},removeHandler:k=>{handlers.delete(k)}}
+  });
+  try{
+    await manager.initialize();
+    const instance=manager.requireInstance(PERSONAL_ASSISTANT_ID),service=instance.service,store=instance.operator.store.topics;
+    const {MORI_ASSISTANT_CHANNELS:M}=await import("../src/shared/mori-assistant");
+    const read=handlers.get(M.topicSidebar)!,open=handlers.get(M.openTopicSidebarSession)!;
+    const view=async()=>await read(owner,PERSONAL_ASSISTANT_ID) as import("../src/shared/assistant-topic-activity").TopicSidebarView;
+    expect(await view()).toEqual({topics:[],unassigned:[]});
+    const make=async(title:string)=>{
+      await service.newSession();
+      const first="thr_"+crypto.randomUUID(),now=new Date().toISOString();
+      service["deps"].conversations.saveThread({id:first,title:title+" 原对话",prompt:"",workspacePath:dataDir,status:"idle",message:"",createdAt:now,updatedAt:now,coreKind:"codex"});
+      service.store.state.sessions.unshift({threadId:first,title:title+" 原对话",createdAt:now});
+      const auth=service.resolveDesktopTopicAuthorityForMigration(first)!;
+      const topic=store.createTopic({scopeId:auth.scopeId,title,auth});
+      store.bindSession({topicId:topic.id,threadId:first,auth});
+      return {first,auth,topic};
+    };
+    const a=await make("项目资料"),b=await make("另一项工作");
+    // Rotate the first logical Topic into another real native context; both exact same-grant
+    // history and current threads remain navigable, even while a different desktop scope is selected.
+    const second=await service.createScopedDesktopDecisionSession(a.auth,"项目后续");store.bindSession({topicId:a.topic.id,threadId:second,auth:a.auth});
+    await service.selectSession(b.first);
+    const item=instance.operator.store.createTopicWorkItem({topicId:a.topic.id,title:"核对资料",objective:"整理资料",auth:a.auth,sourceKey:"real",actionKey:"create"});
+    store.registerExecution({itemId:item.id,topicId:a.topic.id,executionKey:"real-fact",specRevision:1,attempt:"one",auth:a.auth,execution:{key:"real-fact",status:"queued"}});
+    store.recordExecution({itemId:item.id,topicId:a.topic.id,executionKey:"real-fact",specRevision:1,attempt:"one",auth:a.auth,state:"running"});
+    const im=await service.resolveOrCreateImSession("feishu:another-group","其他群私有记录","feishu");
+    const current=await view();
+    expect(new Set(current.topics.map(t=>t.title))).toEqual(new Set(["项目资料","另一项工作"]));
+    const group=current.topics.find(t=>t.id===a.topic.id)!;
+    expect(group.sessions.map(s=>[s.threadId,s.state])).toEqual([[second,"current"],[a.first,"retired"]]);
+    expect(group.items).toEqual([{id:item.id,title:"核对资料",stage:"running"}]);
+    expect(JSON.stringify(current)).not.toContain(im);
+    await expect(Promise.resolve(read({},PERSONAL_ASSISTANT_ID))).rejects.toThrow("主窗口");
+    await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,im,"conversation"))).rejects.toThrow("不可打开");
+    await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,a.first,"project"))).rejects.toThrow("不可打开");
+    await open(owner,PERSONAL_ASSISTANT_ID,a.first,"conversation");
+    expect(service.store.state.currentThreadId).toBe(a.first);
+    store.revokeScopePrincipal(a.auth.scopeId,a.auth.principalId);
+    expect((await view()).topics.map(t=>t.title)).toEqual(["另一项工作"]);
+    await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,second,"conversation"))).rejects.toThrow("不可打开");
+    const work=await manager.createWorkAssistant({name:"隔离工作助理",templateId:"developer"});
+    manager.registry.setActiveAssistantId(work.id);
+    expect(await view()).toEqual({topics:[],unassigned:[]});
+    await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,b.first,"conversation"))).rejects.toThrow("不可打开");
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });

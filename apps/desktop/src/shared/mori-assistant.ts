@@ -260,6 +260,8 @@ export const MORI_ASSISTANT_CHANNELS = {
   followUpReorder: "mori-assistant:follow-up-reorder",
   followUpPause: "mori-assistant:follow-up-pause",
   topicActivity: "mori-assistant:topic-activity",
+  topicSidebar: "mori-assistant:topic-sidebar",
+  openTopicSidebarSession: "mori-assistant:open-topic-sidebar-session",
   projectTopicGoal: "mori-assistant:project-topic-goal",
   reviseProjectTopicGoal: "mori-assistant:revise-project-topic-goal",
   actOnTopicItem: "mori-assistant:act-on-topic-item",

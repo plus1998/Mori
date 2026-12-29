@@ -5,8 +5,9 @@ import { randomUUID, createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { availableParallelism } from "node:os";
 import type { MoriTopicStore } from "./mori-topic-store";
+import { workActivityStage } from "./mori-topic-activity";
 import type { TopicAuthority, TopicLease, TopicWorkItem, TopicReplyAddress, TopicExecutionState, TopicAction, DesktopRevisionDelivery, DesktopRevisionTarget } from "../shared/mori-topic";
-import type { TopicActivityCommand, TopicActivityRuntimeFacts } from "../shared/assistant-topic-activity";
+import type { TopicActivityCommand, TopicActivityRuntimeFacts, TopicSidebarSession, TopicSidebarView } from "../shared/assistant-topic-activity";
 import type { MoriAssistantInbox } from "./mori-assistant-inbox";
 import {SessionResourceBusy} from "./session-execution-resources";
 import type { SessionEndpointBus, SessionEndpointCommand, SessionEndpointAck, SessionEndpointAttempt, SessionEndpointReceipt } from "./session-endpoint";
@@ -4391,13 +4392,68 @@ export class MoriAssistantService {
   }
 
   getDesktopTopicAuthority(threadId:string): TopicAuthority | undefined {
-    if (!this.topicStore || this.store.state.currentThreadId!==threadId || !this.isDesktopThread(threadId)) return;
-    const scope=this.topicStore.getTopicScopeForThread(threadId);
-    if(!scope||scope.platform!=="desktop")return;
+    if (this.store.state.currentThreadId!==threadId || !this.topicStore?.getTopicScopeForThread(threadId)) return;
+    return this.existingDesktopTopicAuthority(threadId);
+  }
+
+  /** A read-only proof from a genuine local session; never mint/refresh any grant while browsing. */
+  private existingDesktopTopicAuthority(threadId:string): TopicAuthority | undefined {
+    if (!this.topicStore || !this.isDesktopThread(threadId)) return;
+    const scope=this.topicStore.getTopicScopeForThread(threadId)??this.topicStore.desktopScopeForSourceThread(this.assistantId,threadId);
+    if(!scope||scope.platform!=="desktop"||scope.chatType!=="local"||scope.channelId!==this.assistantId)return;
     const version=this.desktopAuthorityVersion();
     const auth:TopicAuthority={scopeId:scope.id,principalId:OWNER_PRINCIPAL_ID,
       authorityVersion:version,contextFingerprint:version,isOwner:true};
     try {this.assertTopicAuthority(auth);return auth;}catch{return;}
+  }
+
+  /** Only the trusted main-window active assistant calls this read-only navigation projection. */
+  desktopTopicSidebar(): TopicSidebarView {
+    const store=this.topicStore, result:TopicSidebarView={topics:[],unassigned:[]};
+    if(!store)return result;
+    const scopes=new Map<string,TopicAuthority>();
+    const local=this.desktopSessions().filter(s=>this.isDesktopThread(s.threadId));
+    const title=(value:string,fallback:string)=>value.trim().replace(/\b(?:W-\d{3,}|S-[a-f\d]{12}|(?:thr|topic|wi|scope|smsg)_[a-f\d-]{12,})\b/gi,"").trim()||fallback;
+    const session=(s:MoriAssistantSession):TopicSidebarSession=>({threadId:s.threadId,title:title(s.title,"对话"),kind:"conversation"});
+    for(const s of local){
+      const binding=store.topicSessionByThread(s.threadId);
+      const auth=this.existingDesktopTopicAuthority(s.threadId);
+      if(auth)scopes.set(auth.scopeId,auth);
+      if(!binding && (auth||!store.desktopScopeForSourceThread(this.assistantId,s.threadId)))result.unassigned.push(session(s));
+    }
+    for(const auth of scopes.values()){
+      for(const {topic,items} of store.catalog(auth.scopeId,auth)){
+        if(!store.canReadTopicContent(topic.id,auth)) continue;
+        const visible=items.filter(item=>store.canReadWorkItemEvidence(item.id,topic.id,auth));
+        const sessions:TopicSidebarSession[]=local.flatMap(s=>{
+          const b=store.topicSessionByThread(s.threadId);
+          return b?.topicId===topic.id && b.principalId===auth.principalId && b.authorityVersion===auth.authorityVersion &&
+            b.contextFingerprint===auth.contextFingerprint ? [{...session(s),state:b.state}] : [];
+        });
+        sessions.sort((a,b)=>Number(b.state==="current")-Number(a.state==="current"));
+        for(const [id,record] of Object.entries(this.store.state.topicProjectExecutions??{})){
+          const work=record.origin.topicWork;
+          const item=visible.find(i=>i.id===work?.itemId);
+          if(!work||!item||this.topicPermissionKey(work.auth)!==this.topicPermissionKey(auth))continue;
+          const native=this.deps.conversations.getThread(id);
+          if(!native||!this.projects().includes(path.resolve(native.workspacePath)))continue;
+          try{
+            const sub=store.getReplySubscription(work.subscriptionId,auth), scope=store.getScope(auth.scopeId);
+            if(sub.itemId!==item.id || sub.address.platform!=="desktop" || sub.address.channelId!==this.assistantId ||
+              sub.address.chatId!==scope?.chatId||sub.address.threadKey!==scope.threadKey)continue;
+            if(!store.readExecutionFacts(item.id,topic.id,auth).some(f=>f.executionKey===record.executionKey&&f.attempt===record.attempt&&!f.superseded))continue;
+            if(!sessions.some(s=>s.threadId===id))sessions.push({threadId:id,title:title(item.title,"项目会话"),kind:"project"});
+          }catch{/* Missing original authority/linkage is not navigable. */}
+        }
+        result.topics.push({id:topic.id,title:title(topic.title,"主题"),updatedAt:topic.updatedAt,open:topic.lifecycle==="open",sessions,
+          items:visible.map(item=>{
+            const facts=store.readExecutionFacts(item.id,topic.id,auth).filter(f=>f.specRevision===item.specRevision&&!f.superseded).map(f=>f.state);
+            return {id:item.id,title:title(item.title,"事项"),stage:workActivityStage(item,facts,this.readDesktopWorkItemRuntime(auth,topic.id,item.id))};
+          })});
+      }
+    }
+    result.topics.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
+    return result;
   }
 
   private assertTopicAuthority(auth: TopicAuthority): void {
@@ -4960,7 +5016,9 @@ export class MoriAssistantService {
   }
   getDesktopWorkItemControls(threadId:string,topicId:string,itemId:string):TopicActivityRuntimeFacts {
     const auth=this.getDesktopTopicAuthority(threadId);
-    if(!auth)return {actions:[]};
+    return auth?this.readDesktopWorkItemRuntime(auth,topicId,itemId):{actions:[]};
+  }
+  private readDesktopWorkItemRuntime(auth:TopicAuthority,topicId:string,itemId:string):TopicActivityRuntimeFacts {
     try{
       const item=this.topicItem(topicId,itemId,auth);
       if(item.businessState==="legacy_closed")return {actions:[]};

@@ -224,6 +224,16 @@ export async function runNativeTopicScenario(
       messages.filter((x) => x.meta_kind === "endpoint.append").reduce((n, x) => n + Number(x.count), 0),
     ).toBe(1);
     await page.screenshot({ path: path.join(root, "project-original-updated.png") });
+    await page.getByRole("button",{name:"Mori",exact:true}).click();
+    const sidebar=page.locator(".mori-codex-sidebar");
+    if(!await sidebar.isVisible())await page.getByRole("button",{name:"打开工作区卡片"}).click();
+    await sidebar.getByRole("tab",{name:"活动",exact:true}).click();
+    await sidebar.getByRole("button",{name:/样例项目/}).click({timeout:20000});
+    const linkedProject=sidebar.getByRole("button",{name:/核对提示.*项目会话/});
+    await expect(linkedProject).toBeVisible();
+    await page.screenshot({path:path.join(root,"topic-sidebar-project.png")});
+    await linkedProject.click();
+    await expect(page.locator(".ma-project-goal").getByRole("button",{name:/修改所属事项目标.*核对提示/})).toBeVisible({timeout:20000});
     await fs.writeFile(
       path.join(root, "project-reconciliation.json"),
       JSON.stringify({ rows, messages, nativeResults }, null, 2),

@@ -40,6 +40,7 @@ await Promise.all(
 const projectOrigin = process.argv.includes("--project-origin");
 const nativeRounds = projectOrigin || process.argv.includes("--native-rounds");
 const threadId = "topic-fixture-" + randomUUID();
+const otherThreadId="topic-other-"+randomUUID(), otherHistoryId="topic-history-"+randomUUID();
 async function seedCards() {
   const now = new Date().toISOString();
   const state = new MoriAssistantStore(path.join(profile, "mori-assistant.json"));
@@ -54,7 +55,10 @@ async function seedCards() {
     wechatEnabled: false,
     floatingEnabled: false,
   };
-  state.state.sessions = [{ threadId, title: "春季行程计划", createdAt: now }];
+  state.state.sessions = [{ threadId, title: "春季行程计划", createdAt: now },
+    {threadId:otherThreadId,title:"采购核对后续",createdAt:now},
+    {threadId:otherHistoryId,title:"采购最初记录",createdAt:now},
+  ];
   state.state.currentThreadId = threadId;
   await state.save();
   const convDb = new DatabaseSync(path.join(profile, "eco-coding.sqlite"));
@@ -71,6 +75,8 @@ async function seedCards() {
     updatedAt: now,
     coreKind: "codex",
   } as Parameters<typeof conv.saveThread>[0]);
+  for(const [id,title] of [[otherThreadId,"采购核对后续"],[otherHistoryId,"采购最初记录"]])
+    conv.saveThread({id:id!,title:title!,prompt:"核对隔离测试采购",workspacePath:workspace,status:"completed",message:"",createdAt:now,updatedAt:now,coreKind:"codex"});
   convDb.close();
   const settings = state.state.settings;
   const version = createHash("sha256")
@@ -122,6 +128,12 @@ async function seedCards() {
   });
   const target = topics.createTopic({ scopeId: scope.id, title: "出行预算", summary: "核对预计支出", auth });
   topics.bindSession({ topicId: source.id, threadId, auth });
+  const otherScope=topics.resolveScope({platform:"desktop",channelId:"personal",chatId:otherHistoryId,threadKey:otherHistoryId,chatType:"local",principalId:"owner",authorityVersion:version});
+  const otherAuth={...auth,scopeId:otherScope.id};
+  const other=topics.createTopic({scopeId:otherScope.id,title:"独立采购主题",auth:otherAuth});
+  topics.bindSession({topicId:other.id,threadId:otherHistoryId,auth:otherAuth});
+  topics.bindSession({topicId:other.id,threadId:otherThreadId,auth:otherAuth});
+
   function add(
     title: string,
     stage: "received" | "queued" | "running" | "decision" | "review" | "done",
@@ -351,6 +363,30 @@ try {
     await runNativeTopicScenario(page, root, profile, await allocatePort(), projectOrigin);
   } else {
     const { selected, target, source, subscription, sqlite } = cards!;
+    const sidebar=page.locator(".mori-codex-sidebar");
+    if(!await sidebar.isVisible())await page.getByRole("button",{name:"打开工作区卡片"}).click();
+    await expect(sidebar.getByRole("tab",{name:"活动",exact:true})).toBeVisible();
+    await sidebar.getByRole("tab",{name:"活动",exact:true}).click();
+    await expect(sidebar.getByRole("tab",{name:"对话",exact:true})).toHaveCount(0);
+    await expect(sidebar.getByRole("tab",{name:"主题",exact:true})).toHaveCount(0);
+    await expect(sidebar.getByRole("button",{name:"新建对话",exact:true})).toBeVisible();
+    await sidebar.getByRole("button",{name:/周末出行/}).click({timeout:20000});
+    await expect(sidebar.getByText("关联会话",{exact:true})).toBeVisible();
+    await expect(sidebar.getByRole("button",{name:"春季行程计划",exact:true})).toBeVisible();
+    await expect(sidebar.getByText("事项进度",{exact:true})).toBeVisible();
+    await expect(sidebar.getByText("执行中",{exact:true})).toBeVisible();
+    await page.screenshot({path:path.join(root,"topic-sidebar-expanded.png")});
+    await sidebar.getByRole("button",{name:/独立采购主题/}).click();
+    await expect(sidebar.getByRole("button",{name:/采购最初记录/})).toBeVisible();
+    await sidebar.getByRole("button",{name:/采购最初记录/}).click();
+    await expect.poll(()=>page.evaluate(async()=> (await window.eco!.moriAssistantSnapshot(undefined,false,"personal")).currentThreadId)).toBe(otherHistoryId);
+    await expect(sidebar.getByRole("button",{name:/采购最初记录/})).toHaveClass(/is-active/);
+    await page.screenshot({path:path.join(root,"topic-sidebar-history.png")});
+    await sidebar.getByRole("button",{name:"春季行程计划",exact:true}).click();
+    await expect.poll(()=>page.evaluate(async()=> (await window.eco!.moriAssistantSnapshot(undefined,false,"personal")).currentThreadId)).toBe(threadId);
+    await sidebar.getByRole("button",{name:/出行预算/}).click();
+    await expect(sidebar.getByText("暂无可打开的关联会话",{exact:true})).toBeVisible();
+    await page.getByRole("button",{name:"收起工作区卡片"}).click();
     const panel = page.locator(".ma-panel");
     const toggle = panel.getByRole("button", { name: /话题与事项|Topics and work/ });
     await expect(toggle).toBeVisible({ timeout: 35_000 });
