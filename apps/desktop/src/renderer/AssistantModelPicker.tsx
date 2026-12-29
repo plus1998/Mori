@@ -13,7 +13,7 @@ import type { AssistantAgent } from "../shared/assistant-subtask";
 
 import { recommendedPolicySummary } from "../shared/recommended-accounts";
 
-export function AssistantHarnessModel({ settings }: { settings: MoriAssistantSettings }) {
+export function AssistantHarnessModel({ settings, providers }: { settings: MoriAssistantSettings; providers?: MoriAssistantSnapshot["customProviders"] | undefined }) {
   const { t } = useTranslation();
   if (settings.accountMode === "recommended") {
     const firstRule = settings.recommendedAccounts.providers[0];
@@ -45,7 +45,7 @@ export function AssistantHarnessModel({ settings }: { settings: MoriAssistantSet
   const core = agent === "grok" || agent === "antigravity" ? "acp" : agent;
   const acp = agent === "antigravity" ? agent : undefined;
   const model = agent === "grok" ? settings.grokModel
-    : agent === "antigravity" ? settings.agyModel : settings.model;
+    : agent === "antigravity" ? settings.agyModel : assistantModelRef(settings, undefined, providers).modelId;
   const harness = coreDisplayName(core, acp);
   const modelName = model ? formatComposerModelName(model) : t("common.default");
   const effortLabel =
@@ -71,6 +71,7 @@ export function AssistantModelPicker({
   agent = settings?.agent ?? "codex",
   initialOpen = false,
   openRequest = 0,
+  initialProviderId,
   onSelect,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
@@ -82,6 +83,7 @@ export function AssistantModelPicker({
   agent?: AssistantAgent;
   initialOpen?: boolean;
   openRequest?: number;
+  initialProviderId?: string | undefined;
   onSelect: (choice: ModelRef) => void | Promise<void>;
 }) {
   const allowedCustomProviderIds = useMemo(() => new Set(providers?.map((provider) => provider.id)), [providers]);
@@ -98,6 +100,7 @@ export function AssistantModelPicker({
       assistantCandidateLabels={assistantCandidateLabels}
       initialOpen={initialOpen}
       openRequest={openRequest}
+      initialCustomProviderId={initialProviderId}
       coreKind={agent}
       panelZIndex={floating ? 10001 : undefined}
       showTooltip={!floating}
@@ -259,7 +262,7 @@ export function AssistantConversationModelPicker({
           {ASSISTANT_HARNESSES.map(harness => <option key={harness.id} value={harness.id}>{harness.label}</option>)}
         </select>
       </label>
-      {picked === "recommended" ? <AssistantHarnessModel settings={settings} /> : isAcp ? (
+      {picked === "recommended" ? <AssistantHarnessModel settings={settings} providers={snapshot.customProviders} /> : isAcp ? (
         <ComposerAcpModelTrigger anchorRef={anchorRef} models={acpModels}
           initialOpen={Boolean(draftHarness)} openRequest={openRequest}
           selectedModelId={acpModel || undefined}
@@ -293,6 +296,7 @@ export function AssistantConversationModelPicker({
           agent={picked}
           initialOpen={Boolean(draftHarness)}
           openRequest={openRequest}
+          initialProviderId={settings.modelSource === "custom" ? settings.providerId : undefined}
           settings={picked === actual ? settings : undefined}
           providers={snapshot.customProviders}
           accountId={accountId}

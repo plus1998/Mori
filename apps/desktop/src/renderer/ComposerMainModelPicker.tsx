@@ -146,6 +146,7 @@ export function ComposerMainModelPicker({
   eligibleCandidateIds,
   assistantCandidateIds,
   assistantCandidateLabels,
+  initialCustomProviderId,
   mainAccountId,
   onClear,
   onManageAccounts,
@@ -171,6 +172,7 @@ export function ComposerMainModelPicker({
   /** Exact currently authorized custom candidates; Login remains available to Codex. */
   assistantCandidateIds?: ReadonlySet<string> | undefined;
   assistantCandidateLabels?: ReadonlyMap<string,string> | undefined;
+  initialCustomProviderId?: string | undefined;
   mainAccountId?: string | undefined;
   onClear?: (() => void | Promise<void>) | undefined;
   onManageAccounts?: (() => void) | undefined;
@@ -438,6 +440,15 @@ export function ComposerMainModelPicker({
   useEffect(() => {
     if (open && !model && !source && onlyScopedProvider) setSource(onlyScopedProvider);
   }, [open, model, source, onlyScopedProvider]);
+  // Choosing a new assistant Harness is a browse action, not a model commit.
+  // Keep the previous compatible custom provider (or the sole custom provider)
+  // visible so the next interaction can select a model directly.
+  const defaultAssistantProvider = purpose === "assistant" &&
+    (providers.find(p=>p.id===initialCustomProviderId)?.id ??
+      (providers.length === 1 && providers[0]?.id !== "login" && providers[0]?.id !== "oauth" ? providers[0]?.id : undefined));
+  useEffect(() => {
+    if (open && !model && !source && defaultAssistantProvider) setSource(defaultAssistantProvider);
+  }, [open, model, source, defaultAssistantProvider]);
   const selectedProvider = providers.find((provider) => provider.id === source);
   const accountMode = modelPickerAccountMode(source, purpose);
   const accountSource = !managedCatalog && accountMode === "select";

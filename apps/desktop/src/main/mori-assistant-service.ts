@@ -1652,6 +1652,13 @@ export class MoriAssistantService {
       }
       const needsCodex = settings.agent === "codex";
       if (needsCodex) this.validateCustomProvider(settings);
+      if (routeChanged() && settings.enabled && settings.modelSource === "custom" &&
+          (needsCodex || settings.agent === "pi" || settings.agent === "claude")) {
+        const provider = this.deps.customProviders().find(p => p.id === settings.providerId);
+        if (provider?.models.some(m => m.candidateModelId) &&
+            !provider.models.some(m => m.id === settings.model || m.candidateModelId === settings.model))
+          throw new Error("候选模型已移除或对应多个端点，请重新选择。");
+      }
       if (settings.enabled && needsCodex && settings.modelSource === "chatgpt") {
         if (!settings.accountIds.length) throw new Error("启用助手前请选择 ChatGPT 账号。");
         const accounts = await (await this.deps.accounts()).listAccounts();
@@ -1666,31 +1673,31 @@ export class MoriAssistantService {
     const changingRoute = routeChanged();
     this.routeMutationInProgress = changingRoute;
     try {
-    let gitChanged = false;
-    try {
-      await this.deps.settingsChanged(settings);
-      if (settings.workspaceGitRemote !== previous.workspaceGitRemote) {
-        await configureMoriAssistantGit(this.workspacePath, settings.workspaceGitRemote, this.deps.runGit);
-        gitChanged = true;
-      }
-      this.store.state.settings = settings;
-      await this.store.save();
-    } catch (error) {
-      this.store.state.settings = previous;
+      let gitChanged = false;
       try {
-        if (gitChanged) {
-          await configureMoriAssistantGit(this.workspacePath, previous.workspaceGitRemote, this.deps.runGit);
+        await this.deps.settingsChanged(settings);
+        if (settings.workspaceGitRemote !== previous.workspaceGitRemote) {
+          await configureMoriAssistantGit(this.workspacePath, settings.workspaceGitRemote, this.deps.runGit);
+          gitChanged = true;
         }
-      } finally {
-        await this.deps.settingsChanged(previous);
+        this.store.state.settings = settings;
+        await this.store.save();
+      } catch (error) {
+        this.store.state.settings = previous;
+        try {
+          if (gitChanged) {
+            await configureMoriAssistantGit(this.workspacePath, previous.workspaceGitRemote, this.deps.runGit);
+          }
+        } finally {
+          await this.deps.settingsChanged(previous);
+        }
+        throw error;
       }
-      throw error;
-    }
-    await this.releaseAllRuntimes();
-    await this.syncSessionsForModelProviderSwitch(previous, settings);
-    this.subtasks.pump();
-    this.error = undefined;
-    this.status = "idle";
+      await this.releaseAllRuntimes();
+      await this.syncSessionsForModelProviderSwitch(previous, settings);
+      this.subtasks.pump();
+      this.error = undefined;
+      this.status = "idle";
     } finally {
       this.routeMutationInProgress = false;
       this.emit();

@@ -6235,7 +6235,12 @@ test("conversation route is locked during a real active turn and saved settings 
   const f = await fixture({custom:true});
   try {
     const running = f.service.send("activity-model-route", "desktop", "route-running");
-    await waitForActivity(f.service, "正在思考");
+    for(let i=0;i<600;i++){
+      const log = await fs.readFile(path.join(f.root,"runtime-requests.jsonl"),"utf8").catch(()=>"");
+      if(log.includes('"method":"turn/start"'))break;
+      await Bun.sleep(10);
+    }
+    expect(await fs.readFile(path.join(f.root,"runtime-requests.jsonl"),"utf8")).toContain('"method":"turn/start"');
     expect((await f.service.snapshot()).routeLocked).toBe(true);
     const before = f.service.settings.model;
     await expect(f.service.saveSettings({...f.service.settings,model:"next-model",reasoningEffort:"max"}))
@@ -6258,4 +6263,29 @@ test("conversation route is locked during a real active turn and saved settings 
     await f.service.close();
     f.db.close();
   }
+});
+
+test("a message arriving while the conversation route commits waits for the new persisted route", async () => {
+  let entered!:()=>void;
+  let resume!:()=>void;
+  const enteredSave = new Promise<void>(resolve => { entered=resolve; });
+  const resumeSave = new Promise<void>(resolve => { resume=resolve; });
+  const f=await fixture({custom:true,settingsChanged:async settings=>{
+    if(settings.model==="new-route"){entered();await resumeSave;}
+  }});
+  try {
+    const saving=f.service.saveSettings({...f.service.settings,model:"new-route",reasoningEffort:"max"});
+    await enteredSave;
+    expect((await f.service.snapshot()).routeLocked).toBe(true);
+    const incoming=f.service.send("queued while saving","desktop","queued-during-save");
+    await Bun.sleep(100);
+    expect((await fs.readFile(path.join(f.root,"runtime-requests.jsonl"),"utf8").catch(()=>""))).not.toContain('"method":"turn/start"');
+    resume();
+    await saving;
+    await incoming;
+    const requests=(await fs.readFile(path.join(f.root,"runtime-requests.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
+    expect(requests.filter(request=>request.method==="turn/start").map(request=>request.model))
+      .toEqual([buildCodexGatewayModelAlias("custom","new-route","openai_chat_completions")]);
+    expect((await f.service.snapshot()).settings).toMatchObject({model:"new-route",reasoningEffort:"max"});
+  } finally { resume(); await f.service.close(); f.db.close(); }
 });

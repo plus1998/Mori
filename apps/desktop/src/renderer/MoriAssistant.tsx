@@ -2521,7 +2521,9 @@ export function MoriAssistantPanel({
       const latest = await desktopApi().moriAssistantSnapshot(undefined, false, activeAssistantId);
       if (configAssistantRef.current !== activeAssistantId || latest.routeLocked || latest.status === "running" || latest.status === "waiting")
         throw new Error(t("moriUi.moriAssistant.busySettings"));
-      await desktopApi().moriAssistantSaveSettings({ ...latest.settings, ...patch }, activeAssistantId);
+      const selectedAccount = patch.modelSource === "chatgpt" ? patch.accountIds?.[0] : undefined;
+      const accountIds = selectedAccount ? [selectedAccount,...latest.settings.accountIds.filter(id=>id!==selectedAccount)] : patch.accountIds;
+      await desktopApi().moriAssistantSaveSettings({ ...latest.settings, ...patch, ...(accountIds ? { accountIds } : {}) }, activeAssistantId);
       await refresh();
     } finally {
       configSavingRef.current = false;
@@ -2830,7 +2832,7 @@ export function MoriAssistantPanel({
   );
   /* The floating window is only 360-430px wide: the model picker moves into the
    * same above-input popover the maximized task panel uses, keeping the draft wide. */
-  const harnessModel = settings ? <AssistantHarnessModel settings={settings} /> : null;
+  const harnessModel = settings ? <AssistantHarnessModel settings={settings} providers={snapshot?.customProviders} /> : null;
   const mainModelPicker = settings && snapshot ? (
     <AssistantConversationModelPicker
       key={activeAssistantId}
