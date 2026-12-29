@@ -516,6 +516,8 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
         isExternalTenant:false,sourceChatIds:[feishuTarget.chatId],
       }]);
       const requester=host.bindOwnerIdentity({channelId:feishuTarget.channelId,platformUserId:feishuTarget.mentionPlatformUserId});
+      await expect(host.sendFeishuScheduledNotification(feishuTarget,"有账号但没有原消息","missing-anchor")).rejects.toThrow(/无法核验/);
+      expect(sentTexts).toHaveLength(0);
       const original:NormalizedInboundMessage={platform:"feishu",channelId:feishuTarget.channelId,
         platformEventId:"ev_original_remind_001",platformMessageId:feishuTarget.replyToMessageId,
         senderType:"user",senderPlatformId:feishuTarget.mentionPlatformUserId,text:"提醒我提交订单图工作台的代码",
@@ -528,6 +530,19 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
       const consumed=host.store.inbox.claim(inbox.key)!;
       host.store.inbox.settle(inbox.key,consumed.attemptId!,{state:"consumed"});
       expect(host.verifyTopicAuthority(authority)).toBe(true);
+      await expect(host.sendFeishuScheduledNotification({...feishuTarget,chatId:"forged-other-group"},"伪造目标","wrong-address")).rejects.toThrow(/无法核验/);
+      expect(sentTexts).toHaveLength(0);
+
+      // Historical project picker is inert even for an actual bound owner.
+      const oldBatch="legacy-batch-pending";
+      host.store.saveMessageBatch({id:oldBatch,channelId:feishuTarget.channelId,chatId:feishuTarget.chatId,
+        chatType:"group",threadKey:"main",principalId:requester.id,priority:0,combinedText:"旧历史请求",attachments:[],
+        eventIds:[inbox.record.id],status:"awaiting_owner",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()});
+      const historical=await host["handleCardAction"]({platform:"feishu",channelId:feishuTarget.channelId,
+        operatorPlatformId:requester.identities[0]!.platformUserId,cardMessageId:"old_picker",chatId:feishuTarget.chatId,
+        actionName:"pick_project",value:{batchId:oldBatch,projectPath:"/tmp/other-project",mode:"execute"},occurredAt:new Date().toISOString()});
+      expect(historical.toast).toMatchObject({type:"warning",content:expect.stringContaining("旧项目选择卡片已停用")});
+      expect(host.store.getMessageBatch(oldBatch)?.status).toBe("awaiting_owner");
 
       // Actual authorized original Feishu reply, same occurrence intent.
       const deliveryRes = await host.sendFeishuScheduledNotification(

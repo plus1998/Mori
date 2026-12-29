@@ -627,6 +627,11 @@ export class OperatorHost {
         }
         const auth=record.payload.authority as TopicAuthority|undefined;
         if(auth&&!this.verifyTopicAuthority(auth))return false;
+        if(typeof record.payload.originalReplyRef==="string"){
+          const address=record.payload.address as ChannelAddress|undefined;
+          if(!auth||!address||!this.verifyOriginalReplyReceipt(record.payload.originalReplyRef,auth,address))
+            return "原飞书提醒请求人、消息或权限已失效。";
+        }
         if(record.payload.scheduledDelivery && typeof record.payload.replySubscriptionId==="string"){
           try{
             if(!auth)return false;
@@ -3971,7 +3976,7 @@ export class OperatorHost {
   }
 
   private async sendViaOutbox(address:ChannelAddress,op:"send_message"|"send_card"|"send_image"|"send_file"|"send_direct",data:{text?:string;card?:OutboundCardSpec;image?:{path?:string;url?:string};file?:{path:string;fileName?:string};platformUserId?:string},
-    opts:OutboundSendOptions, sourceKey:string, authority?:TopicAuthority, fixedAction=false):Promise<{messageId:string;imageKey?:string;fileKey?:string;fileName?:string}> {
+    opts:OutboundSendOptions, sourceKey:string, authority?:TopicAuthority, fixedAction=false,originalReplyRef?:string):Promise<{messageId:string;imageKey?:string;fileKey?:string;fileName?:string}> {
     const local=data.file?.path??data.image?.path;
     let attachmentSha256:string|undefined;
     if(local){
@@ -3980,7 +3985,8 @@ export class OperatorHost {
     }
     if(authority && [sourceKey,address.replyToMessageId].some(id=>typeof id==="string"&&this.store.inbox.outboundHeld(authority.scopeId,authority.principalId,id)))
       throw markFeishuReplyNotDispatched(new Error("原请求人已暂停尚未发送的内容，请重新确认。"));
-    const payload={address,...data,opts,sourceKey,...(attachmentSha256?{attachmentSha256}:{}),...(authority?{authority}:{})};
+    const payload={address,...data,opts,sourceKey,...(attachmentSha256?{attachmentSha256}:{}),...(authority?{authority}:{}),
+      ...(originalReplyRef?{originalReplyRef}:{})};
     const intentKey=createHash("sha256").update(JSON.stringify(fixedAction?[sourceKey,op,address]:[sourceKey,op,address,data,opts])).digest("hex");
     const queued=this.store.enqueueOutbox({channelId:address.channelId,opType:op,payload,intentKey});
     const receipt=await this.outboxWorker.deliverIntent(queued.id);
@@ -4013,39 +4019,50 @@ export class OperatorHost {
     },principal);
     return this.verifyTopicAuthority(authority)?authority:undefined;
   }
+  private verifyOriginalReplyReceipt(ref:string,auth:TopicAuthority,address:ChannelAddress):boolean {
+    const receipt=this.store.inbox.get(ref),event=receipt&&this.store.inboundEvent(receipt.sourceRef);
+    const principal=event&&this.store.findPrincipalByIdentity(event.channelId,event.senderPlatformId);
+    const scope=this.store.topics.getScope(auth.scopeId);
+    return Boolean(receipt&&event&&scope&&principal&&receipt.identity.platform==="feishu"&&
+      event.rawMeta.senderType==="user"&&receipt.scopeId===auth.scopeId&&receipt.principalId===auth.principalId&&
+      receipt.authorityVersion===auth.authorityVersion&&receipt.recalledAt===undefined&&
+      !["rejected","cancelled","unknown"].includes(receipt.state)&&principal.id===auth.principalId&&
+      event.channelId===address.channelId&&event.chatId===address.chatId&&event.chatType===address.chatType&&
+      event.platformMessageId===address.replyToMessageId&&scope.channelId===address.channelId&&scope.chatId===address.chatId&&
+      Boolean(address.inThread)===(scope.threadKey!=="main")&&
+      (scope.threadKey==="main"||event.threadKey===scope.threadKey)&&this.verifyTopicAuthority(auth));
+  }
+
   async sendFeishuScheduledNotification(
     target: MoriScheduledFeishuTarget,
     text: string,
     sourceKey?:string,
   ): Promise<{ messageId?: string }> {
-    const channel = this.assertImChannelReadyForOutbound(target.channelId);
-    const address: ChannelAddress = {
-      channelId: target.channelId,
-      platform: channel.platform,
-      chatType: target.chatType,
-      chatId: target.chatId,
-      threadKey: target.replyToMessageId
-        ? `reply:${target.replyToMessageId}`
-        : `${target.chatType}:${target.chatId}`,
-      ...(target.replyToMessageId ? { replyToMessageId: target.replyToMessageId } : {}),
-    };
-    const mentions: OutboundMention[] =
-      target.chatType === "group" && target.mentionPlatformUserId
-        ? [
-            {
-              platformUserId: target.mentionPlatformUserId,
-              ...(target.mentionDisplayName ? { displayName: target.mentionDisplayName } : {}),
-            },
-          ]
-        : [];
-    if(target.replyInThread && !target.replyToMessageId)throw new Error("原飞书话题锚点不可用，未发送。");
-    const meta:MoriAssistantImMessageMeta={platform:"feishu",channelId:target.channelId,chatId:target.chatId,chatType:target.chatType,
-      ...(target.replyToMessageId?{platformMessageId:target.replyToMessageId}:{}),inThread:target.replyInThread===true,
-      ...(target.mentionPlatformUserId?{senderPlatformId:target.mentionPlatformUserId}:{})};
-    const authority=this.authorityFromImMeta(meta);
-    if(!authority)throw new Error("无法核验原通知受众及请求人授权，未发送。");
-    return this.sendViaOutbox(address,"send_message",{text},{replyInThread:target.replyInThread===true,
-      ...(mentions.length?{mentions}:{})},sourceKey??randomUUID(),authority);
+    // Old schedule metadata is not a permission grant. Prove the original
+    // human request and its exact address from the durable receipt before
+    // producing any effect; missing/uncertain legacy origin stays pending.
+    this.assertImChannelReadyForOutbound(target.channelId);
+    const origin=target.replyToMessageId?this.store.findInboundEventByPlatformMessageId(target.channelId,target.replyToMessageId):undefined;
+    const receipt=origin&&this.store.inbox.getBySourceRef(origin.id);
+    const principal=origin&&this.store.findPrincipalByIdentity(target.channelId,origin.senderPlatformId);
+    if(!origin||!receipt||!principal||origin.senderPlatformId!==target.mentionPlatformUserId||
+      origin.chatId!==target.chatId||origin.chatType!==target.chatType||origin.rawMeta.senderType!=="user"||
+      Boolean(origin.rawMeta.inThread||origin.rawMeta.threadId)!==Boolean(target.replyInThread))
+      throw Error("无法核验原通知受众及请求人授权，未发送。");
+    const address:ChannelAddress={channelId:origin.channelId,platform:"feishu",chatType:origin.chatType,chatId:origin.chatId,
+      threadKey:origin.threadKey,replyToMessageId:origin.platformMessageId,inThread:target.replyInThread===true,
+      ...(typeof origin.rawMeta.platformThreadId==="string"?{platformThreadId:origin.rawMeta.platformThreadId}:{})};
+    const authority=this.topicAuthority({platform:"feishu",channelId:origin.channelId,
+      platformEventId:origin.platformEventId,platformMessageId:origin.platformMessageId,senderType:"user",
+      senderPlatformId:origin.senderPlatformId,text:"",attachments:[],mentionedBot:true,occurredAt:origin.receivedAt,
+      rawMeta:origin.rawMeta,address},principal);
+    if(!this.verifyOriginalReplyReceipt(receipt.key,authority,address))
+      throw Error("无法核验原通知受众及请求人授权，未发送。");
+    const mentions:OutboundMention[]=target.chatType==="group"?[{
+      platformUserId:origin.senderPlatformId,...(target.mentionDisplayName?{displayName:target.mentionDisplayName}:{})
+    }]:[];
+    return this.sendViaOutbox(address,"send_message",{text},{replyInThread:address.inThread===true,
+      ...(mentions.length?{mentions}:{})},sourceKey??`legacy-original:${receipt.key}`,authority,Boolean(sourceKey),receipt.key);
   }
 
   private parseMoriImMentions(raw: unknown, channelId: string): OutboundMention[] {
@@ -6876,58 +6893,9 @@ export class OperatorHost {
     }
 
     if (action.actionName === "pick_project") {
-      const batchId = typeof action.value.batchId === "string" ? action.value.batchId : "";
-      const projectPath = typeof action.value.projectPath === "string" ? action.value.projectPath : "";
-      const mode = action.value.mode === "execute" ? "execute" : "readonly";
-
-      const operator = this.store.findPrincipalByIdentity(action.channelId, action.operatorPlatformId);
-      if (!operator || (operator.role !== "owner" && operator.role !== "trusted")) {
-        return { toast: { type: "warning", content: "仅主人或授权协作者可确认项目派发。" } };
-      }
-      const batch = this.store.getMessageBatch(batchId);
-      if (!batch || !projectPath) {
-        return { toast: { type: "error", content: "未找到对应的待派发消息或项目路径。" } };
-      }
-      if (!this.dispatcher) {
-        return { toast: { type: "error", content: "项目调度服务尚未就绪。" } };
-      }
-      try {
-        const job = await this.dispatcher.enqueueAndMaybeStart({
-          batchId: batch.id,
-          principal: operator,
-          approvedByPrincipalId: operator.id,
-          ...(operator.role === "owner"
-            ? { ownerIdentity: { channelId: action.channelId, platformUserId: action.operatorPlatformId } }
-            : {}),
-          originChannelId: batch.channelId,
-          originAddress: {
-            channelId: batch.channelId,
-            platform: action.platform,
-            chatType: batch.chatType,
-            chatId: batch.chatId,
-            threadKey: batch.threadKey,
-          },
-          projectPath,
-          mode,
-          promptBrief: batch.combinedText,
-          autoDeliverReply: operator.role === "owner",
-        });
-        this.store.saveMessageBatch({
-          ...batch,
-          dispatchJobId: job.id,
-          status: "dispatched",
-          updatedAt: nowIso(),
-        });
-        this.notifyChanged();
-        return { toast: { type: "success", content: `已派发至项目 ${path.basename(projectPath)}` } };
-      } catch (error) {
-        return {
-          toast: {
-            type: "error",
-            content: error instanceof Error ? error.message : String(error),
-          },
-        };
-      }
+      // The normal Topic decision runtime no longer emits this legacy project
+      // picker. Historical buttons are not authority to start a new job.
+      return {toast:{type:"warning",content:"旧项目选择卡片已停用。原事项保持待核对，请在原话题重新确认项目和执行意图。"}};
     }
 
     return {
