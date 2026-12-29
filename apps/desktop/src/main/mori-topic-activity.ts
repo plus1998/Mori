@@ -63,7 +63,10 @@ function activityItem(
   const natural = (s: string) =>
     ids
       .reduce((text, id) => text.replaceAll(id, ""), s)
-      .replace(/\b[SW]-[0-9a-f]+\b/gi, "")
+      .replace(
+        /\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|action|reply|lease|smsg)_[a-f\d-]{12,})\b/gi,
+        "",
+      )
       .replace(/后台分身|分身/g, "工作")
       .trim();
   const summary =
@@ -80,9 +83,17 @@ function activityItem(
     stage,
     actions: [...new Set(runtime.actions)],
     ...(summary ? { progress: natural(summary) } : {}),
-    ...(runtime.result ? { result: runtime.result } : {}),
+    ...(runtime.result ? { result: natural(runtime.result) } : {}),
     ...(runtime.files?.length ? { files: runtime.files } : {}),
-    ...(runtime.decision ? { decision: runtime.decision } : {}),
+    ...(runtime.decision
+      ? {
+          decision: {
+            ...runtime.decision,
+            prompt: natural(runtime.decision.prompt),
+            ...(runtime.decision.detail ? { detail: natural(runtime.decision.detail) } : {}),
+          },
+        }
+      : {}),
     ...(runtime.inputStatus ? { inputStatus: runtime.inputStatus } : {}),
     ...(detail?.item.nextFollowUpAt ? { nextFollowUpAt: detail.item.nextFollowUpAt } : {}),
     timeline: (detail?.logs ?? [])
