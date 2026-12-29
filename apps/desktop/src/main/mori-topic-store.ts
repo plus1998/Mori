@@ -419,7 +419,27 @@ export class MoriTopicStore {
       if(input.specRevision===r.spec_revision&&input.state==="succeeded"&&r.topic_business_state!=="accepted")this.run("UPDATE assistant_work_items SET topic_business_state='awaiting_review',revision=revision+1,updated_at=? WHERE id=?",stamp(),input.itemId);
     });
   }
-  reviewWorkItem(input:{itemId:string;topicId:string;expectedSpecRevision:number;state:"accepted"|"changes_requested"|"cancelled";evidence:unknown;auth:TopicAuthority}) {
-    return this.transaction(()=>{const r=this.workRow(input.itemId,input.topicId,input.auth);assert(r.spec_revision===input.expectedSpecRevision&&r.topic_principal_id===input.auth.principalId&&r.topic_context_fingerprint===input.auth.contextFingerprint&&r.topic_authority_version===input.auth.authorityVersion,"验收的目标版本或授权已过时");assert(input.evidence!==undefined&&input.evidence!==null&&input.evidence!=="","验收必须附带真实证据或返工理由");if(input.state==="accepted"){const executions=this.rows("SELECT topic_execution_state,topic_spec_revision FROM assistant_executions WHERE item_id=?",input.itemId);assert(executions.length>0&&executions.some(e=>e.topic_spec_revision===r.spec_revision&&e.topic_execution_state==="succeeded")&&!executions.some(e=>e.topic_spec_revision===r.spec_revision&&e.topic_execution_state!=="succeeded"&&e.topic_execution_state!=="cancelled"),"最新目标并未完成执行，不能验收");}const now=stamp();this.run("UPDATE assistant_work_items SET topic_business_state=?,topic_review_evidence=?,status=?,completed_at=?,revision=revision+1,updated_at=? WHERE id=?",input.state,JSON.stringify(input.evidence),input.state==="accepted"?"done":input.state==="cancelled"?"cancelled":"active",input.state==="changes_requested"?null:now,now,input.itemId);return this.mapWork(this.workRow(input.itemId,input.topicId,input.auth));});
+  reviewWorkItem(input:{itemId:string;topicId:string;expectedSpecRevision:number;state:"accepted"|"changes_requested"|"cancelled";evidence:unknown;auth:TopicAuthority;sourceKey?:string;actionKey?:string}):TopicWorkItem {
+    return this.transaction(()=>{
+      const r=this.workRow(input.itemId,input.topicId,input.auth);
+      assert(this.canReadWorkItemEvidence(r.id,input.topicId,input.auth),"验收授权已失效");
+      assert(Boolean(input.sourceKey)===Boolean(input.actionKey),"验收逻辑来源和动作键必须同时提供");
+      const action=input.sourceKey&&input.actionKey?this.commitAction({scopeId:input.auth.scopeId,topicId:input.topicId,itemId:r.id,sourceKey:input.sourceKey,actionKey:input.actionKey,intent:"review_work",targetRef:r.id,payload:{state:input.state,evidence:input.evidence},expectedSpecRevision:input.expectedSpecRevision,auth:input.auth}):undefined;
+      if(action?.status==="committed")return this.mapWork(r);
+      assert(!action||action.status==="prepared","验收动作未确认");
+      assert(r.spec_revision===input.expectedSpecRevision,"验收的目标版本已过时");
+      assert(input.evidence!==undefined&&input.evidence!==null&&input.evidence!=="","验收必须附带真实证据或返工理由");
+      const executions=this.rows("SELECT topic_execution_state,topic_spec_revision FROM assistant_executions WHERE item_id=?",input.itemId);
+      if(input.state==="accepted"){
+        assert(executions.length>0&&executions.some(e=>e.topic_spec_revision===r.spec_revision&&e.topic_execution_state==="succeeded")&&!executions.some(e=>e.topic_spec_revision===r.spec_revision&&e.topic_execution_state!=="succeeded"&&e.topic_execution_state!=="cancelled"),"最新目标并未完成执行，不能验收");
+      }
+      if(input.state==="cancelled"){
+        assert(!executions.some(e=>["running","queued","blocked","unknown","interrupted",null].includes(e.topic_execution_state)),"存在尚未确认停止或核对的执行，不能标记已取消");
+      }
+      const now=stamp();
+      this.run("UPDATE assistant_work_items SET topic_business_state=?,topic_review_evidence=?,status=?,completed_at=?,revision=revision+1,updated_at=? WHERE id=?",input.state,JSON.stringify(input.evidence),input.state==="accepted"?"done":input.state==="cancelled"?"cancelled":"active",input.state==="changes_requested"?null:now,now,input.itemId);
+      if(action)this.settleAction(action.id,"committed",{state:input.state,specRevision:r.spec_revision});
+      return this.mapWork(this.workRow(input.itemId,input.topicId,input.auth));
+    });
   }
 }
