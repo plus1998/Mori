@@ -1515,7 +1515,7 @@ export class SessionMessageBus {
     validateContent(c.body);
     const adapter=this.adapters.get(c.assistantId);
     if (this.disposed || !adapter?.authorize(c)) throw new Error("无权访问会话端点或当前目标版本。");
-    const record=this.store.reserveEndpoint(c,`smsg_${randomUUID()}`,this.now());
+    const record=this.store.reserveEndpoint(c,`smsg_${randomUUID()}`,this.now(),()=>adapter.validateFresh?.(structuredClone(c)));
     // A retried call reads its own durable receipt. Only an explicit read-only reconcile
     // may resolve an unknown; a fresh physical sender/turn never generates another effect.
     return record.fresh ? this.pumpEndpoint(record) : record.receipt;

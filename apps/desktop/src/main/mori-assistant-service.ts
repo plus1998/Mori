@@ -277,7 +277,7 @@ function startTaskTool(workAssistant: boolean): AssistantTool {
 export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   tool(
     "mori_start_subtask",
-    "派发独立后台工作，继承本轮助理实际模型、Harness、推理与授权账号池；传递明确目标、必要材料及当前话题的已有事项引用。同一话题中的独立调查分别派发。不同调查各用不同稳定 key；只返回接单状态，不等执行。不得向用户报告内部编号。",
+    "派发独立后台工作，继承本轮助理实际模型、Harness、推理与授权账号池；传递明确目标、必要材料及当前话题的事项引用。同一话题中的独立调查分别派发。不同调查各用不同稳定 key。给已有工作补充或改变目标，先 mori_topic_revise_item 更新原事项版本，再向其执行会话续接；已待验收的旧版本不能直接另派新执行。只返回接单状态，不等执行，不向用户报告内部编号。",
     {
       title: text,
       prompt: text,
@@ -4699,11 +4699,34 @@ export class MoriAssistantService {
     }else if(c.from.kind!=="assistant"||c.from.id!==topicId||c.to.kind!=="subtask")throw new Error("控制方向不合法。");
     return {auth,topicId,item,task};
   }
+  private assertFreshTopicStart(c:SessionEndpointCommand):void {
+    if(c.operation!=="start")return;
+    const {item,topicId,auth}=this.isProjectEndpoint(c)?this.projectBinding(c):this.endpointContext(c);
+    const changeGoal="已有执行的事项目标不能用新派发绕过修订。新增或更改要求，先用 mori_topic_catalog 核对原事项并调用 mori_topic_revise_item 更新当前目标版本，再续接原事项；若只是原目标验收发现缺口，先作真实的 changes_requested 验收结论再继续。不创建重复事项。";
+    if(item.businessState==="legacy_closed")throw new Error("历史已关闭的事项不能重新派发。");
+    if(["awaiting_review","accepted","cancelled"].includes(item.businessState))throw new Error(changeGoal);
+    // Explicit rework on the original goal is valid without inventing a new revision.
+    if(item.businessState==="changes_requested")return;
+    const facts=this.topicStore!.readExecutionFacts(item.id,topicId,auth)
+      .filter(f=>f.specRevision===item.specRevision&&!f.superseded);
+    if(!facts.length)return;
+    // Multiple planned branches from the same original decision are permitted.
+    // A later logical request may not silently start a new execution under an
+    // old version merely by reusing an item ID.
+    const origins=[
+      ...this.subtasks.workersForItem(item.id).map(t=>t.origin.topicWork),
+      ...Object.values(this.store.state.topicProjectExecutions??{}).map(t=>t.origin.topicWork),
+    ];
+    const sameDecision=origins.some(w=>w?.itemId===item.id&&w.specRevision===item.specRevision&&
+      w.sourceKey===c.sourceKey&&this.topicPermissionKey(w.auth)===c.permissionKey);
+    if(!sameDecision)throw new Error(changeGoal);
+  }
   attachSessionBus(bus:SessionEndpointBus):void {
     this.unregisterEndpoint?.();
     this.sessionBus=bus;
     this.unregisterEndpoint=bus.registerEndpointAdapter(this.assistantId,{
       authorize:c=>{try{this.isProjectEndpoint(c)?this.projectBinding(c):this.endpointContext(c);return this.settings.enabled;}catch{return false;}},
+      validateFresh:c=>this.assertFreshTopicStart(c),
       probe:c=>{
         if(this.isProjectEndpoint(c)){
           const binding=this.projectBinding(c);

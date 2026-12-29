@@ -6012,3 +6012,36 @@ test("v3 external scopes cannot enumerate or modify global schedules; same-origi
     expect(recent?.schedulingTools).toEqual(["mori_preview_schedule","mori_create_assistant_schedule"]);
   }finally{await f.close();}
 },35000);
+
+test("v3 actual new request cannot fresh-start an already executed WorkItem under the old spec; revise then continue same item",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const original=await f.start("revision-gate-original","read the original synthetic notes");
+    for(let n=0;n<600&&original.task.status!=="completed";n++)await Bun.sleep(10);
+    expect(original.task.status).toBe("completed");
+    const readItem=()=>f.operator.topics.getCurrentWorkItem(original.item.id,f.auth)!;
+    expect(readItem()).toMatchObject({specRevision:1,businessState:"awaiting_review"});
+    const startRows=()=>Number(f.db.prepare("SELECT count(*) AS n FROM session_messages WHERE meta_kind='endpoint.start'").get()!.n);
+    const before=startRows();
+    const sendTool=(name:string,args:Record<string,unknown>,id:string)=>f.service.send("mcp-tool:"+JSON.stringify({name,args}),"desktop",id,[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
+    await sendTool("mori_start_subtask",{title:"new supplementary requirement",prompt:"read dot.txt",key:"fresh-old-spec",workItemId:original.item.id},"revision-gate-user-supplement");
+    const logs=(await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
+    const refused=logs.findLast(row=>row.name==="mori_start_subtask")!.result;
+    expect(refused.isError).toBe(true);
+    expect(String(refused.content?.[0]?.text)).toContain("mori_topic_revise_item");
+    expect(startRows()).toBe(before);
+    expect(f.service["subtasks"].workersForItem(original.item.id)).toHaveLength(1);
+    expect(readItem()).toMatchObject({specRevision:1,businessState:"awaiting_review"});
+
+    await sendTool("mori_topic_revise_item",{topicId:f.topic.id,itemId:original.item.id,expectedSpecRevision:1,objective:"read original notes and supplemental dot.txt",actionKey:"revise-supplement"},"revision-gate-revise");
+    expect(readItem()).toMatchObject({specRevision:2,businessState:"open"});
+    await sendTool("mori_start_subtask",{title:"revised supplemental evidence",prompt:"read dot.txt",key:"fresh-v2",workItemId:original.item.id},"revision-gate-v2");
+    for(let n=0;n<600&&readItem().businessState!=="awaiting_review";n++)await Bun.sleep(10);
+    expect(f.service["subtasks"].workersForItem(original.item.id)).toHaveLength(2);
+    expect(f.operator.topics.listWorkItems(f.topic.id,f.auth)).toHaveLength(1);
+    expect(readItem()).toMatchObject({specRevision:2,businessState:"awaiting_review"});
+    const facts=f.operator.topics.readExecutionFacts(original.item.id,f.topic.id,f.auth);
+    expect(facts.some(f=>f.specRevision===1&&f.state==="succeeded")).toBe(true);
+    expect(facts.some(f=>f.specRevision===2&&f.state==="succeeded")).toBe(true);
+  }finally{await f.close();}
+},35000);

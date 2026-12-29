@@ -573,3 +573,24 @@ test("ACP closing after the Bus capability probe preserves the original command 
     expect(requests("session/prompt")).toHaveLength(7);
   }finally{h.close();driver.disposeAll();}
 }),15000);
+
+test("host fresh business check does not block an exact durable retry or reserve a rejected new action",()=>fixture(async(path)=>{
+  let closed=false,checks=0,deliveries=0;
+  const h=open(path,endpoint({
+    validateFresh:()=>{checks++;if(closed)throw new Error("review before new execution");},
+    deliver:async()=>{deliveries++;return {state:"accepted",nativeId:"native-start",turnId:"actual-start"};},
+  }));
+  try{
+    const start=command("start","codex","one");
+    const first=await h.bus.dispatchEndpoint(start);
+    expect(first.state).toBe("accepted");
+    closed=true;
+    expect(await h.bus.dispatchEndpoint(start)).toEqual(first);
+    expect(checks).toBe(1);
+    await expect(h.bus.dispatchEndpoint({...start,actionKey:"new"})).rejects.toThrow("review before new execution");
+    expect(h.db.prepare("SELECT count(*) AS n FROM session_messages").get()!.n).toBe(1);
+    expect(deliveries).toBe(1);
+    await expect(h.bus.dispatchEndpoint({...start,body:"different"})).rejects.toThrow("冲突");
+    expect(checks).toBe(2);
+  }finally{h.close();}
+}));

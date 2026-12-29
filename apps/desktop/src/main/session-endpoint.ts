@@ -40,6 +40,8 @@ export interface SessionEndpointAttempt {
 export interface SessionEndpointAdapter {
   /** Check current principal, effective permissions, item/target and revision/fence; no model I/O. */
   authorize(command: SessionEndpointCommand): boolean;
+  /** Synchronous, read-only business gate for a new logical action only. Exact durable retries return their existing receipt. */
+  validateFresh?(command: SessionEndpointCommand): void;
   probe(command: SessionEndpointCommand): { busy: boolean; awaitingUser: boolean; canSteer: boolean };
   /** Rebind and check actual authorization/resource fencing at the native effect boundary. */
   deliver(command: SessionEndpointCommand, attempt: SessionEndpointAttempt): Promise<SessionEndpointAck>;

@@ -488,7 +488,7 @@ export class SessionMessageStore {
     return created;
   }
 
-  reserveEndpoint(command: SessionEndpointCommand, busMessageId: string, now: number): EndpointRecord & {fresh:boolean} {
+  reserveEndpoint(command: SessionEndpointCommand, busMessageId: string, now: number, validateFresh?:()=>void): EndpointRecord & {fresh:boolean} {
     const {body, ...metadata} = command;
     const encoded = stableEndpointJson(metadata);
     if (Buffer.byteLength(encoded) > 64 * 1024) throw new Error("会话动作元数据过长。");
@@ -500,6 +500,8 @@ export class SessionMessageStore {
         if (old.endpoint_request !== encoded || old.body !== body) throw new Error("同一逻辑动作的目标、版本、权限或内容冲突，须重新核对。");
         return {...this.getEndpoint(command.assistantId,String(old.bus_message_id))!,fresh:false};
       }
+      // A new business action must pass its current fact/revision gate before an effect is reserved.
+      validateFresh?.();
       this.createMessage({
         busMessageId, fromConversationId:sessionEndpointControlId(command,command.from),fromTitle:command.from.kind,
         toConversationId:sessionEndpointControlId(command,command.to),toTitle:command.to.kind,
