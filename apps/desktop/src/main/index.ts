@@ -958,6 +958,7 @@ import {
 } from "./conversation-command-recovery";
 import {
   abandonedQueuedAcceptedPrompts,
+  ordinaryQueuedAcceptedPrompts,
   discardAbandonedAcceptedPrompts,
 } from "./conversation-follow-up-accepted-prompt";
 import {
@@ -22574,7 +22575,7 @@ async function runCodingThreadExecution(
 
 function recoverQueuedConversationV2Messages(): void {
   const v2 = conversationStore.conversationV2();
-  const queuedMessages = v2.listQueuedUserMessages();
+  const queuedMessages = ordinaryQueuedAcceptedPrompts(v2);
   // A queued acceptance whose queue row was cancelled or superseded is not pending
   // work: the queue never delivers it, and rescheduling it here is exactly how a
   // deleted follow-up came back as a brand-new run.

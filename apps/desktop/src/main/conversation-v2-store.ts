@@ -4365,6 +4365,63 @@ export class ConversationV2Store {
     });
   }
 
+  /** The original internal command receipt owns a Mori body prompt. A prefix
+   * alone is never ownership (generic project commands may also use a Mori principal). */
+  private moriBodyAcceptance(message:ConversationMessage):{commandId:string;receipt:ReceiptRow}|undefined{
+    if(message.role!=="user" || !message.messageId.startsWith("mori-user-"))return;
+    const commandId=message.messageId.slice("mori-user-".length);
+    if(!commandId || message.turnId!=="mori-run-"+commandId)return;
+    const receipt=this.db.prepare(`SELECT request_hash,result_json,accepted_seq FROM conversation_command_receipts_v2
+      WHERE principal_id='mori-assistant' AND conversation_id=? AND client_command_id=?`).get(message.conversationId,commandId) as ReceiptRow|undefined;
+    if(receipt)return {commandId,receipt};
+  }
+
+  isMoriBodyOwnedPrompt(message:ConversationMessage):boolean{
+    const owned=this.moriBodyAcceptance(message);
+    if(!owned)return false;
+    // Even an inconsistent internal receipt is not grounds to pass the message
+    // to an unrelated project executor. The body will fail closed on proof.
+    return true;
+  }
+
+  hasVerifiedMoriBodyReceipt(message:ConversationMessage):boolean {
+    const owned=this.moriBodyAcceptance(message);
+    if(!owned)return false;
+    try {
+      const receipt=this.validateStoredSendMessageReceipt(owned.receipt,message.conversationId,owned.commandId);
+      return receipt.messageId===message.messageId&&receipt.turnId===message.turnId;
+    }catch{return false;}
+  }
+
+  /** Narrow append-only proof of the historic startup bug: the generic project
+   * recovery tried an assistant body prompt before its handoff service existed.
+   * That exact failure precedes all native dispatch. A normal failed attempt,
+   * provider input, changed/deleted message, or another run is not recoverable. */
+  hasMoriResultStartupFailure(message:ConversationMessage):boolean{
+    if(message.status!=="failed" || message.isDeleted || message.runId || message.historyTarget ||
+       !message.messageId.startsWith("mori-user-smsg_"))return false;
+    const owned=this.moriBodyAcceptance(message);
+    if(!owned)return false;
+    try {
+      const receipt=this.validateStoredSendMessageReceipt(owned.receipt,message.conversationId,owned.commandId);
+      if(receipt.messageId!==message.messageId||receipt.turnId!==message.turnId)return false;
+    }catch{return false;}
+    if(this.db.prepare("SELECT 1 FROM conversation_runs_v2 WHERE conversation_id=? AND (run_id=? OR turn_id=?) LIMIT 1")
+      .get(message.conversationId,message.turnId,message.turnId))return false;
+    const events=this.db.prepare(`SELECT type,source_event_key,payload_json,seq FROM conversation_events_v2
+      WHERE conversation_id=? AND (message_id=? OR turn_id=?) ORDER BY seq LIMIT 3`)
+      .all(message.conversationId,message.messageId,message.turnId) as Array<{type:string;source_event_key:string|null;payload_json:string;seq:number}>;
+    if(events.length!==2 || events[0]?.type!=="message.accepted" || events[0].seq!==owned.receipt.accepted_seq)return false;
+    const failed=events[1]!;
+    if(failed.type!=="message.finalized" || failed.seq!==message.versionSeq ||
+       failed.source_event_key!==`desktop:user:accepted-failed:${message.conversationId}:${message.messageId}`)return false;
+    try {
+      const p=JSON.parse(failed.payload_json);
+      return p.status==="failed"&&p.reason==="Cannot read properties of undefined (reading 'clearArmedHandoff')"&&
+        Object.keys(p).every(k=>k==="status"||k==="reason");
+    }catch{return false;}
+  }
+
   /** Accepted user messages that have not yet been handed to a runtime. */
   listQueuedUserMessages(): ConversationMessage[] {
     return this.readTransaction(() => {

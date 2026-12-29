@@ -71,3 +71,10 @@ export function discardAbandonedAcceptedPrompts(
   }
   return discarded;
 }
+
+
+/** Generic project recovery must not consume another execution owner's inbox.
+ * Body startup and SessionMessageBus reconcile these exact original receipts. */
+export function ordinaryQueuedAcceptedPrompts(v2:ConversationV2Store):ConversationMessage[]{
+  return v2.listQueuedUserMessages().filter(message=>!v2.isMoriBodyOwnedPrompt(message));
+}

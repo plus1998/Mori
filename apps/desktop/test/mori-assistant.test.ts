@@ -6109,7 +6109,17 @@ test("v3 Codex result wakes the exact Main after a busy turn with a stale native
     await f.service["acceptMessage"](f.service["bodyResultPrompt"](original),"task",resultId,f.threadId,[],undefined,true);
     f.db.prepare("UPDATE session_messages SET endpoint_state='unknown',status='unknown',endpoint_receipt=?,endpoint_after_ms=0 WHERE bus_message_id=?")
       .run(JSON.stringify({busMessageId:resultId,state:"unknown",nativeId:f.threadId,turnId:"mori-run-"+resultId}),resultId);
-    expect(v2.getMessage(f.threadId,"mori-user-"+resultId)?.status).toBe("queued");
+    const accepted=v2.getMessage(f.threadId,"mori-user-"+resultId)!;
+    expect(accepted.status).toBe("queued");
+    const {ordinaryQueuedAcceptedPrompts}=await import("../src/main/conversation-follow-up-accepted-prompt");
+    expect(ordinaryQueuedAcceptedPrompts(v2).some(m=>m.messageId===accepted.messageId)).toBe(false);
+    // Exact historical generic preflight failure: preserve this event rather than
+    // deleting or editing the failed user's original durable identity.
+    const accidentalFailure="desktop:user:accepted-failed:"+f.threadId+":"+accepted.messageId;
+    v2.append({conversationId:f.threadId,eventId:"fixture-legacy-recovery-failed",sourceEventKey:accidentalFailure,type:"message.finalized",
+      turnId:accepted.turnId,messageId:accepted.messageId,occurredAt:new Date().toISOString(),
+      payload:{status:"failed",reason:"Cannot read properties of undefined (reading 'clearArmedHandoff')"}});
+    expect(v2.hasMoriResultStartupFailure(v2.getMessage(f.threadId,accepted.messageId)!)).toBe(true);
     await f.bus.drainEndpoints(f.service.assistantId);
     expect(v2.getRun(f.threadId,"mori-run-"+resultId)).toBeUndefined();
     await fs.writeFile(path.join(f.root,"activity-reply"),"ok");
@@ -6123,6 +6133,8 @@ test("v3 Codex result wakes the exact Main after a busy turn with a stale native
     expect(f.db.prepare("SELECT count(*) n FROM conversation_messages_v2 WHERE message_id=?").get("mori-user-"+directId)?.n).toBe(1);
     expect(v2.getRun(f.threadId,"mori-run-"+resultId)?.status).toBe("completed");
     expect(v2.getMessage(f.threadId,"mori-user-"+resultId)?.status).toBe("final");
+    expect(f.db.prepare("SELECT count(*) n FROM conversation_events_v2 WHERE source_event_key=?").get(accidentalFailure)?.n).toBe(1);
+    expect(f.db.prepare("SELECT count(*) n FROM conversation_events_v2 WHERE message_id=? AND json_extract(payload_json,'$.reason')='mori-result-startup-owner-repair'").get(accepted.messageId)?.n).toBe(1);
     expect(f.db.prepare("SELECT count(*) n FROM conversation_runs_v2 WHERE run_id=?").get("mori-run-"+resultId)?.n).toBe(1);
     expect(f.db.prepare("SELECT count(*) n FROM conversation_messages_v2 WHERE message_id=?").get("mori-user-"+resultId)?.n).toBe(1);
     // Fresh scoped runtime did not resume or retroactively bless the prior native.
