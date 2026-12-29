@@ -477,25 +477,42 @@ export class MoriTopicStore {
       // Existing parent/child relationships are business history. Never split an ambiguous hierarchy
       // across authorization scopes or expose its old aggregate through a newly mapped child.
       const byId = new Map(allItems.map((item) => [item.id, item]));
-      for (const item of linked) {
-        if (this.legacyMapping("work_item", item.id)) continue;
-        const only = candidates.get(item.id);
+      const children = new Map<string, string[]>();
+      for (const item of allItems)
+        if (item.parent_id) {
+          const list = children.get(item.parent_id) ?? [];
+          list.push(item.id);
+          children.set(item.parent_id, list);
+        }
+      const compatibleTopicByItem = new Map<string, string | null>();
+      for (const start of allItems) {
+        if (compatibleTopicByItem.has(start.id)) continue;
         const visited = new Set<string>(),
-          stack = [item.id];
-        let compatible = Boolean(only);
+          stack = [start.id],
+          topicsFound = new Set<string>();
+        let incomplete = false;
         while (stack.length) {
           const id = stack.pop()!;
           if (visited.has(id)) continue;
           visited.add(id);
           const row = byId.get(id);
           if (!row) {
-            compatible = false;
+            incomplete = true;
             continue;
           }
-          if ((row.topic_id ?? candidates.get(id)?.topicId) !== only?.topicId) compatible = false;
+          const topicId = row.topic_id ?? candidates.get(id)?.topicId;
+          if (topicId) topicsFound.add(topicId);
+          else incomplete = true;
           if (row.parent_id) stack.push(row.parent_id);
-          for (const child of allItems) if (child.parent_id === id) stack.push(child.id);
+          stack.push(...(children.get(id) ?? []));
         }
+        const same = !incomplete && topicsFound.size === 1 ? [...topicsFound][0]! : null;
+        for (const id of visited) compatibleTopicByItem.set(id, same);
+      }
+      for (const item of linked) {
+        if (this.legacyMapping("work_item", item.id)) continue;
+        const only = candidates.get(item.id);
+        const compatible = Boolean(only && compatibleTopicByItem.get(item.id) === only.topicId);
         if (!only || !compatible) {
           this.recordLegacyMapping("work_item", item.id, undefined, "quarantined");
           quarantined++;
