@@ -456,7 +456,10 @@ const api = {
   moriAssistantTopicSidebar(assistantId:string):Promise<import("../shared/assistant-topic-activity").TopicSidebarView>{
     return ipcRenderer.invoke(MORI.topicSidebar,assistantId);
   },
-  moriAssistantOpenTopicSidebarSession(assistantId:string,threadId:string,kind:"conversation"|"project"):Promise<void>{
+  moriAssistantReadTopicSidebarHistory(assistantId:string,threadId:string,kind:"conversation"|"project",cursor?:string):Promise<import("../shared/assistant-topic-activity").TopicSidebarHistory>{
+    return ipcRenderer.invoke(MORI.readTopicSidebarHistory,assistantId,threadId,kind,cursor);
+  },
+  moriAssistantOpenTopicSidebarSession(assistantId:string,threadId:string,kind:"project"):Promise<void>{
     return ipcRenderer.invoke(MORI.openTopicSidebarSession,assistantId,threadId,kind);
   },
   moriAssistantTopicActivity(assistantId: string, threadId: string): Promise<import("../shared/assistant-topic-activity").TopicActivityView> {
@@ -471,7 +474,7 @@ const api = {
   moriAssistantFollowUpPause(paused: boolean, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpPause, paused, assistantId); },
   moriAssistantFollowUpEscalate(request: MoriQueueControl): Promise<void> { return ipcRenderer.invoke(MORI.followUpEscalate, request); },
   moriAssistantSetDraft(text: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.draft, text, assistantId); },
-  moriAssistantNewSession(assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.newSession, assistantId); },
+  moriAssistantOpenMainConversation(assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.openMainConversation, assistantId); },
   moriAssistantSelectSession(id: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.selectSession, id, assistantId); },
   moriAssistantRespond(id: string, answer: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.respond, { id, answer, ...(assistantId ? { assistantId } : {}) }); },
   moriAssistantVaultList(assistantId?: string): Promise<import("../shared/mori-vault").MoriVaultEntryPublic[]> { return ipcRenderer.invoke(MORI.vaultList, assistantId); },
@@ -597,8 +600,8 @@ const api = {
     ipcRenderer.on(MORI.projectOpenRequested, listener);
     return () => ipcRenderer.off(MORI.projectOpenRequested, listener);
   },
-  onMoriAssistantOpenRequested(callback: () => void): () => void {
-    const listener = () => callback();
+  onMoriAssistantOpenRequested(callback: (historyThreadId?:string) => void): () => void {
+    const listener = (_event:Electron.IpcRendererEvent,id:unknown) => callback(typeof id==="string"?id:undefined);
     ipcRenderer.on(MORI.openRequested, listener);
     return () => ipcRenderer.off(MORI.openRequested, listener);
   },
@@ -619,9 +622,9 @@ const api = {
   moriTrayHide(): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.hide); },
   moriTraySetExpanded(expanded: boolean): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.setExpanded, expanded); },
   moriTrayOpenMain(assistantId: string, threadId?: string): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.openMain, assistantId, threadId); },
-  onMoriTrayOpenChat(callback: (assistantId: string) => void): () => void {
-    const listener = (_event: Electron.IpcRendererEvent, assistantId: unknown) => {
-      if (typeof assistantId === "string" && assistantId.trim()) callback(assistantId);
+  onMoriTrayOpenChat(callback: (assistantId: string,historyThreadId?:string) => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, assistantId: unknown,historyThreadId:unknown) => {
+      if (typeof assistantId === "string" && assistantId.trim()) callback(assistantId,typeof historyThreadId==="string"?historyThreadId:undefined);
     };
     ipcRenderer.on(MORI_TRAY.openChat, listener);
     return () => ipcRenderer.off(MORI_TRAY.openChat, listener);

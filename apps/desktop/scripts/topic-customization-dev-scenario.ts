@@ -6,6 +6,27 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   const sidebar = page.locator(".mori-codex-sidebar");
   if (!await sidebar.isVisible()) await page.getByRole("button", { name: "打开工作区卡片" }).click();
   const custom = sidebar.getByRole("tab", { name: "自定义", exact: true });
+  const tabs=sidebar.getByRole("tab");
+  const activity=sidebar.getByRole("tab",{name:"活动",exact:true});
+  async function expectActivityDefault() {
+    await expect(tabs).toHaveCount(2);
+    expect(await tabs.evaluateAll(nodes=>nodes.map(node=>node.textContent?.trim().replace(/\d+\+?$/,"")))).toEqual(["活动","自定义"]);
+    await expect(activity).toHaveAttribute("aria-selected","true");
+    await expect(sidebar.getByRole("button",{name:"新建对话",exact:true})).toHaveCount(0);
+    await expect(sidebar.getByRole("textbox",{name:"搜索活动或会话…"})).toHaveCount(0);
+    await expect(sidebar.locator(".mori-sidebar-chat")).toBeVisible();
+    await expect(page.locator(".mori-work-home")).toHaveCount(0);
+    await expect(page.locator(".mori-messages")).toBeVisible();
+  }
+  await expectActivityDefault();
+  await page.screenshot({path:path.join(root,"activity-personal-default.png")});
+  const feed=await page.locator(".mori-messages").elementHandle();
+  const composer=await page.locator(".mori-composer-wrap").elementHandle();
+  await custom.click();
+  expect(await feed!.evaluate(e=>e.isConnected&&document.querySelector(".mori-messages")===e)).toBe(true);
+  expect(await composer!.evaluate(e=>e.isConnected&&document.querySelector(".mori-composer-wrap")===e)).toBe(true);
+  await activity.click();await expectActivityDefault();
+  expect(await feed!.evaluate(e=>e.isConnected&&document.querySelector(".mori-messages")===e)).toBe(true);
   await custom.click();
   await expect(custom).toHaveAttribute("aria-selected", "true");
   await expect(sidebar.locator(".mori-sidebar-customization")).toHaveCount(19);
@@ -184,12 +205,42 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   await expect(setupDialog).toHaveCount(0);
   if(!await sidebar.isVisible())await page.getByRole("button",{name:"打开工作区卡片"}).click();
   await sidebar.getByRole("tab",{name:"自定义",exact:true}).click();
-  await expect(sidebar.locator(".mori-sidebar-customization")).toHaveCount(18);
+  await expect(sidebar.locator(".mori-sidebar-customization")).toHaveCount(19);
+  await activity.click(); await expectActivityDefault();
+  await page.screenshot({path:path.join(root,"activity-work-default.png")});
+  const workFeed=await page.locator(".mori-messages").elementHandle();
+  await custom.click();
+  expect(await workFeed!.evaluate(e=>e.isConnected&&document.querySelector(".mori-messages")===e)).toBe(true);
+  await activity.click();await expectActivityDefault();
+  expect(await workFeed!.evaluate(e=>e.isConnected&&document.querySelector(".mori-messages")===e)).toBe(true);
+  await custom.click();
   await expect(sidebar.getByRole("button",{name:/同群协作/})).toBeVisible();
   await expect(sidebar.getByRole("button",{name:/桌面宠物与后台/})).toHaveCount(0);
   await expect(sidebar.getByRole("button",{name:/微信/})).toHaveCount(0);
   const workId=await page.evaluate(()=>window.eco!.moriAssistantsActiveGet());
   const workSettings=()=>page.evaluate(async id=>(await window.eco!.moriAssistantSnapshot(undefined,false,id)).settings,workId);
+  dialog=await open("事件自动化");
+  const rules=()=>page.evaluate(async id=>(await window.eco!.moriOperatorSnapshot(id)).workRules,workId);
+  const beforeRules=await rules();
+  expect(beforeRules).toBeTruthy();
+  await expect(dialog.getByRole("combobox")).toHaveCount(7);
+  const failed=dialog.getByRole("combobox",{name:"执行失败"});
+  await failed.click();
+  const nextRule=beforeRules!.failed==="log"?"review":"log";
+  await page.getByRole("option",{name:nextRule==="log"?"只记日志":"转为等我处理",exact:true}).click();
+  await expect.poll(async()=>(await rules())?.failed).toBe(nextRule);
+  await expect(dialog.getByRole("button",{name:"关闭",exact:true})).toBeEnabled();
+  await page.screenshot({path:path.join(root,"customization-work-rules.png")});
+  await failed.click();
+  const ruleNames={auto:"由助理验收",review:"转为等我处理",active:"转为推进中",log:"只记日志"};
+  await page.getByRole("option",{name:ruleNames[beforeRules!.failed],exact:true}).click();
+  await expect.poll(rules).toEqual(beforeRules);
+  await expect(dialog.getByRole("button",{name:"关闭",exact:true})).toBeEnabled();
+  await dialog.getByRole("button",{name:"关闭",exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  dialog=await open("历史跟进清单");
+  await dialog.getByRole("button",{name:"关闭",exact:true}).click();
+  await expect(dialog).toHaveCount(0);
   dialog=await open("同群协作");
   const collaborationSwitch=dialog.getByRole("switch");
   await expect(collaborationSwitch).toBeVisible();
@@ -208,8 +259,11 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   await dialog.locator(".mori-customization-assistant-row").filter({hasText:"隔离助理新名称"}).getByRole("button",{name:"切换",exact:true}).click();
   await expect.poll(async()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet())).toBe("personal");
   expect((await snap()).currentThreadId).toBe(threadId);
+  await expectActivityDefault();
+  await page.screenshot({path:path.join(root,"activity-return-personal.png")});
   await fs.writeFile(path.join(root, "customization-reconciliation.json"), JSON.stringify({
-    personalEntries:19,workEntries:18,personalDialogsOpened:19,workDialogsOpened:["setup","collaboration","manage"],
+    personalEntries:19,workEntries:19,personalDialogsOpened:19,workDialogsOpened:["setup","work_rules","work_tracker","collaboration","manage"],
+    twoTabsOnly:true,personalDefaultActivity:true,primaryFeedAndComposerUnchanged:true,workFeedUnchanged:true,switchBackDefaultsActivity:true,workEventRulesSavedAndRestored:true,
     avatarAndIdentitySaved:true,workspaceRemoteAndProjectScopeSaved:true,computerPermissionSaved:true,backgroundSavedAndRestored:true,workCollaborationSaved:true,globalAssistantPageAbsent:true,creationAndSwitch:true,removeCancelled:true,
     assistantId: final.assistantId,
     sameThread: final.currentThreadId === original.currentThreadId,

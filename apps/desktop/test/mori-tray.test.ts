@@ -256,7 +256,7 @@ describe("mori-tray manager", () => {
     }
   });
 
-  test("first tray send creates a desktop session only when none exists and never uses the IM current thread", async () => {
+  test("first tray send initializes one desktop entry without selecting an IM history", async () => {
     const dataDir = makeTempDir("mori-tray-send-");
     const { manager } = createTestManager(dataDir);
     try {

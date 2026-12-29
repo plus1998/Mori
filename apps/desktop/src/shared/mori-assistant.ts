@@ -151,6 +151,8 @@ export interface MoriAssistantState {
   settings: MoriAssistantSettings;
   sessions: MoriAssistantSession[];
   currentThreadId?: string;
+  /** The single persistent owner desktop composer target; history selection is independent. */
+  primaryDesktopThreadId?: string;
   draft: string;
   taskIds: string[];
   /** Requesters are independent of taskOrigins, which only controls notification delivery. */
@@ -210,6 +212,8 @@ export interface MoriAssistantSnapshot {
   settings: MoriAssistantSettings;
   sessions: MoriAssistantSession[];
   currentThreadId?: string;
+  /** The single persistent owner desktop composer target; history selection is independent. */
+  primaryDesktopThreadId?: string;
   draft: string;
   messages: ConversationMessage[];
   feed?: ConversationFeedWindow;
@@ -263,13 +267,15 @@ export const MORI_ASSISTANT_CHANNELS = {
   followUpPause: "mori-assistant:follow-up-pause",
   topicActivity: "mori-assistant:topic-activity",
   topicSidebar: "mori-assistant:topic-sidebar",
-  openTopicSidebarSession: "mori-assistant:open-topic-sidebar-session",
+  openTopicSidebarSession: "mori-assistant:open-topic-sidebar-session", // explicit project navigation only
+  readTopicSidebarHistory: "mori-assistant:read-topic-sidebar-history",
   projectTopicGoal: "mori-assistant:project-topic-goal",
   reviseProjectTopicGoal: "mori-assistant:revise-project-topic-goal",
   actOnTopicItem: "mori-assistant:act-on-topic-item",
   followUpEscalate: "mori-assistant:follow-up-escalate",
   draft: "mori-assistant:draft",
-  newSession: "mori-assistant:new-session",
+  newSession: "mori-assistant:new-session", // compatibility: opens the primary conversation
+  openMainConversation: "mori-assistant:open-main-conversation",
   selectSession: "mori-assistant:select-session",
   respond: "mori-assistant:respond",
   floating: "mori-assistant:floating",

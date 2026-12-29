@@ -1718,10 +1718,10 @@ function broadcastMoriTrayChanged(): void {
   }
 }
 
-async function openTrayChatInMainWindow(assistantId: string): Promise<void> {
+async function openTrayChatInMainWindow(assistantId: string,historyThreadId?:string): Promise<void> {
   moriTrayController?.hide();
   const window = await presentMainWindowForTray();
-  window.webContents.send(MORI_TRAY_CHANNELS.openChat, assistantId);
+  window.webContents.send(MORI_TRAY_CHANNELS.openChat, assistantId,historyThreadId);
 }
 
 function registerMoriTrayHandlers(): void {
@@ -13537,7 +13537,7 @@ async function registerIpcHandlers(): Promise<void> {
       }
       broadcastMoriTrayChanged();
     },
-    openTrayChat: (assistantId: string) => openTrayChatInMainWindow(assistantId),
+    openTrayChat: (assistantId: string,historyThreadId?:string) => openTrayChatInMainWindow(assistantId,historyThreadId),
     reportError: (error) => logEcoDiag("mori-assistant.error", { error: errorMessage(error) }),
   });
 

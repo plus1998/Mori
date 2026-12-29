@@ -101,7 +101,7 @@ export async function runNativeTopicScenario(
         },
         "personal",
       );
-      await window.eco.moriAssistantNewSession("personal");
+      await window.eco.moriAssistantOpenMainConversation("personal");
     },
     { port },
   );
@@ -282,7 +282,13 @@ export async function runNativeTopicScenario(
     const linkedProject=sidebar.getByRole("button",{name:/核对提示.*项目会话/});
     await expect(linkedProject).toBeVisible();
     await page.screenshot({path:path.join(root,"topic-sidebar-project.png")});
+    const mainBefore=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
     await linkedProject.click();
+    const linkedDialog=page.locator("dialog.mori-topic-history-dialog[open]");
+    await expect(linkedDialog).toBeVisible();
+    expect((await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"))).currentThreadId).toBe(mainBefore.currentThreadId);
+    await expect(linkedDialog.getByRole("button",{name:"打开项目会话",exact:true})).toBeVisible();
+    await linkedDialog.getByRole("button",{name:"打开项目会话",exact:true}).click();
     await expect(page.locator(".ma-project-goal").getByRole("button",{name:/修改所属事项目标.*核对提示/})).toBeVisible({timeout:20000});
     await fs.writeFile(
       path.join(root, "project-reconciliation.json"),

@@ -148,7 +148,6 @@ const copyPairs: readonly (readonly [string, string])[] = [
   ["· 进行中", "· In progress"],
   ["· 到期", "· Due"],
   ["· 项目", "· Project"],
-  ["← 工作主页", "← Work Home"],
   ["⊙写", "⊙ Write"],
   ["⊙读", "⊙ Read"],
   [
@@ -228,6 +227,7 @@ const copyPairs: readonly (readonly [string, string])[] = [
   ],
   ["主要职责", "Responsibilities"],
   ["事件自动化", "Event automation"],
+  ["规则从下一次事件生效。选择后立即保存。", "Rules apply from the next event. Selections are saved immediately."],
   ["云文档写回策略", "Cloud document write-back policy"],
   ["交接 · 第", "Handoff · Step"],
   ["人", "people"],
@@ -513,7 +513,6 @@ const copyPairs: readonly (readonly [string, string])[] = [
     "尚未绑定飞书账号，可在下方成员列表点击「设为主人账号」绑定",
     "No Feishu account is linked yet. Select Set as owner in the member list below to link yours.",
   ],
-  ["工作主页", "Work Home"],
   ["工作伙伴", "Work assistant"],
   ["工作伙伴名称", "Work assistant name"],
   ["工作伙伴角色与模型（必配）", "Work assistant role and model (required)"],

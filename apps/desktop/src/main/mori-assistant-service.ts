@@ -7,7 +7,7 @@ import { availableParallelism } from "node:os";
 import type { MoriTopicStore } from "./mori-topic-store";
 import { workActivityStage } from "./mori-topic-activity";
 import type { TopicAuthority, TopicLease, TopicWorkItem, TopicReplyAddress, TopicExecutionState, TopicAction, DesktopRevisionDelivery, DesktopRevisionTarget } from "../shared/mori-topic";
-import type { TopicActivityCommand, TopicActivityRuntimeFacts, TopicSidebarSession, TopicSidebarView } from "../shared/assistant-topic-activity";
+import type { TopicActivityCommand, TopicActivityRuntimeFacts, TopicSidebarSession, TopicSidebarView, TopicSidebarHistory } from "../shared/assistant-topic-activity";
 import type { MoriAssistantInbox } from "./mori-assistant-inbox";
 import {SessionResourceBusy} from "./session-execution-resources";
 import type { SessionEndpointBus, SessionEndpointCommand, SessionEndpointAck, SessionEndpointAttempt, SessionEndpointReceipt } from "./session-endpoint";
@@ -966,6 +966,27 @@ export class MoriAssistantService {
     return Boolean(session && isDesktopMoriSession(session, this.store.state.imSessionByKey));
   }
 
+  /** Resolve the one local user-entry conversation; never derive a new grant
+   * from an IM selection, retired Topic context or private project session.
+   * A previously established primary stays stable across Topic allocations. */
+  primaryDesktopThreadId(): string | undefined {
+    const state=this.store.state;
+    if(state.primaryDesktopThreadId&&this.isDesktopThread(state.primaryDesktopThreadId))return state.primaryDesktopThreadId;
+    const eligible=(id:string)=>this.isDesktopThread(id)&&
+      (!this.topicStore?.topicSessionByThread(id)||this.topicStore.topicSessionByThread(id)?.state==="current");
+    if(state.currentThreadId&&eligible(state.currentThreadId))return state.currentThreadId;
+    return this.desktopSessions().find(s=>eligible(s.threadId))?.threadId;
+  }
+
+  async openMainDesktopConversation(): Promise<void> {
+    const state=this.store.state,primary=this.primaryDesktopThreadId();
+    if(primary){state.primaryDesktopThreadId=primary;state.currentThreadId=primary;}
+    else{delete state.primaryDesktopThreadId;delete state.currentThreadId;}
+    await this.store.save();
+    this.error=undefined;
+    this.emit();
+  }
+
   /** Enter a blank desktop chat (no currentThreadId) without touching the draft.
    *  `currentThreadId` is only UI selection; the active run uses `activeThreadId`,
    *  so clearing it is safe even while an IM turn is running. */
@@ -1263,6 +1284,13 @@ export class MoriAssistantService {
         ...(this.store.state.imSessionByKey ? { imSessionByKey: this.store.state.imSessionByKey } : {}),
       }, OWNER_PRINCIPAL_ID, threadId => this.resolveDesktopTopicAuthorityForMigration(threadId));
     }
+    // Migrate old UI selection once, then land on the same desktop input on
+    // restart, without creating a thread or changing historical messages.
+    if(this.topicStore){
+      const primary=this.primaryDesktopThreadId();
+      if(primary!==this.store.state.primaryDesktopThreadId||primary!==this.store.state.currentThreadId)
+        await this.openMainDesktopConversation();
+    }
     this.recoverDirectWorkReceipts();
     if (!this.topicStore && this.workTracking) {
       for (const id of this.store.state.taskIds) {
@@ -1448,7 +1476,7 @@ export class MoriAssistantService {
     if (threadId !== undefined && !this.isDesktopThread(threadId)) {
       throw new Error("只能查看本助理的桌面对话。");
     }
-    const resolved = resolveTrayThreadId({
+    const resolved = this.topicStore&&threadId===undefined ? this.primaryDesktopThreadId() : resolveTrayThreadId({
       ...(threadId !== undefined ? { requestedThreadId: threadId } : {}),
       ...(this.store.state.currentThreadId ? { currentThreadId: this.store.state.currentThreadId } : {}),
       desktopSessions: this.desktopSessions(),
@@ -1545,6 +1573,7 @@ export class MoriAssistantService {
       trayActivity = undefined;
       if (trayStatus !== "error") trayError = undefined;
     }
+    const primaryDesktopThreadId=this.topicStore?this.primaryDesktopThreadId():undefined;
     return {
       assistantId: this.assistantId,
       assistantKind: this.assistantKind,
@@ -1555,6 +1584,7 @@ export class MoriAssistantService {
       settings: { ...state.settings },
       sessions,
       ...(id ? { currentThreadId: id } : {}),
+      ...(primaryDesktopThreadId?{primaryDesktopThreadId}:{}),
       // Tray drafts live in the tray window's own localStorage; never leak the main draft.
       draft: desktopOnly ? "" : state.draft,
       ...(feed ? { feed } : {}),
@@ -1751,6 +1781,10 @@ export class MoriAssistantService {
 
   async selectSession(id: string): Promise<void> {
     if (!this.store.state.sessions.some((item) => item.threadId === id)) throw new Error("助手对话不存在。");
+    if(this.topicStore&&!this.store.state.primaryDesktopThreadId){
+      const primary=this.primaryDesktopThreadId();
+      if(primary)this.store.state.primaryDesktopThreadId=primary;
+    }
     this.store.state.currentThreadId = id;
     if (!this.isRunning) this.liveMessages.clear();
     if (!this.isRunning) this.status = "idle";
@@ -1852,7 +1886,7 @@ export class MoriAssistantService {
         ...mapping,
         [trimmedKey]: threadId,
       };
-      if (!this.store.state.currentThreadId) {
+      if (!this.topicStore&&!this.store.state.currentThreadId) {
         this.store.state.currentThreadId = threadId;
       }
       await this.store.save();
@@ -1960,7 +1994,16 @@ export class MoriAssistantService {
     images: readonly PersistedPromptImage[] = [],
     deliveryMode: FollowUpDeliveryMode = "queue",
   ): Promise<{ completion: Promise<void>; delivery: "steered" | "queued" }> {
-    const target = this.store.state.currentThreadId;
+    let target = this.store.state.currentThreadId;
+    if(this.topicStore){
+      const primary=this.primaryDesktopThreadId();
+      if(target!==undefined&&target!==primary)throw Error("这是历史会话，请返回助理对话后发送。");
+      if(typeof value!=="string"||(!value.trim()&&!images.length)||value.length>100000)
+        throw Error("请输入 1–100000 个字符。");
+      if(!this.settings.enabled)throw Error("请先在助手设置中启用 Mori。");
+      target=await this.resolveTraySendTarget(primary,value);
+      if(this.store.state.currentThreadId!==target)await this.selectSession(target);
+    }
     if (!this.topicStore && deliveryMode === "steer" && this.canSteerTarget(target)) {
       const steered = await this.trySteer(value, "desktop", commandId, images);
       if (steered.status === "steered") return { completion: steered.completion, delivery: "steered" };
@@ -2011,14 +2054,24 @@ export class MoriAssistantService {
   /** Serialised on prepareQueue so concurrent first sends re-check and share one new session. */
   private resolveTraySendTarget(threadId: string | undefined, prompt: string): Promise<string> {
     const work = this.prepareQueue.then(async () => {
-      if (threadId !== undefined) {
-        if (!this.isDesktopThread(threadId)) throw new Error("只能向本助理的桌面对话发送消息。");
-        return threadId;
+      if(this.topicStore){
+        if(threadId!==undefined&&!this.isDesktopThread(threadId))throw Error("只能向本助理的桌面对话发送消息。");
+        const primary=this.primaryDesktopThreadId();
+        if(threadId!==undefined&&threadId!==primary)throw Error("这是历史会话，请返回助理对话后发送。");
+        if(primary){
+          if(this.store.state.primaryDesktopThreadId!==primary){this.store.state.primaryDesktopThreadId=primary;await this.store.save();}
+          return primary;
+        }
+      }else{
+        if (threadId !== undefined) {
+          if (!this.isDesktopThread(threadId)) throw new Error("只能向本助理的桌面对话发送消息。");
+          return threadId;
+        }
+        const current = this.store.state.currentThreadId;
+        if (current && this.isDesktopThread(current)) return current;
+        const recent = this.desktopSessions().find((session) => this.isDesktopThread(session.threadId));
+        if (recent) return recent.threadId;
       }
-      const current = this.store.state.currentThreadId;
-      if (current && this.isDesktopThread(current)) return current;
-      const recent = this.desktopSessions().find((session) => this.isDesktopThread(session.threadId));
-      if (recent) return recent.threadId;
       const now = new Date().toISOString();
       const newThreadId = `thr_${randomUUID()}`;
       const title = prompt.trim().slice(0, 48) || "新对话";
@@ -2035,6 +2088,7 @@ export class MoriAssistantService {
         coreLockedAt: now,
       });
       this.store.state.sessions.unshift({ threadId: newThreadId, title, createdAt: now });
+      if(this.topicStore)this.store.state.primaryDesktopThreadId=newThreadId;
       await this.store.save();
       this.emit();
       return newThreadId;
@@ -2400,7 +2454,7 @@ export class MoriAssistantService {
       let target=targetThreadId;
       const chosen=target??this.store.state.currentThreadId;
       if(this.topicStore&&source==="desktop"&&!options?.topicAuthority&&chosen&&!this.isDesktopThread(chosen))
-        throw Error("请在原渠道继续此会话，或新建桌面对话。");
+        throw Error("请在原渠道继续此会话，或返回助理对话。");
       if(this.topicStore&&options?.topicAuthority){
         const auth=options.topicAuthority;
         this.assertTopicAuthority(auth);
@@ -4527,15 +4581,86 @@ export class MoriAssistantService {
             if(!sessions.some(s=>s.threadId===id))sessions.push({threadId:id,title:title(item.title,"项目会话"),kind:"project"});
           }catch{/* Missing original authority/linkage is not navigable. */}
         }
-        result.topics.push({id:topic.id,title:title(topic.title,"主题"),updatedAt:topic.updatedAt,open:topic.lifecycle==="open",sessions,
-          items:visible.map(item=>{
-            const facts=store.readExecutionFacts(item.id,topic.id,auth).filter(f=>f.specRevision===item.specRevision&&!f.superseded).map(f=>f.state);
-            return {id:item.id,title:title(item.title,"事项"),stage:workActivityStage(item,facts,this.readDesktopWorkItemRuntime(auth,topic.id,item.id))};
-          })});
+        // Actual item facts and durable completion timestamps determine order.
+        // A native success awaiting review, unknown receipt, or unfinished sibling
+        // never makes a Topic appear completed. Closed historical/cancelled items
+        // remain history with their own natural status, not fabricated acceptance.
+        let updatedAt=topic.updatedAt;
+        let completedAt:string|undefined;
+        let unfinished=visible.length===0&&topic.lifecycle==="open";
+        const projected=visible.map(item=>{
+          const facts=store.readExecutionFacts(item.id,topic.id,auth).filter(f=>f.specRevision===item.specRevision&&!f.superseded).map(f=>f.state);
+          const runtime=this.readDesktopWorkItemRuntime(auth,topic.id,item.id),dates=store.readWorkActivityDates(item.id,topic.id,auth);
+          const stage=workActivityStage(item,facts,runtime);
+          const settled=["accepted","cancelled","legacy_closed"].includes(item.businessState)&&
+            ["done","stopped","historical"].includes(stage)&&runtime.inputStatus!=="unknown"&&!runtime.stopPending&&
+            !facts.some(f=>["unknown","running","queued","blocked","interrupted"].includes(f));
+          if(!settled)unfinished=true;
+          if(dates?.updatedAt&&dates.updatedAt>updatedAt)updatedAt=dates.updatedAt;
+          const at=dates?.completedAt??dates?.updatedAt;
+          if(settled&&at&&(!completedAt||at>completedAt))completedAt=at;
+          return {id:item.id,title:title(item.title,"事项"),stage};
+        });
+        result.topics.push({id:topic.id,title:title(topic.title,"主题"),updatedAt,unfinished,
+          ...(!unfinished?{completedAt:completedAt??topic.updatedAt}:{}),open:topic.lifecycle==="open",sessions,items:projected});
       }
     }
-    result.topics.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
+    // Old project work with an explicit desktop-owner requester remains
+    // navigable under Activity, without fabricating a Topic, work receipt, or
+    // granting access to a legacy IM origin. Topic-linked projects must pass
+    // the stricter subscription/evidence checks above, including revocation.
+    const allowedProjects=new Set(this.projects());
+    for(const id of this.store.state.taskIds){
+      if(this.store.state.taskRequesters?.[id]!==OWNER_PRINCIPAL_ID ||
+        this.store.state.taskOrigins?.[id]?.channel!=="desktop" ||
+        this.store.state.topicProjectExecutions?.[id] ||
+        store.topicSessionByThread(id) || all.some(s=>s.threadId===id))continue;
+      const native=this.deps.conversations.getThread(id);
+      if(native&&allowedProjects.has(path.resolve(native.workspacePath))){
+        result.unassigned.push({threadId:id,title:title(native.title,"项目会话"),kind:"project"});
+      }
+    }
+    result.topics.sort((a,b)=>Number(b.unfinished)-Number(a.unfinished)||
+      (b.unfinished?b.updatedAt:b.completedAt??b.updatedAt).localeCompare(a.unfinished?a.updatedAt:a.completedAt??a.updatedAt)||
+      a.id.localeCompare(b.id));
     return result;
+  }
+
+  /** Access checked again on every page; browsing never selects a thread,
+   * activates a runtime, writes a draft, or returns tools/system prompts. */
+  readTopicSidebarHistory(threadId:string,kind:TopicSidebarSession["kind"],cursor?:string,pairedWechat?:string):TopicSidebarHistory {
+    const view=this.desktopTopicSidebar(pairedWechat);
+    const session=[...view.unassigned,...view.topics.flatMap(t=>t.sessions)].find(s=>s.threadId===threadId&&s.kind===kind);
+    if(!session)throw Error("当前活动会话不可查看，关联或权限已改变。");
+    const v2=this.deps.conversations.conversationV2();
+    if(!v2.hasConversation(threadId))return {session,messages:[]};
+    const page=v2.messagesPage(threadId,cursor,60);
+    const scope=this.topicStore?.getTopicScopeForThread(threadId);
+    const external=kind==="conversation"&&(session.platform==="wechat"||session.platform==="feishu");
+    const sources=this.store.state.sourceByMessage,metadata=this.store.state.imMessageMetaByMessage;
+    const ownerInput=(id:string)=>{
+      const meta=metadata?.[id];
+      if(session.platform==="wechat")return sources[id]==="wechat"&&scope?.platform==="wechat";
+      return sources[id]==="feishu"&&scope?.platform==="feishu"&&meta?.senderIsOwner===true&&
+        meta.channelId===scope.channelId&&meta.chatId===scope.chatId;
+    };
+    const messages:TopicSidebarHistory["messages"]=page.messages.flatMap(m=>{
+      if(m.isDeleted||m.status==="deleted"||m.role!=="user"&&!(m.role==="assistant"&&(m.channel==="answer"||m.channel==="commentary")))return [];
+      if(m.role==="user"&&sources[m.messageId]==="task")return [];
+      if(external){
+        // A verified owner Topic does not grant every message in an old
+        // mixed-origin native history. An assistant reply must have the exact
+        // original owner-user input in its own turn, even on older pages.
+        const id=m.role==="user"?m.messageId:m.turnId.startsWith("mori-run-")?"mori-user-"+m.turnId.slice("mori-run-".length):undefined;
+        if(!id||!ownerInput(id))return [];
+        if(m.role==="assistant"&&v2.getMessage(threadId,id)?.turnId!==m.turnId)return [];
+      }
+      const meta=m.role==="user"?metadata?.[m.messageId]:undefined;
+      const label=external?(meta?.chatName?[meta.chatName,meta.senderDisplayName].filter(Boolean).join(" · "):meta?.senderDisplayName):undefined;
+      return [{key:m.messageId,role:m.role as "user"|"assistant",body:m.body,
+        ...(m.occurredAt?{at:m.occurredAt}:{}),...(label?{source:label}:{}),...(m.attachments?.length?{attachmentCount:m.attachments.length}:{})}];
+    });
+    return {session,messages,historyRevision:page.historyRevision,...(page.nextCursor?{olderCursor:page.nextCursor}:{})};
   }
 
   private assertTopicAuthority(auth: TopicAuthority): void {

@@ -24,7 +24,6 @@ import {
   Monitor,
   Palette,
   Plus,
-  Search,
   Settings,
   SlidersHorizontal,
   Sparkles,
@@ -104,7 +103,6 @@ import {
   type ConversationV2RendererState,
   installConversationV2Bootstrap,
 } from "./conversation-v2-renderer-state";
-import { FeishuRooms } from "./FeishuRooms";
 import { FloatingConversationShell } from "./FloatingConversation";
 import { FollowUpQueuePanel } from "./FollowUpQueuePanel";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
@@ -123,7 +121,8 @@ import type { MoriIconMood } from "./MoriIcon";
 import { WorkAvatarSettings } from "./WorkAvatarSettings";
 import { MoriAvatarSettings } from "./MoriAvatarSettings";
 import { type FeishuSettingsHandle, MoriOperatorFeishuSettings } from "./MoriOperatorFeishuSettings";
-import { MoriApprovalDetailView, type SelectedApprovalItem } from "./MoriOperatorApprovalsTab";
+import { MoriTopicHistoryDialog } from "./MoriTopicHistoryDialog";
+import type { TopicSidebarSession } from "../shared/assistant-topic-activity";
 import { MoriOperatorKnowledgeTab } from "./MoriOperatorKnowledgeTab";
 import { MoriOperatorMembersTab } from "./MoriOperatorMembersTab";
 import { MoriOperatorMemoryTab } from "./MoriOperatorMemoryTab";
@@ -138,7 +137,7 @@ import { MoriPetSprite } from "./MoriPetSprite";
 import { MoriScheduledCards } from "./MoriScheduledCards";
 import { MoriSkillsSettings } from "./MoriSkillsSettings";
 import { MoriVaultSavePromptCard, MoriVaultSettings } from "./MoriVaultSettings";
-import { MoriWorkHome } from "./MoriWorkHome";
+import { WORK_ACTIONS, WORK_EVENTS, type WorkAction, type WorkEvent } from "../shared/work-automation";
 import { shouldMarkTrayRead } from "./mori-tray-api";
 import { DEFAULT_MORI_PET } from "./mori-default-pet";
 import { moriOperatorUiText } from "./mori-ui-copy";
@@ -329,17 +328,6 @@ function useOperatorSnapshot(assistantId: string) {
   return { operatorSnapshot: matched, operatorLoading: loading, operatorError: error, reloadOperator: reload };
 }
 
-function WorkHomePanel(props: Omit<React.ComponentProps<typeof MoriWorkHome>, "operator" | "reload">) {
-  const { operatorSnapshot, operatorError, reloadOperator } = useOperatorSnapshot(props.id);
-  return (
-    <>
-      {operatorError && <p role="alert">{operatorError} <button type="button" onClick={() => void reloadOperator()}>{moriOperatorUiText("重试")}</button></p>}
-      {operatorSnapshot ? <MoriWorkHome {...props} operator={operatorSnapshot} reload={reloadOperator} />
-        : !operatorError && <p role="status">{moriOperatorUiText("正在读取工作事项…")}</p>}
-    </>
-  );
-}
-
 function MoriFloatingPetSettings({
   settings,
   onPatch,
@@ -441,12 +429,13 @@ function AssistantManagement({activeId,onSwitch,onState}:{
   </section>;
 }
 
-function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, onClose, onSwitchAssistant, onOpenAppSettings }: {
+function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, onClose, onSwitchAssistant, onOpenAppSettings, onOpenSource }: {
   assistantId: string;
   assistantName: string;
   tab: MoriCustomizationLocation;
   onClose: () => void;
   onSwitchAssistant?: ((id:string,setup?:boolean)=>void)|undefined;
+  onOpenSource?: ((id:string)=>Promise<void>)|undefined;
   onOpenAppSettings?: ((section:AssistantGlobalSettings)=>void)|undefined;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -491,6 +480,7 @@ function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, 
         </div>:tab==="manage"&&onSwitchAssistant?<AssistantManagement activeId={assistantId} onState={setForm} onSwitch={onSwitchAssistant}/>:
         tab==="manage"?<p>请在主窗口管理助理。</p>:<MoriAssistantSettingsPanel key={tab} assistantId={assistantId} modalTab={tab}
           onCustomizationFormState={setForm} onOpenCustomization={request}
+          {...(onOpenSource?{onOpenSource}:{})}
           {...(onOpenAppSettings?{onOpenAppSettings:(section:AssistantGlobalSettings)=>request(undefined,section)}:{})} />}
       </div>
       {confirm ? (
@@ -507,6 +497,7 @@ function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, 
 
 const INDEPENDENT_SETTINGS_TABS = new Set<MoriCustomizationTab>([
   "work_tracker",
+  "work_rules",
   "memory",
   "knowledge",
   "policy",
@@ -520,11 +511,13 @@ function MoriAssistantSettingsPanel({
   onCustomizationFormState,
   onOpenCustomization,
   onOpenAppSettings,
+  onOpenSource,
 }: {
   assistantId: string;
   modalTab: Exclude<MoriCustomizationTab,"manage">;
   onCustomizationFormState: (state:CustomizationFormState)=>void;
   onOpenCustomization: (tab:MoriCustomizationLocation)=>void;
+  onOpenSource?: ((id:string)=>Promise<void>)|undefined;
   onOpenAppSettings?: ((section:AssistantGlobalSettings)=>void)|undefined;
 }) {
   const { t } = useTranslation();
@@ -1359,12 +1352,34 @@ function MoriAssistantSettingsPanel({
                   error={error || operatorError}
                   onActivate={handleActivateWorkInSettings}
                 />
+              ) : tab === "work_rules" && operatorSnapshot.workRules ? (
+                <SettingsSection className="mori-settings-section" title={moriOperatorUiText("事件自动化")}
+                  description={moriOperatorUiText("规则从下一次事件生效。选择后立即保存。")}>
+                  <SettingsGroup>
+                    {(Object.keys(WORK_EVENTS) as WorkEvent[]).map(event => (
+                      <SettingsRow key={event} label={moriOperatorUiText(WORK_EVENTS[event])}
+                        control={props => <SettingsSelect {...props} value={operatorSnapshot.workRules![event]} disabled={busy}
+                          onChange={e => {const next=e.target.value as WorkAction;void action(async()=>{
+                            await desktopApi().moriOperatorSetWorkRule(effectiveAssistantId,event,next);
+                            await reloadOperator();
+                          });}}>
+                          {Object.entries(WORK_ACTIONS).filter(([value]) => value!=="auto" || event==="completed").map(([value,label]) =>
+                            <option key={value} value={value}>{moriOperatorUiText(label)}</option>)}
+                        </SettingsSelect>} />
+                    ))}
+                  </SettingsGroup>
+                  {(error || operatorError) && <p role="alert" className="mori-error">{error || operatorError}</p>}
+                </SettingsSection>
               ) : tab === "work_tracker" ? (
                 <MoriOperatorWorkTrackerTab
                   assistantId={effectiveAssistantId}
                   assistantKind={isPersonal ? "personal" : "work"}
                   snapshot={operatorSnapshot}
                   onReload={reloadOperator}
+                  {...(onOpenSource?{onSource:async (id:string)=>{
+                    setBusy(true);
+                    try{await onOpenSource(id);}finally{setBusy(false);}
+                  }}:{})}
                 />
               ) : tab === "memory" ? (
                 <MoriOperatorMemoryTab
@@ -1524,8 +1539,8 @@ export function MoriAssistantPanel({
   browserFullscreen?: boolean;
   onBrowserEnabledChange?: (enabled: boolean) => void;
   onWorkspaceChange?: (workspace: { id: string; path: string }) => void;
-  /** Menu-bar tray open: jump straight to this assistant's chat page instead of its default home/groups page. */
-  chatRequest?: { assistantId: string; nonce: number };
+  /** Menu-bar tray open: show the selected assistant’s conversation and activity. */
+  chatRequest?: { assistantId: string; nonce: number;historyThreadId?:string };
   onChatRequestConsumed?: (nonce: number) => void;
 }) {
   const { t } = useTranslation();
@@ -1539,43 +1554,40 @@ export function MoriAssistantPanel({
     [assistants, activeAssistantId],
   );
   const isPersonalAssistant = activeAssistantId === PERSONAL_ASSISTANT_ID;
+  // One navigation choice for the sidebar and main pane, scoped to the selected
+  // assistant. The old home/groups default was not persisted; an absent or
+  // previous-assistant choice always lands on Activity and its conversation.
+  const [navigation, setNavigation] = useState<{ assistantId: string; tab: MoriSidebarTab }>();
+  const sidebarTab = navigation?.assistantId === activeAssistantId ? navigation.tab : "topics";
+  const setSidebarTab = (tab: MoriSidebarTab) => setNavigation({ assistantId: activeAssistantId, tab });
   const [customization, setCustomization] = useState<{ assistantId: string; tab: MoriCustomizationLocation }>();
   const openCustomization = (tab: MoriCustomizationLocation) => {
     setSidebarTab("customize");
     if(!floating)onOpenCards?.();
     setCustomization({ assistantId: activeAssistantId, tab });
   };
-  const [sidebarTab, setSidebarTab] = useState<MoriSidebarTab>("topics");
   useEffect(()=>{
     if(!floating&&!cardsOpen&&customization?.assistantId===activeAssistantId)onOpenCards?.();
   },[floating,cardsOpen,customization?.assistantId,activeAssistantId,onOpenCards]);
-  const [selectedFeishuRoomId, setSelectedFeishuRoomId] = useState<string | undefined>(undefined);
-  const [selectedApproval, setSelectedApproval] = useState<SelectedApprovalItem | null>(null);
+  const [historyTarget,setHistoryTarget]=useState<{assistantId:string;session:TopicSidebarSession}>();
   useEffect(() => {
+    setNavigation(current => current?.assistantId === activeAssistantId ? current : undefined);
     setCustomization(current=>current?.assistantId===activeAssistantId?current:undefined);
-    setSelectedFeishuRoomId(undefined);
-    setSelectedApproval(null);
+    setHistoryTarget(current=>current?.assistantId===activeAssistantId?current:undefined);
   }, [activeAssistantId]);
   const selectAssistant = useCallback(
     async (nextId: string) => {
       if (floating || nextId === activeAssistantId) return;
-      setPageChoice(undefined);
-      const nextProfile = assistants.find((item) => item.id === nextId);
-      setSidebarTab(
-        nextId === PERSONAL_ASSISTANT_ID
-          ? "topics"
-          : nextProfile?.hasFeishuChannel
-            ? "groups"
-            : "home",
-      );
+      setNavigation({ assistantId: nextId, tab: "topics" });
       onActiveAssistantChange?.(nextId);
       try {
         await window.eco?.moriAssistantsActiveSet?.(nextId);
+        await window.eco?.moriAssistantOpenMainConversation?.(nextId);
       } catch {
         // Still keep local switch if persistence fails transiently
       }
     },
-    [floating, activeAssistantId, assistants, onActiveAssistantChange],
+    [floating, activeAssistantId, onActiveAssistantChange],
   );
 
   const { snapshot, error, setError, refresh } = useAssistant(true, activeAssistantId);
@@ -1623,24 +1635,20 @@ export function MoriAssistantPanel({
   const [followUpEscalateBusyId, setFollowUpEscalateBusyId] = useState<string>();
   const savedDraftBeforeEditRef = useRef<string>("");
   const editVersionRef = useRef<number | undefined>(undefined);
-  const [historyQuery, setHistoryQuery] = useState("");
-  type WorkPage = "groups" | "home" | "chat" | "inbox";
-  const [pageChoice, setPageChoice] = useState<{id: string; page: WorkPage}>();
-  const setWorkPage = (page: WorkPage) => setPageChoice({id: activeAssistantId, page});
-  const workPage = pageChoice?.id === activeAssistantId ? pageChoice.page : activeAssistantProfile?.hasFeishuChannel ? "groups" : "home";
-  const groupsOpen = !isPersonalAssistant && workPage === "groups";
-  const operatorConsoleOpen =
-    (!isPersonalAssistant && workPage === "inbox") || (isPersonalAssistant && sidebarTab === "approvals");
-  const homeOpen = !isPersonalAssistant && workPage === "home";
-
   const openAssistantWizard = () => openCustomization("setup");
   const [historyOpen, setHistoryOpen] = useState(false);
   useEffect(() => {
     if (!floating) return;
-    return window.eco?.onMoriAssistantOpenRequested?.(() => {
+    return window.eco?.onMoriAssistantOpenRequested?.(historyThreadId => {
       setCustomization(undefined);
       setFloatingFile(undefined);
       setHistoryOpen(false);
+      if(historyThreadId&&window.eco){
+        void window.eco.moriTraySnapshot(PERSONAL_ASSISTANT_ID,historyThreadId).then(next=>{
+          const session=next.sessions.find(s=>s.threadId===historyThreadId);
+          if(session)setHistoryTarget({assistantId:PERSONAL_ASSISTANT_ID,session:{threadId:session.threadId,title:session.title,kind:"conversation"}});
+        }).catch(()=>setHistoryTarget(undefined));
+      }else setHistoryTarget(undefined);
     });
   }, [floating]);
   const historyRef = useRef<HTMLDivElement>(null);
@@ -1687,6 +1695,7 @@ export function MoriAssistantPanel({
   const remoteDraft = snapshot?.draft;
   const sessionId = snapshot?.currentThreadId;
   const externalHistory = Boolean(snapshot?.sessions.find(s=>s.threadId===sessionId)?.imPlatform);
+  const historyReadOnly=externalHistory||Boolean(snapshot&&sessionId!==snapshot.primaryDesktopThreadId);
   const previousSession = useRef<string | undefined>(undefined);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
@@ -1747,23 +1756,29 @@ export function MoriAssistantPanel({
   useEffect(() => {
     if (pendingInput?.id) setAnswer("");
   }, [pendingInput?.id]);
-  // Menu-bar tray open: land on the chat page, not the work home/groups default.
+  // Menu-bar tray open: select Activity so both the navigation and chat agree.
   // Consumed once per nonce so returning to the same assistant does not force chat.
   const consumedChatRequestRef = useRef(0);
   useEffect(() => {
     if (!chatRequest || chatRequest.nonce === consumedChatRequestRef.current) return;
     if (chatRequest.assistantId !== activeAssistantId) return;
     consumedChatRequestRef.current = chatRequest.nonce;
-    setPageChoice({ id: activeAssistantId, page: "chat" });
+    setNavigation({ assistantId: activeAssistantId, tab: "topics" });
+    if(chatRequest.historyThreadId&&window.eco){
+      const id=chatRequest.historyThreadId;
+      void window.eco.moriAssistantReadTopicSidebarHistory(activeAssistantId,id,"conversation").then(history=>{
+        if(configAssistantRef.current===activeAssistantId)setHistoryTarget({assistantId:activeAssistantId,session:history.session});
+      }).catch(()=>{/* Revoked history stays unavailable; primary chat is unchanged. */});
+    }
     onChatRequestConsumed?.(chatRequest.nonce);
   }, [chatRequest, activeAssistantId, onChatRequestConsumed]);
   // Mark a desktop thread read only when this chat is actually rendered and
-  // visible: macOS only, chat page (not home/groups/inbox), no settings or
+  // visible: macOS only, main chat, no history/settings or
   // browser-fullscreen overlay, window focused, feed node present and in the
   // viewport, snapshot matching this assistant/session, and scrolled to the end.
   const lastTrayMarkedRef = useRef("");
-  const trayMarkStateRef = useRef({ snapshot, activeAssistantId, sessionId, workPage, groupsOpen, homeOpen, operatorConsoleOpen, customizationOpen: !!customization, settingsOpen, browserFullscreen });
-  trayMarkStateRef.current = { snapshot, activeAssistantId, sessionId, workPage, groupsOpen, homeOpen, operatorConsoleOpen, customizationOpen: !!customization, settingsOpen, browserFullscreen };
+  const trayMarkStateRef = useRef({ snapshot, activeAssistantId, sessionId, historyOpen: !!historyTarget, customizationOpen: !!customization, settingsOpen, browserFullscreen });
+  trayMarkStateRef.current = { snapshot, activeAssistantId, sessionId, historyOpen: !!historyTarget, customizationOpen: !!customization, settingsOpen, browserFullscreen };
   const maybeMarkTrayRead = useCallback(() => {
     if (window.eco?.platform !== "darwin" || !window.eco.moriTrayMarkRead) return;
     const state = trayMarkStateRef.current;
@@ -1771,8 +1786,7 @@ export function MoriAssistantPanel({
     if (!snapshot?.currentThreadId || snapshot.currentThreadId !== sessionId) return;
     if (snapshot.assistantId !== activeAssistantId) return;
     if (snapshot.sessions.find((item) => item.threadId === sessionId)?.imPlatform) return;
-    if (state.groupsOpen || state.homeOpen || state.operatorConsoleOpen || state.customizationOpen || state.settingsOpen || state.browserFullscreen) return;
-    if (!isPersonalAssistant && state.workPage !== "chat") return;
+    if (state.historyOpen || state.customizationOpen || state.settingsOpen || state.browserFullscreen) return;
     const node = feed.current;
     if (!node || !document.hasFocus() || document.visibilityState !== "visible") return;
     const rect = node.getBoundingClientRect();
@@ -1786,10 +1800,10 @@ export function MoriAssistantPanel({
     void window.eco.moriTrayMarkRead(activeAssistantId, snapshot.currentThreadId).catch(() => {
       lastTrayMarkedRef.current = "";
     });
-  }, [isPersonalAssistant]);
+  }, []);
   useEffect(() => {
     maybeMarkTrayRead();
-  }, [maybeMarkTrayRead, snapshot, feedContainer, workPage, settingsOpen, customization, browserFullscreen]);
+  }, [maybeMarkTrayRead, snapshot, feedContainer, settingsOpen, customization, historyTarget, browserFullscreen]);
   useEffect(() => {
     const container = feedContainer;
     if (!container) return;
@@ -1802,11 +1816,7 @@ export function MoriAssistantPanel({
       window.removeEventListener("focus", onFocus);
     };
   }, [feedContainer, maybeMarkTrayRead]);
-  useEffect(() => {
-    if (groupsOpen || homeOpen || operatorConsoleOpen || !!customization) {
-      setFeedDetached(false);
-    }
-  }, [groupsOpen, homeOpen, operatorConsoleOpen, customization, setFeedDetached]);
+  // Sidebar tab and modal changes must not replace the feed or reset its scroll.
   useEffect(() => {
     if (latestMessageBody !== undefined && followEnd.current && !feedEndAnchored.current)
       end.current?.scrollIntoView({ block: "end" });
@@ -2159,7 +2169,7 @@ export function MoriAssistantPanel({
     }
   };
   const send = async (deliveryOverride?: FollowUpDeliveryMode) => {
-    if (externalHistory) return;
+    if (historyReadOnly) return;
     if (editingFollowUpId) {
       await saveEditingFollowUp();
       return;
@@ -2231,26 +2241,19 @@ export function MoriAssistantPanel({
     });
     setOlderLoading(false);
   };
-  const switchSession = async (id?: string, topicKind?: "conversation"|"project") => {
-    setWorkPage("chat");
-    if (sessionBusy || sending) return;
-    attachmentRevision.current += 1;
+  const openActivityHistory=(session:TopicSidebarSession)=>{
+    if(sessionBusy||sending)return;
+    setHistoryOpen(false);
+    setHistoryTarget({assistantId:activeAssistantId,session});
+  };
+  const returnToPrimary=async()=>{
+    if(sessionBusy||sending)return;
     setSessionBusy(true);
-    await perform(async () => {
+    await perform(async()=>{
       await flushDraft();
-      if (id) {
-        if(topicKind) await desktopApi().moriAssistantOpenTopicSidebarSession(activeAssistantId,id,topicKind);
-        else await desktopApi().moriAssistantSelectSession(id, activeAssistantId);
-      } else {
-        await desktopApi().moriAssistantNewSession(activeAssistantId);
-        latestDraft.current = "";
-        setDraft("");
-      }
-      clearAttachments();
-      editor.current?.focus();
+      await desktopApi().moriAssistantOpenMainConversation(activeAssistantId);
     });
     setSessionBusy(false);
-    if (floating) setHistoryOpen(false);
   };
   const updateConfig = async (patch: Partial<MoriAssistantSettings>) => {
     if (configSavingRef.current || configAssistantRef.current !== activeAssistantId)
@@ -2523,7 +2526,7 @@ export function MoriAssistantPanel({
                 <SettingsButton
                   variant="ghost"
                   type="button"
-                  onClick={() => void switchSession(snapshot.activeThreadId)}
+                  onClick={() => {if(snapshot.activeThreadId){const s=snapshot.sessions.find(s=>s.threadId===snapshot.activeThreadId);if(s)openActivityHistory({threadId:s.threadId,title:s.title,kind:"conversation"});}}}
                 >
                   {t("moriUi.moriAssistant.openRunningChat")}
                 </SettingsButton>
@@ -2613,11 +2616,11 @@ export function MoriAssistantPanel({
             : t("thread.action.queue")
           : t("thread.action.send");
   const composerActionClassName = ["send-button", composerActionMode].filter(Boolean).join(" ");
-  const conversationComposer = externalHistory ? (
+  const conversationComposer = historyReadOnly ? (
     <div className="mori-external-history-notice" role="status">
-      <span>{t("moriSidebar.externalHistory")}</span>
+      <span>{t(externalHistory?"moriSidebar.externalHistory":"moriSidebar.readOnlyHistory")}</span>
       <SettingsButton type="button" variant="secondary" disabled={sessionBusy||sending}
-        onClick={()=>void switchSession()}>{t("moriSidebar.newChat")}</SettingsButton>
+        onClick={()=>void returnToPrimary()}>{t("moriSidebar.returnToAssistant")}</SettingsButton>
     </div>
   ) : (
     <>
@@ -2901,8 +2904,7 @@ export function MoriAssistantPanel({
       )}
     </>
   );
-  const query = historyQuery.trim().toLocaleLowerCase();
-  const sessions = snapshot?.sessions.filter((item) => item.title.toLocaleLowerCase().includes(query));
+  const sessions = snapshot?.sessions.filter(item=>!item.imPlatform);
   const currentSession = snapshot?.sessions.find((item) => item.threadId === sessionId);
   /* The standalone pet window reuses the maximized task panel's floating shell: same
    * header, Feed slot and Composer slot, only the geometry comes from CSS. */
@@ -2910,15 +2912,22 @@ export function MoriAssistantPanel({
     <MoriCustomizationDialog key={customization.assistantId+customization.tab}
       assistantId={customization.assistantId} assistantName={snapshot?.settings.name??activeAssistantProfile?.name??"Mori"} tab={customization.tab}
       onClose={()=>{setCustomization(undefined);void refresh();void refreshRegistry();}}
-      {...(!floating?{onSwitchAssistant:(id:string,setup?:boolean)=>{
+      {...(!floating?{onOpenSource:async(id:string)=>{
+        const history=await desktopApi().moriAssistantReadTopicSidebarHistory(activeAssistantId,id,"conversation");
+        setCustomization(undefined);
+        setHistoryTarget({assistantId:activeAssistantId,session:history.session});
+      },onSwitchAssistant:(id:string,setup?:boolean)=>{
         setCustomization(undefined);
         void refreshRegistry().then(()=>selectAssistant(id)).then(()=>{
-          if(setup){setSidebarTab("customize");onOpenCards?.();setCustomization({assistantId:id,tab:"setup"});}
+          if(setup){setNavigation({assistantId:id,tab:"customize"});onOpenCards?.();setCustomization({assistantId:id,tab:"setup"});}
         });
       }}:{})}
       {...(onOpenAppSettings?{onOpenAppSettings}:{})}
     />
   ):null;
+  const historyDialog=historyTarget?.assistantId===activeAssistantId?
+    <MoriTopicHistoryDialog key={historyTarget.session.threadId+historyTarget.session.kind} assistantId={activeAssistantId}
+      session={historyTarget.session} floating={floating} onClose={()=>setHistoryTarget(undefined)}/>:null;
   if (floating) {
     const floatingStatus =
       snapshot?.status === "waiting" || snapshot?.status === "error"
@@ -2960,6 +2969,7 @@ export function MoriAssistantPanel({
     return (
       <div className="codex-main mori-panel mori-floating-window">
         {customizationDialog}
+      {historyDialog}
         {floatingFile ? (
           <div className="mori-embedded-settings">
             <div className="mori-embedded-settings-bar">
@@ -3034,22 +3044,9 @@ export function MoriAssistantPanel({
                   aria-label={t("moriUi.moriAssistant.history")}
                   aria-expanded={historyOpen}
                   aria-controls="mori-floating-history"
-                  onClick={() => {
-                    setHistoryOpen((value) => !value);
-                    setHistoryQuery("");
-                  }}
+                  onClick={() => setHistoryOpen(value=>!value)}
                 >
                   <History strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.md} />
-                </button>
-                <button
-                  type="button"
-                  className="floating-conversation-action"
-                  title={t("moriUi.moriAssistant.newChat")}
-                  aria-label={t("moriUi.moriAssistant.newChat")}
-                  disabled={!snapshot || sessionBusy || sending}
-                  onClick={() => void switchSession()}
-                >
-                  <Plus strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.md} />
                 </button>
                 <button
                   type="button"
@@ -3092,15 +3089,6 @@ export function MoriAssistantPanel({
                 <X strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
               </SettingsButton>
             </div>
-            <label className="mori-history-search">
-              <Search strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-              <SettingsInput
-                aria-label={t("moriUi.moriAssistant.searchHistory")}
-                placeholder={t("moriUi.moriAssistant.searchPlaceholder")}
-                value={historyQuery}
-                onChange={(event) => setHistoryQuery(event.target.value)}
-              />
-            </label>
             <div className="mori-history-list">
               {sessions?.map((item) => (
                 <SettingsButton
@@ -3111,7 +3099,7 @@ export function MoriAssistantPanel({
                   title={item.title}
                   aria-current={item.threadId === sessionId ? "true" : undefined}
                   className={item.threadId === sessionId ? "is-selected" : ""}
-                  onClick={() => void switchSession(item.threadId)}
+                  onClick={() => openActivityHistory({threadId:item.threadId,title:item.title,kind:"conversation"})}
                 >
                   <span className="mori-history-item-copy">
                     <span className="mori-history-item-title">
@@ -3139,7 +3127,7 @@ export function MoriAssistantPanel({
                 </SettingsButton>
               ))}
               {snapshot && !sessions?.length ? (
-                <p>{t(query ? "moriUi.moriAssistant.noMatches" : "moriUi.moriAssistant.noHistory")}</p>
+                <p>{t("moriUi.moriAssistant.noHistory")}</p>
               ) : null}
             </div>
           </div>
@@ -3190,22 +3178,10 @@ export function MoriAssistantPanel({
           ? "thinking"
           : "idle";
 
-  const handleSelectSidebarTab = useCallback(
-    (tab: MoriSidebarTab) => {
-      setSidebarTab(tab);
-      if (!isPersonalAssistant) {
-        if (tab === "home") setWorkPage("home");
-        else if (tab === "topics") setWorkPage("chat");
-        else if (tab === "groups") setWorkPage("groups");
-        else if (tab === "approvals") setWorkPage("inbox");
-      }
-    },
-    [isPersonalAssistant],
-  );
-
   return (
     <>
       {customizationDialog}
+      {historyDialog}
       {cardsTarget &&
         createPortal(
           <MoriAssistantSidebar
@@ -3213,37 +3189,19 @@ export function MoriAssistantPanel({
             isPersonal={isPersonalAssistant}
             mood={activeMood}
             activeTab={sidebarTab}
-            onSelectTab={handleSelectSidebarTab}
+            onSelectTab={setSidebarTab}
             onCustomize={() => openCustomization("instructions")}
             onCollapseSidebar={onCloseCards}
-            onOpenTopicSession={(session) => void switchSession(session.threadId,session.kind)}
-            sessions={snapshot?.sessions ?? []}
+            onOpenTopicSession={openActivityHistory}
             currentSessionId={sessionId}
             sessionBusy={sessionBusy || sending}
-            historyQuery={historyQuery}
-            onHistoryQueryChange={setHistoryQuery}
-            onSwitchSession={(threadId) => {
-              if (!isPersonalAssistant) setWorkPage("chat");
-              void switchSession(threadId);
+            pendingInput={!historyReadOnly?pendingInput:undefined}
+            onOpenPrimaryPending={()=>{
+              const form=document.querySelector<HTMLElement>(".mori-panel .mori-question");
+              form?.scrollIntoView({block:"nearest"});
+              form?.querySelector<HTMLElement>("input:not(:disabled),textarea:not(:disabled),button:not(:disabled)")?.focus();
             }}
-            onNewSession={() => {
-              if (!isPersonalAssistant) setWorkPage("chat");
-              void switchSession();
-            }}
-            onOpenSettings={openSettings}
-            onOpenTracker={() => openCustomization("work_tracker")}
             onOpenCustomization={openCustomization}
-            onOpenFeishuSettings={() => openCustomization("feishu")}
-            selectedFeishuRoomId={selectedFeishuRoomId}
-            onSelectFeishuRoom={(chatId) => {
-              setSelectedFeishuRoomId(chatId);
-              if (!isPersonalAssistant) setWorkPage("groups");
-            }}
-            selectedApproval={selectedApproval}
-            onSelectApproval={(item) => {
-              setSelectedApproval(item);
-              if (!isPersonalAssistant) setWorkPage("inbox");
-            }}
           />,
           cardsTarget,
         )}
@@ -3300,63 +3258,10 @@ export function MoriAssistantPanel({
           </header>
         }
       >
-        {groupsOpen ? (
-          <ConversationChatShell style={{maxWidth:"none"}}>
-            <div className="codex-feed-stack">
-              <FeishuRooms
-                key={activeAssistantId}
-                id={activeAssistantId}
-                profiles={assistants}
-                hideSidebar
-                selectedChatId={selectedFeishuRoomId}
-                onSelectChatId={setSelectedFeishuRoomId}
-                onChat={id => void switchSession(id)}
-                onSetup={() => openCustomization("feishu")}
-              />
-            </div>
-          </ConversationChatShell>
-        ) : homeOpen ? (
-          <ConversationChatShell style={{ maxWidth: "none" }}>
-            <div className="codex-feed-stack">
-              {snapshot ? (
-                <WorkHomePanel
-                  key={activeAssistantId}
-                  id={activeAssistantId}
-                  assistant={snapshot}
-                  refresh={refresh}
-                  inbox={() => {
-                    setWorkPage("inbox");
-                    setSidebarTab("approvals");
-                    onOpenCards?.();
-                  }}
-                  chat={(id) => {
-                    setSidebarTab("topics");
-                    if (id) void switchSession(id);
-                    else setWorkPage("chat");
-                  }}
-                />
-              ) : <p role="status">{error || "正在加载工作助理…"}</p>}
-            </div>
-          </ConversationChatShell>
-        ) : operatorConsoleOpen ? (
-          <ConversationChatShell style={{ maxWidth: "none", width: "100%", paddingInline: 0 }}>
-            <div className="codex-feed-stack" style={{ height: "100%", minHeight: 0, width: "100%" }}>
-              <MoriApprovalDetailView
-                key={activeAssistantId}
-                assistantId={activeAssistantId}
-                selected={selectedApproval}
-                onRefreshAssistant={async () => {
-                  await Promise.all([refresh(), refreshRegistry()]);
-                }}
-              />
-            </div>
-          </ConversationChatShell>
-        ) : (
           <ConversationChatShell style={composerInputOverlaysStyle}>
             <div className="codex-feed-stack">{conversationFeedContent}</div>
             {conversationComposer}
           </ConversationChatShell>
-        )}
       </ConversationWorkspaceLayout>
     </>
   );

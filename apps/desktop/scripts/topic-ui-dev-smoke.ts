@@ -80,6 +80,17 @@ async function seedCards() {
   } as Parameters<typeof conv.saveThread>[0]);
   for(const [id,title] of [[otherThreadId,"采购核对后续"],[otherHistoryId,"采购最初记录"]])
     conv.saveThread({id:id!,title:title!,prompt:"核对隔离测试采购",workspacePath:workspace,status:"completed",message:"",createdAt:now,updatedAt:now,coreKind:"codex"});
+  const v2=conv.conversationV2();
+  for(let i=1;i<=35;i++){
+    const suffix=String(i).padStart(2,"0"),id="history-user-"+suffix,run="history-run-"+suffix;
+    const at=new Date(Date.UTC(2024,0,1,0,i)).toISOString();
+    v2.sendMessage({principalId:"mori-assistant",conversationId:otherHistoryId,clientCommandId:id,messageId:id,turnId:run,text:"历史原请求 "+suffix});
+    const event={conversationId:otherHistoryId,runId:run,turnId:run,occurredAt:at};
+    v2.appendRuntime({...event,eventId:randomUUID(),type:"run.started",payload:{status:"running"}});
+    v2.appendRuntime({...event,eventId:randomUUID(),type:"message.finalized",messageId:id,payload:{status:"final"}});
+    v2.appendRuntime({...event,eventId:randomUUID(),type:"message.created",messageId:"history-reply-"+suffix,payload:{role:"assistant",channel:"answer",status:"final",body:"历史原回复 "+suffix}});
+    v2.appendRuntime({...event,eventId:randomUUID(),type:"run.completed",payload:{status:"completed"}});
+  }
   convDb.close();
   const settings = state.state.settings;
   const version = createHash("sha256")
@@ -192,6 +203,25 @@ async function seedCards() {
     address: { platform: "desktop", channelId: "personal", chatId: threadId, threadKey: threadId },
     auth,
   });
+  // 24 explicitly accepted synthetic historical Topics in another authorized scope.
+  // Their actual completed_at order differs from updated_at: a later old annotation
+  // must not outrank a recent completion. No extra main-chat work items.
+  for(let i=0;i<24;i++){
+    const title="旧活动 "+String(i+1).padStart(2,"0"),t=topics.createTopic({scopeId:otherScope.id,title,auth:otherAuth});
+    const item=op.createTopicWorkItem({topicId:t.id,title:"归档事项 "+String(i+1),objective:"核对合成记录",auth:otherAuth,sourceKey:"history-"+i,actionKey:"create"});
+    const common={itemId:item.id,topicId:t.id,specRevision:1,attempt:"one",executionKey:"historical-execution-"+i,auth:otherAuth};
+    topics.registerExecution({...common,execution:{key:common.executionKey,status:"queued"}});
+    topics.recordExecution({...common,state:"running"});
+    topics.recordExecution({...common,state:"succeeded",receipt:{synthetic:true}});
+    topics.reviewWorkItem({itemId:item.id,topicId:t.id,expectedSpecRevision:1,state:"accepted",evidence:{summary:"已核对合成资料"},auth:otherAuth});
+    const completed=new Date(Date.UTC(2024,0,i+1)).toISOString();
+    db.prepare("UPDATE assistant_work_items SET completed_at=?,updated_at=? WHERE id=?").run(completed,i===0?"2026-12-30T00:00:00.000Z":completed,item.id);
+  }
+  const unknownTopic=topics.createTopic({scopeId:otherScope.id,title:"仍需核对的活动",auth:otherAuth});
+  const unresolved=op.createTopicWorkItem({topicId:unknownTopic.id,title:"核对未确认结果",objective:"不可假装完成",auth:otherAuth,sourceKey:"unknown",actionKey:"create"});
+  const unknownFact={itemId:unresolved.id,topicId:unknownTopic.id,specRevision:1,attempt:"one",executionKey:"fixture-uncertain",auth:otherAuth};
+  topics.registerExecution({...unknownFact,execution:{key:unknownFact.executionKey,status:"queued"}});
+  topics.recordExecution({...unknownFact,state:"unknown"});
   db.close();
   return { selected, target, source, subscription, sqlite };
 }
@@ -345,9 +375,7 @@ async function openRealDesktop() {
   );
   await page.getByRole("button", { name: "Mori", exact: true }).click({ timeout: 30_000 });
   if (!nativeRounds)
-    await page.evaluate(async (thread) => {
-      await window.eco.moriAssistantSelectSession(thread, "personal");
-    }, threadId);
+    await expect.poll(async()=>page.evaluate(async()=> (await window.eco!.moriAssistantSnapshot(undefined,false,"personal")).currentThreadId)).toBe(threadId);
   return page;
 }
 try {
@@ -364,6 +392,24 @@ try {
   const page = await openRealDesktop();
   if (process.argv.includes("--customization")) {
     await runCustomizationScenario(page, root, threadId);
+    // Restart from a different tab. Activity is the default and the original conversation survives.
+    await page.locator(".mori-codex-sidebar").getByRole("tab",{name:"自定义",exact:true}).click();
+    await app!.close();
+    app=undefined;
+    const reopened=await openRealDesktop();
+    const sidebar=reopened.locator(".mori-codex-sidebar");
+    if(!await sidebar.isVisible())await reopened.getByRole("button",{name:"打开工作区卡片"}).click();
+    await expect(sidebar.getByRole("tab")).toHaveCount(2);
+    await expect(sidebar.getByRole("tab",{name:"活动",exact:true})).toHaveAttribute("aria-selected","true");
+    await expect(sidebar.getByRole("button",{name:"新建对话",exact:true})).toHaveCount(0);
+    await expect(sidebar.getByRole("textbox",{name:"搜索活动或会话…"})).toHaveCount(0);
+    await expect(reopened.locator(".mori-messages")).toBeVisible();
+    expect((await reopened.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"))).currentThreadId).toBe(threadId);
+    await reopened.screenshot({path:path.join(root,"activity-after-restart.png")});
+    const reportPath=path.join(root,"customization-reconciliation.json");
+    const report=JSON.parse(await fs.readFile(reportPath,"utf8"));
+    await fs.writeFile(reportPath,JSON.stringify({...report,restartDefaultActivity:true},null,2));
+    out("PASS real Electron restart defaults to Activity and preserves the original conversation.");
   } else if(dockOverlap){
     await page.evaluate(()=>localStorage.setItem("eco.app-theme","light"));
     await page.reload();
@@ -408,7 +454,21 @@ try {
     await sidebar.getByRole("tab",{name:"活动",exact:true}).click();
     await expect(sidebar.getByRole("tab",{name:"对话",exact:true})).toHaveCount(0);
     await expect(sidebar.getByRole("tab",{name:"主题",exact:true})).toHaveCount(0);
-    await expect(sidebar.getByRole("button",{name:"新建对话",exact:true})).toBeVisible();
+    await expect(sidebar.getByRole("button",{name:"新建对话",exact:true})).toHaveCount(0);
+    await expect(sidebar.getByRole("textbox",{name:"搜索活动或会话…"})).toHaveCount(0);
+    const unfinished=sidebar.getByRole("region",{name:"未完成",exact:true});
+    const history=sidebar.getByRole("region",{name:"最近结束与历史",exact:true});
+    await expect(unfinished.getByRole("button",{name:/仍需核对的活动/})).toBeVisible();
+    await expect(history.locator(".mori-topic-sidebar-toggle")).toHaveCount(24);
+    const ordered=await history.locator(".mori-topic-sidebar-toggle strong").allTextContents();
+    expect(ordered).toEqual(Array.from({length:24},(_,i)=>"旧活动 "+String(24-i).padStart(2,"0")));
+    await history.getByRole("button",{name:/旧活动 01/}).scrollIntoViewIfNeeded();
+    await expect(history.getByRole("button",{name:/旧活动 01/})).toBeInViewport();
+    const scrollProof=await history.getByRole("button",{name:/旧活动 01/}).evaluate(e=>{
+      let p=e.parentElement;while(p){if(p.scrollTop>0&&p.scrollHeight>p.clientHeight)return {scrollTop:p.scrollTop,scrollHeight:p.scrollHeight,clientHeight:p.clientHeight};p=p.parentElement;}return null;
+    });
+    expect(scrollProof).not.toBeNull();
+    await page.screenshot({path:path.join(root,"activity-older-scroll.png")});
     await sidebar.getByRole("button",{name:/周末出行/}).click({timeout:20000});
     await expect(sidebar.getByText("关联会话",{exact:true})).toBeVisible();
     await expect(sidebar.getByRole("button",{name:"春季行程计划",exact:true})).toBeVisible();
@@ -417,12 +477,30 @@ try {
     await page.screenshot({path:path.join(root,"topic-sidebar-expanded.png")});
     await sidebar.getByRole("button",{name:/独立采购主题/}).click();
     await expect(sidebar.getByRole("button",{name:/采购最初记录/})).toBeVisible();
+    const beforeHistory=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
+    const mainFeed=await page.locator(".mori-messages").elementHandle();
+    const mainComposer=await page.locator(".mori-composer-wrap").elementHandle();
     await sidebar.getByRole("button",{name:/采购最初记录/}).click();
-    await expect.poll(()=>page.evaluate(async()=> (await window.eco!.moriAssistantSnapshot(undefined,false,"personal")).currentThreadId)).toBe(otherHistoryId);
-    await expect(sidebar.getByRole("button",{name:/采购最初记录/})).toHaveClass(/is-active/);
+    const dialog=page.getByRole("dialog",{name:"采购最初记录",exact:true});
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText("历史原回复 35",{exact:true})).toBeVisible();
+    await expect(dialog.getByRole("button",{name:"查看更早的消息",exact:true})).toBeVisible();
+    await dialog.getByRole("button",{name:"查看更早的消息",exact:true}).click();
+    await expect(dialog.getByText("历史原请求 01",{exact:true})).toBeAttached();
+    await expect(dialog.locator("textarea,[contenteditable=true]")).toHaveCount(0);
+    const afterOpen=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
+    expect(afterOpen.currentThreadId).toBe(threadId);expect(afterOpen.primaryDesktopThreadId).toBe(threadId);
+    expect(afterOpen.draft).toBe(beforeHistory.draft);expect(afterOpen.sessions).toEqual(beforeHistory.sessions);
+    expect(await mainFeed!.evaluate(e=>e.isConnected&&document.querySelector(".mori-messages")===e)).toBe(true);
+    expect(await mainComposer!.evaluate(e=>e.isConnected&&document.querySelector(".mori-composer-wrap")===e)).toBe(true);
     await page.screenshot({path:path.join(root,"topic-sidebar-history.png")});
-    await sidebar.getByRole("button",{name:"春季行程计划",exact:true}).click();
-    await expect.poll(()=>page.evaluate(async()=> (await window.eco!.moriAssistantSnapshot(undefined,false,"personal")).currentThreadId)).toBe(threadId);
+    await dialog.getByRole("button",{name:"关闭",exact:true}).click();
+    await expect(dialog).toHaveCount(0);
+    const afterReturn=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
+    expect(afterReturn.currentThreadId).toBe(threadId);expect(afterReturn.primaryDesktopThreadId).toBe(threadId);
+    expect(afterReturn.sessions).toEqual(beforeHistory.sessions);
+    await expect(page.locator(".mori-conversation-harness")).toBeVisible();
+    await fs.writeFile(path.join(root,"activity-reconciliation.json"),JSON.stringify({activeFirst:true,unconfirmedNotCompleted:true,completedHistoryCount:24,orderByCompletedAt:ordered,scrollProof,samePrimary:true,historyReadOnly:true,olderHistoryLoaded:true,mainFeedAndComposerSameNodes:true,unchangedSessionCatalog:true},null,2));
     await sidebar.getByRole("button",{name:/出行预算/}).click();
     await expect(sidebar.getByText("暂无可打开的关联会话",{exact:true})).toBeVisible();
     await page.getByRole("button",{name:"收起工作区卡片"}).click();

@@ -38,6 +38,7 @@ const groups = [
       { id: "projects", label: "项目权限", icon: FolderGit2 },
       { id: "members", label: "成员与权限", icon: Users },
       { id: "collaboration", label: "同群协作", icon: Workflow, workOnly: true },
+      { id: "work_rules", label: "事件自动化", icon: Workflow, workOnly: true },
     ],
   },
   {

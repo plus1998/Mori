@@ -97,11 +97,28 @@ export interface TopicSidebarView {
     id: string;
     title: string;
     updatedAt: string;
+    /** Only explicitly settled work gets a historical bucket. Never infer completion from a native success. */
+    completedAt?: string;
+    unfinished: boolean;
     open: boolean;
     sessions: TopicSidebarSession[];
     items: Array<{ id: string; title: string; stage: TopicActivityStage }>;
   }>;
   unassigned: TopicSidebarSession[];
+}
+/** Read-only natural conversation page, authorized by the current Activity projection. */
+export interface TopicSidebarHistory {
+  session: TopicSidebarSession;
+  historyRevision?: number;
+  olderCursor?: string;
+  messages: Array<{
+    key: string;
+    role: "user"|"assistant";
+    body: string;
+    at?: string;
+    source?: string;
+    attachmentCount?: number;
+  }>;
 }
 export type JevClassification =
   | { status: "classified"; related: number; urgent: number; correction: number; risk: number }

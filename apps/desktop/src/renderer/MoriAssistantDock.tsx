@@ -6,13 +6,10 @@ import {
   MessageCircle,
   ListChecks,
   Pencil,
-  Plus,
-  Search,
-  Settings,
   X,
 } from "lucide-react";
 import type { AssistantProfileSummary } from "../shared/mori-assistants";
-import type { MoriAssistantSession } from "../shared/mori-assistant";
+import type { MoriAssistantPendingInput } from "../shared/mori-assistant";
 import type { TopicSidebarView, TopicSidebarSession } from "../shared/assistant-topic-activity";
 import { stageText } from "./AssistantTopicActivity";
 import { moriOperatorUiText } from "./mori-ui-copy";
@@ -35,8 +32,7 @@ import {
 } from "./MoriMascot";
 import { MoriPetSprite } from "./MoriPetSprite";
 import { WorkPortrait } from "./WorkPortrait";
-import { FeishuRoomsSidebarList } from "./FeishuRooms";
-import { MoriApprovalsSidebarList, type SelectedApprovalItem } from "./MoriOperatorApprovalsTab";
+import { MoriActivityPending } from "./MoriActivityPending";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import "./mori-assistant-dock.css";
 
@@ -277,24 +273,18 @@ export function MoriHeaderAssistantSwitcher({
   );
 }
 
-export type MoriSidebarTab = "home" | "topics" | "groups" | "approvals" | "customize";
+export type MoriSidebarTab = "topics" | "customize";
 
 const SIDEBAR_TABS: ReadonlyArray<{ id: MoriSidebarTab; label: string }> = [
-  { id: "home", label: "主页" },
   { id: "topics", label: "活动" },
-  { id: "groups", label: "群聊" },
-  { id: "approvals", label: "审批" },
   { id: "customize", label: "自定义" },
 ];
 
-export function TopicSidebarList({view,currentSessionId,sessionBusy,query,onOpenSession}:{
-  view:TopicSidebarView;currentSessionId?:string|undefined;sessionBusy:boolean;query:string;onOpenSession:(session:TopicSidebarSession)=>void;
+export function TopicSidebarList({view,currentSessionId,sessionBusy,onOpenSession}:{
+  view:TopicSidebarView;currentSessionId?:string|undefined;sessionBusy:boolean;onOpenSession:(session:TopicSidebarSession)=>void;
 }){
   const [expanded,setExpanded]=useState<Set<string>>(()=>new Set());
-  const needle=query.trim().toLocaleLowerCase();
-  const match=(title:string)=>title.toLocaleLowerCase().includes(needle);
-  const topics=view.topics.filter(t=>match(t.title)||t.sessions.some(s=>match(s.title))||t.items.some(i=>match(i.title)));
-  const unassigned=view.unassigned.filter(s=>match(s.title));
+  const {topics,unassigned}=view;
   const sessionRow=(s:TopicSidebarSession)=>(
     <li key={s.threadId}><button type="button"
       className={"mori-sidebar-session-item"+(s.threadId===currentSessionId?" is-active":"")}
@@ -308,9 +298,8 @@ export function TopicSidebarList({view,currentSessionId,sessionBusy,query,onOpen
         s.state==="retired"?<span className="mori-topic-sidebar-state">{i18n.t("moriSidebar.historySession")}</span>:null}
     </button></li>
   );
-  return <div className="mori-sidebar-activity">
-    {topics.map(topic=>{
-      const open=!!needle||expanded.has(topic.id);
+  const topicRow=(topic:TopicSidebarView["topics"][number])=>{
+      const open=expanded.has(topic.id);
       return <section className="mori-sidebar-group mori-topic-sidebar-group" key={topic.id}>
         <button type="button" className="mori-sidebar-feed-item mori-topic-sidebar-toggle" aria-expanded={open}
           onClick={()=>setExpanded(before=>{const next=new Set(before);if(next.has(topic.id))next.delete(topic.id);else next.add(topic.id);return next;})}>
@@ -329,18 +318,29 @@ export function TopicSidebarList({view,currentSessionId,sessionBusy,query,onOpen
             </li>)}</ul></>:null}
         </div>:null}
       </section>;
-    })}
+  };
+  const unfinished=topics.filter(topic=>topic.unfinished);
+  const history=topics.filter(topic=>!topic.unfinished);
+  return <div className="mori-sidebar-activity">
+    {unfinished.length?<section className="mori-sidebar-group" aria-label={i18n.t("moriSidebar.unfinished")}>
+      <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.unfinished")}</div>
+      {unfinished.map(topicRow)}
+    </section>:null}
+    {history.length?<section className="mori-sidebar-group" aria-label={i18n.t("moriSidebar.recentHistory")}>
+      <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.recentHistory")}</div>
+      {history.map(topicRow)}
+    </section>:null}
     {unassigned.length?<section className="mori-sidebar-group">
       <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.unassignedChats")}</div>
       <ul className="mori-sidebar-feed">{unassigned.map(sessionRow)}</ul>
     </section>:null}
-    {!topics.length&&!unassigned.length?<p className="mori-sidebar-empty">{i18n.t(needle?"moriSidebar.noTopicMatches":"moriSidebar.noTopics")}</p>:null}
+    {!topics.length&&!unassigned.length?<p className="mori-sidebar-empty">{i18n.t("moriSidebar.noTopics")}</p>:null}
   </div>;
 }
 
-function MoriTopicSidebar({assistantId,currentSessionId,sessionBusy,onOpenSession,onNewSession,query,onQueryChange}:{
+function MoriTopicSidebar({assistantId,currentSessionId,sessionBusy,onOpenSession,pendingInput,onOpenPrimaryPending}:{
   assistantId:string;currentSessionId?:string|undefined;sessionBusy:boolean;onOpenSession:(s:TopicSidebarSession)=>void;
-  onNewSession:()=>void;query:string;onQueryChange:(value:string)=>void;
+  pendingInput?:MoriAssistantPendingInput|undefined;onOpenPrimaryPending:()=>void;
 }){
   const [view,setView]=useState<TopicSidebarView>();
   const [error,setError]=useState(false);
@@ -362,13 +362,10 @@ function MoriTopicSidebar({assistantId,currentSessionId,sessionBusy,onOpenSessio
     return ()=>{++request.current;offA();offO();offC();window.removeEventListener("focus",refresh);};
   },[assistantId,currentSessionId]);
   return <div className="mori-sidebar-chat">
-    <button type="button" className="mori-sidebar-link is-primary" disabled={sessionBusy} onClick={onNewSession}>
-      <Plus size={15} strokeWidth={ICON_STROKE} aria-hidden/><span>{i18n.t("moriSidebar.newChat")}</span>
-    </button>
-    <label className="mori-sidebar-search"><Search size={13} strokeWidth={ICON_STROKE} aria-hidden/>
-      <input type="text" placeholder={i18n.t("moriSidebar.searchTopics")} aria-label={i18n.t("moriSidebar.searchTopics")} value={query} onChange={e=>onQueryChange(e.target.value)}/>
-    </label>
-    {view?<TopicSidebarList view={view} currentSessionId={currentSessionId} sessionBusy={sessionBusy} query={query} onOpenSession={onOpenSession}/>:
+    <MoriActivityPending key={assistantId} assistantId={assistantId}
+      {...(pendingInput?{pendingInput}:{})} {...(currentSessionId?{currentThreadId:currentSessionId}:{})}
+      {...(view?{view}:{})} onOpenPrimaryPending={onOpenPrimaryPending}/>
+    {view?<TopicSidebarList view={view} currentSessionId={currentSessionId} sessionBusy={sessionBusy} onOpenSession={onOpenSession}/>:
       <p role="status" className="mori-sidebar-empty">{i18n.t(error?"moriSidebar.topicUnavailable":"moriSidebar.loading")}</p>}
   </div>;
 }
@@ -382,21 +379,11 @@ export function MoriAssistantSidebar({
   onCustomize,
   onCollapseSidebar,
   onOpenTopicSession,
-  sessions,
   currentSessionId,
   sessionBusy,
-  historyQuery,
-  onHistoryQueryChange,
-  onSwitchSession,
-  onNewSession,
-  onOpenSettings,
-  onOpenTracker,
+  pendingInput,
+  onOpenPrimaryPending,
   onOpenCustomization,
-  onOpenFeishuSettings,
-  selectedFeishuRoomId,
-  onSelectFeishuRoom,
-  selectedApproval,
-  onSelectApproval,
 }: {
   assistant: AssistantProfileSummary;
   isPersonal: boolean;
@@ -406,24 +393,12 @@ export function MoriAssistantSidebar({
   onCustomize: () => void;
   onCollapseSidebar?: (() => void) | undefined;
   onOpenTopicSession: (session: TopicSidebarSession) => void;
-  sessions: MoriAssistantSession[];
   currentSessionId?: string | undefined;
   sessionBusy: boolean;
-  historyQuery: string;
-  onHistoryQueryChange: (value: string) => void;
-  onSwitchSession: (threadId: string) => void;
-  onNewSession: () => void;
-  onOpenSettings: () => void;
-  onOpenTracker: () => void;
+  pendingInput?: MoriAssistantPendingInput | undefined;
+  onOpenPrimaryPending:()=>void;
   onOpenCustomization: (tab: MoriCustomizationTab) => void;
-  onOpenFeishuSettings: () => void;
-  selectedFeishuRoomId?: string | undefined;
-  onSelectFeishuRoom: (chatId: string) => void;
-  selectedApproval: SelectedApprovalItem | null;
-  onSelectApproval: (item: SelectedApprovalItem) => void;
 }) {
-  const feishuSessions = sessions.filter((s) => s.imPlatform === "feishu");
-  const pendingApprovals = assistant.pendingApprovalCount ?? 0;
 
   return (
     <section className="mori-codex-sidebar" aria-label={i18n.t("moriSidebar.sidebar")}>
@@ -462,7 +437,6 @@ export function MoriAssistantSidebar({
       <div className="mori-sidebar-tabs" role="tablist" aria-label={i18n.t("moriSidebar.nav")}>
         {SIDEBAR_TABS.map((tab) => {
           const selected = activeTab === tab.id;
-          const badge = tab.id === "approvals" && pendingApprovals > 0 ? pendingApprovals : 0;
           return (
             <button
               key={tab.id}
@@ -473,7 +447,6 @@ export function MoriAssistantSidebar({
               onClick={() => onSelectTab(tab.id)}
             >
               <span>{tab.id === "topics" ? i18n.t("moriSidebar.topics") : moriOperatorUiText(tab.label)}</span>
-              {badge > 0 ? <span className="mori-sidebar-tab-badge">{badge > 9 ? "9+" : badge}</span> : null}
             </button>
           );
         })}
@@ -483,23 +456,7 @@ export function MoriAssistantSidebar({
         {activeTab === "topics" ? (
           <MoriTopicSidebar key={assistant.id} assistantId={assistant.id}
             currentSessionId={currentSessionId} sessionBusy={sessionBusy}
-            onOpenSession={onOpenTopicSession} onNewSession={onNewSession}
-            query={historyQuery} onQueryChange={onHistoryQueryChange} />
-        ) : activeTab === "home" ? (
-          <div className="mori-sidebar-group">
-            <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.shortcuts")}</div>
-            <div className="mori-sidebar-links">
-              <button type="button" className="mori-sidebar-link" onClick={onOpenSettings}>
-                <Settings size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                <span>自定义助理</span>
-              </button>
-              <button type="button" className="mori-sidebar-link" onClick={onOpenTracker}>
-                <ListChecks size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                <span>{i18n.t("moriSidebar.follow")}</span>
-              </button>
-
-            </div>
-          </div>
+            onOpenSession={onOpenTopicSession} pendingInput={pendingInput} onOpenPrimaryPending={onOpenPrimaryPending} />
         ) : activeTab === "customize" ? (
           <div className="mori-sidebar-customizations" aria-label={moriOperatorUiText("自定义")}>
             {assistantCustomizationGroups(isPersonal).map(({ title, entries }) => (
@@ -520,57 +477,7 @@ export function MoriAssistantSidebar({
               </div>
             ))}
           </div>
-        ) : activeTab === "groups" ? (
-          !isPersonal ? (
-            <FeishuRoomsSidebarList
-              key={assistant.id}
-              id={assistant.id}
-              selectedChatId={selectedFeishuRoomId}
-              onSelectChatId={onSelectFeishuRoom}
-              onSetup={onOpenFeishuSettings}
-            />
-          ) : (
-            <div className="mori-sidebar-group">
-              <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.groups")}</div>
-              {feishuSessions.length > 0 ? (
-                <ul className="mori-sidebar-feed">
-                  {feishuSessions.map((item) => (
-                    <li key={item.threadId}>
-                      <button
-                        type="button"
-                        className={`mori-sidebar-session-item${item.threadId === currentSessionId ? " is-active" : ""}`}
-                        disabled={sessionBusy}
-                        onClick={() => onSwitchSession(item.threadId)}
-                      >
-                        <img
-                          className="mori-session-platform-icon"
-                          src="./platform-icons/feishu.png"
-                          alt={i18n.t("moriSidebar.feishu")}
-                          width={14}
-                          height={14}
-                        />
-                        <span className="mori-sidebar-session-title">{item.title}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="mori-sidebar-empty">{i18n.t("moriSidebar.noGroups")}</p>
-              )}
-              <button type="button" className="mori-sidebar-link" onClick={onOpenFeishuSettings}>
-                <Settings size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                <span>{i18n.t("moriSidebar.channels")}</span>
-              </button>
-            </div>
-          )
-        ) : (
-          <MoriApprovalsSidebarList
-            key={assistant.id}
-            assistantId={assistant.id}
-            selected={selectedApproval}
-            onSelect={onSelectApproval}
-          />
-        )}
+        ) : null}
       </div>
     </section>
   );

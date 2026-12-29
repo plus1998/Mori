@@ -338,26 +338,6 @@
   margin: 0;
   font-size: 12px;
 }
-.mori-history-search {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  background: var(--nav-hover);
-  border-radius: 7px;
-  padding: 4px 8px;
-  margin: 3px 8px;
-  color: var(--text-muted);
-}
-.mori-history-search .settings-ui-input {
-  min-width: 0;
-  width: 100%;
-  min-height: 24px;
-  padding: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  font-size: 13px;
-}
 .mori-history-more {
   font-size: 12px;
   display: flex;
@@ -1266,13 +1246,6 @@
   min-width: 0;
   max-width: 100%;
 }
-.mori-history-search .settings-ui-input:focus-visible {
-  outline: none;
-}
-.mori-history-search:focus-within {
-  outline: 2px solid var(--border-strong);
-  outline-offset: 2px;
-}
 .mori-question > strong {
   font-size: 13px;
   font-weight: 500;
@@ -1399,9 +1372,6 @@
   border: 0;
   padding: 5px;
   color: var(--text-muted);
-}
-.mori-floating-window .mori-history .mori-history-search {
-  flex: none;
 }
 .mori-floating-window .mori-history-list {
   flex: 1;
@@ -3602,87 +3572,6 @@
   color: var(--text-muted);
 }
 
-.mori-work-home {
-  width: min(100%, 920px);
-  margin-inline: auto;
-  padding: 16px clamp(12px, 4%, 40px) 48px;
-  box-sizing: border-box;
-  overflow: auto;
-  min-height: 0;
-  flex: 1;
-  font-size: 13px;
-}
-.mori-work-home > header, .mori-work-home > section > h3,
-.mori-work-home > header button, .mori-work-home .work-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.mori-work-home > header { flex-wrap: wrap; }
-.mori-work-home h2 { margin: 0 auto 0 0; font-size: 18px; }
-.mori-work-home > section {
-  margin-top: 14px;
-  padding: 14px 16px;
-  border: 1px solid var(--mori-border);
-  border-radius: 12px;
-}
-.mori-work-home > section > h3 { margin: 0; font-size: 14px; }
-.mori-work-home > section:first-of-type > h3 > svg { color: var(--text-secondary); }
-.mori-work-home :is(small, p) { font-size: 12px; color: var(--text-muted); }
-.mori-work-home > section > p { margin: 10px 0 0; }
-.mori-work-home > p[role="alert"] { color: var(--danger); }
-.mori-work-home > header button, .mori-work-home > button,
-.mori-work-home .work-row, .mori-work-home .work-rules .custom-select-trigger {
-  border: 0;
-  border-radius: 7px;
-  padding: 7px 9px;
-  color: inherit;
-  background: var(--mori-soft);
-  cursor: pointer;
-}
-.mori-work-home .work-row {
-  text-align: left;
-  width: 100%;
-  margin-top: 5px;
-  background: transparent;
-  gap: 14px;
-  overflow-wrap: anywhere;
-}
-.mori-work-home .work-row:hover, .mori-work-home > header button:hover {
-  background: var(--surface-hover, var(--mori-soft));
-}
-.mori-work-home .work-row > svg { margin-left: auto; flex: none; }
-.mori-work-home .work-row span small { display: block; margin-top: 3px; }
-.mori-work-home .work-rules {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
-  gap: 8px 24px;
-  margin-top: 12px;
-}
-.mori-work-home .work-rules label { display: flex; align-items: center; justify-content: space-between; }
-.mori-work-nav {
-  display: flex;
-  gap: 2px;
-  pointer-events: auto;
-  -webkit-app-region: no-drag !important;
-}
-.mori-work-nav button,
-.mori-work-nav button * {
-  pointer-events: auto;
-  -webkit-app-region: no-drag !important;
-}
-.mori-work-nav button {
-  border: 0;
-  background: transparent;
-  font-size: 12px;
-  color: var(--text-muted);
-  padding: 5px 9px;
-  border-radius: 7px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.mori-work-nav button:is(:hover, [aria-current="page"]) { background: var(--mori-soft); color: var(--text-primary); }
-
 .mori-harness-model {
   display: inline-flex;
   align-items: center;
@@ -3943,3 +3832,16 @@
 .mori-settings-grow small { color:var(--text-muted); font-size:12px; }
 .mori-customization-removal { width:100%; display:flex; align-items:center; gap:8px; padding:8px; color:var(--text-secondary); font-size:12px; }
 .mori-customization-removal > span { flex:1; }
+
+.mori-topic-history-scroll {
+  min-height:0; flex:1; overflow:auto; display:flex; flex-direction:column; gap:14px;
+  padding:16px clamp(14px,4%,32px) 28px;
+}
+.mori-topic-history-message {
+  border:1px solid var(--border-subtle); border-radius:12px; padding:12px 15px;
+  max-width:100%; overflow-wrap:anywhere;
+}
+.mori-topic-history-message.is-user {background:var(--surface-hover);}
+.mori-topic-history-message header {display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:8px;}
+.mori-topic-history-message header strong {font-size:13px;}
+.mori-topic-history-message time,.mori-topic-history-message small {font-size:11px;color:var(--text-muted);}

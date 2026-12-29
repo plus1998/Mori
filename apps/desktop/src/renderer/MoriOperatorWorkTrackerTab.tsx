@@ -189,7 +189,7 @@ export function MoriOperatorWorkTrackerTab({
   onReload,
 }: {
   initialId?: string;
-  onSource?: (id: string) => void;
+  onSource?: (id: string) => Promise<void>;
   assistantId?: string | undefined;
   assistantKind?: "personal" | "work" | undefined;
   snapshot: OperatorSnapshot;
@@ -1126,7 +1126,7 @@ export function MoriOperatorWorkTrackerTab({
                       {moriOperatorUiText("打开工作会话")}
                     </SettingsButton>}
                     {run.sourceThreadId && onSource && <SettingsButton type="button" variant="ghost"
-                      onClick={() => onSource(run.sourceThreadId!)}>{moriOperatorUiText("来源对话")}</SettingsButton>}
+                      onClick={() => void onSource(run.sourceThreadId!).catch(err => setError(String(err)))}>{moriOperatorUiText("来源对话")}</SettingsButton>}
                   </div>
                 ))}
                 {detail.parent ? (

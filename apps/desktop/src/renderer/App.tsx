@@ -1414,7 +1414,7 @@ function ActivityUserMessageNavigator({
 function App() {
   const quotaPools = useQuotaPools(true);
   const [moriOpen, setMoriOpen] = useState(false);
-  const [moriChatRequest, setMoriChatRequest] = useState<{ assistantId: string; nonce: number } | null>(null);
+  const [moriChatRequest, setMoriChatRequest] = useState<{ assistantId: string; nonce: number;historyThreadId?:string } | null>(null);
   // Monotonic nonce: never reset by clearing the request, so a second open
   // for the same assistant always carries a fresh nonce.
   const moriChatRequestNonceRef = useRef(0);
@@ -1447,9 +1447,9 @@ function App() {
     const offTask = window.eco?.onThreadOpenRequested?.(() => setMoriOpen(false));
     const offProject = window.eco?.onMoriAssistantProjectOpenRequested?.(path => moriProjectOpenRef.current(path));
     // Menu-bar tray: open the main window straight on that assistant's chat page.
-    const offTrayChat = window.eco?.onMoriTrayOpenChat?.((assistantId) => {
+    const offTrayChat = window.eco?.onMoriTrayOpenChat?.((assistantId,historyThreadId) => {
       setActiveMoriAssistantId(assistantId);
-      setMoriChatRequest({ assistantId, nonce: ++moriChatRequestNonceRef.current });
+      setMoriChatRequest({ assistantId, nonce: ++moriChatRequestNonceRef.current,...(historyThreadId?{historyThreadId}:{}) });
       setMoriOpen(true);
       setSettingsOpen(false);
       setSchedulingOpen(false);

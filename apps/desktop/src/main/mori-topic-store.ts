@@ -1258,6 +1258,11 @@ export class MoriTopicStore {
   listTopicWorkExecutions(itemId: string, topicId: string, auth: TopicAuthority) {
     return this.readExecutionFacts(itemId, topicId, auth);
   }
+  readWorkActivityDates(itemId:string,topicId:string,auth:TopicAuthority):{updatedAt:string;completedAt?:string}|undefined {
+    if(!this.canReadWorkItemEvidence(itemId,topicId,auth))return;
+    const r=this.workRow(itemId,topicId,auth);
+    return {updatedAt:String(r.updated_at),...(r.completed_at?{completedAt:String(r.completed_at)}:{})};
+  }
   readReviewResult(itemId: string, topicId: string, auth: TopicAuthority): string | undefined {
     if (!this.canReadWorkItemEvidence(itemId, topicId, auth)) return;
     const row = this.workRow(itemId, topicId, auth);

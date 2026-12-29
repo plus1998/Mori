@@ -1410,7 +1410,7 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
     const instance=manager.requireInstance(PERSONAL_ASSISTANT_ID),service=instance.service,store=instance.operator.store.topics;
     Object.assign(service.settings,{enabled:true});
     const {MORI_ASSISTANT_CHANNELS:M}=await import("../src/shared/mori-assistant");
-    const read=handlers.get(M.topicSidebar)!,open=handlers.get(M.openTopicSidebarSession)!;
+    const read=handlers.get(M.topicSidebar)!,open=handlers.get(M.openTopicSidebarSession)!,history=handlers.get(M.readTopicSidebarHistory)!;
     const view=async()=>await read(owner,PERSONAL_ASSISTANT_ID) as import("../src/shared/assistant-topic-activity").TopicSidebarView;
     expect(await view()).toEqual({topics:[],unassigned:[]});
     const make=async(title:string)=>{
@@ -1432,20 +1432,51 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
     store.registerExecution({itemId:item.id,topicId:a.topic.id,executionKey:"real-fact",specRevision:1,attempt:"one",auth:a.auth,execution:{key:"real-fact",status:"queued"}});
     store.recordExecution({itemId:item.id,topicId:a.topic.id,executionKey:"real-fact",specRevision:1,attempt:"one",auth:a.auth,state:"running"});
     const im=await service.resolveOrCreateImSession("feishu:another-group","其他群私有记录","feishu");
+    // Retain the old explicit desktop-owner project session in Activity (no invented Topic).
+    // Never surface a different requester, IM origin, unverified requester or forbidden project.
+    const oldProject = (name:string, project:string, owner:boolean|undefined, origin:"desktop"|"wechat")=>{
+      const id="legacy-"+name,now=new Date().toISOString();
+      service["deps"].conversations.saveThread({id,title:name,prompt:"",workspacePath:project,status:"failed",
+        message:"",createdAt:now,updatedAt:now,coreKind:"codex"});
+      service.store.state.taskIds.push(id);
+      service.store.state.taskRequesters??={};
+      service.store.state.taskOrigins??={};
+      if(owner!==undefined)service.store.state.taskRequesters[id]=owner?"owner":{channelId:"foreign",senderPlatformId:"other"};
+      service.store.state.taskOrigins[id]={channel:origin};
+      return id;
+    };
+    const legacy=oldProject("原桌面项目","/tmp/proj-personal",true,"desktop");
+    const denied=[
+      oldProject("群内他人项目","/tmp/proj-personal",false,"desktop"),
+      oldProject("旧微信项目","/tmp/proj-personal",true,"wechat"),
+      oldProject("主体未知","/tmp/proj-personal",undefined,"desktop"),
+      oldProject("不在项目范围","/tmp/outside-fixture-project",true,"desktop"),
+    ];
     const current=await view();
+    expect(current.unassigned).toContainEqual({threadId:legacy,title:"原桌面项目",kind:"project"});
+    for(const id of denied){
+      expect(JSON.stringify(current)).not.toContain(id);
+      await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,id,"project"))).rejects.toThrow("不可打开");
+    }
+    for(const id of [legacy,...denied])delete service.store.state.taskOrigins?.[id];
+    await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,legacy,"project"))).rejects.toThrow("不可打开");
     expect(new Set(current.topics.map(t=>t.title))).toEqual(new Set(["项目资料","另一项工作"]));
     const group=current.topics.find(t=>t.id===a.topic.id)!;
     expect(group.sessions.map(s=>[s.threadId,s.state])).toEqual([[second,"current"],[a.first,"retired"]]);
     expect(group.items).toEqual([{id:item.id,title:"核对资料",stage:"running"}]);
     expect(JSON.stringify(current)).not.toContain(im);
     await expect(Promise.resolve(read({},PERSONAL_ASSISTANT_ID))).rejects.toThrow("主窗口");
-    await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,im,"conversation"))).rejects.toThrow("不可打开");
+    await expect(Promise.resolve(history(owner,PERSONAL_ASSISTANT_ID,im,"conversation"))).rejects.toThrow("不可查看");
     await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,a.first,"project"))).rejects.toThrow("不可打开");
-    await open(owner,PERSONAL_ASSISTANT_ID,a.first,"conversation");
-    expect(service.store.state.currentThreadId).toBe(a.first);
+    const selectionBefore=service.store.state.currentThreadId;
+    await expect(Promise.resolve(history({},PERSONAL_ASSISTANT_ID,a.first,"conversation"))).rejects.toThrow("主窗口");
+    const hist=await history(owner,PERSONAL_ASSISTANT_ID,a.first,"conversation") as import("../src/shared/assistant-topic-activity").TopicSidebarHistory;
+    expect(hist.session).toMatchObject({threadId:a.first,state:"retired"});
+    expect(service.store.state.currentThreadId).toBe(selectionBefore);
+    await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,a.first,"conversation"))).rejects.toThrow("不可打开");
     store.revokeScopePrincipal(a.auth.scopeId,a.auth.principalId);
     expect((await view()).topics.map(t=>t.title)).toEqual(["另一项工作"]);
-    await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,second,"conversation"))).rejects.toThrow("不可打开");
+    await expect(Promise.resolve(history(owner,PERSONAL_ASSISTANT_ID,second,"conversation"))).rejects.toThrow("不可查看");
     // A synthetic *connected pairing* is the exact existing WeChat host's identity, not a desktop owner grant.
     const {MoriAssistantWechat}=await import("../src/main/mori-assistant-wechat");
     const wechat=new MoriAssistantWechat(path.join(dataDir,"synthetic-verified-wechat.json"),{changed:()=>{},receive:async()=>{throw Error("Unexpected network");}});
@@ -1462,12 +1493,13 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
       const pairedTopic=store.createTopic({scopeId:pairedAuth.scopeId,title:"微信本人活动",auth:pairedAuth});
       store.bindSession({topicId:pairedTopic.id,threadId:pairedThread,auth:pairedAuth});
       expect((await view()).topics.find(t=>t.id===pairedTopic.id)?.sessions[0]).toMatchObject({threadId:pairedThread,platform:"wechat"});
-      await open(owner,PERSONAL_ASSISTANT_ID,pairedThread,"conversation");
-      expect(service.store.state.currentThreadId).toBe(pairedThread);
-      await expect(service.enqueue("不应由桌面假冒配对渠道发送","desktop",crypto.randomUUID())).rejects.toThrow("原渠道");
+      const pairedHistory=await history(owner,PERSONAL_ASSISTANT_ID,pairedThread,"conversation") as import("../src/shared/assistant-topic-activity").TopicSidebarHistory;
+      expect(pairedHistory.session).toMatchObject({threadId:pairedThread,platform:"wechat"});
+      expect(service.store.state.currentThreadId).toBe(selectionBefore);
+      await expect(service.enqueue("不应由桌面假冒配对渠道发送","desktop",crypto.randomUUID(),pairedThread)).rejects.toThrow("原渠道");
       wechat["state"]={...wechat["state"],userId:"another-pairing"};
       expect((await view()).topics.some(t=>t.id===pairedTopic.id)).toBe(false);
-      await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,pairedThread,"conversation"))).rejects.toThrow("不可打开");
+      await expect(Promise.resolve(history(owner,PERSONAL_ASSISTANT_ID,pairedThread,"conversation"))).rejects.toThrow("不可查看");
     }finally{
       wechat["state"]=originalState;wechat["enabled"]=originalEnabled;wechat.status=originalStatus;
       Object.defineProperty(manager,"personalHost",{value:realPersonalHost,configurable:true});
@@ -1475,7 +1507,7 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
     const work=await manager.createWorkAssistant({name:"隔离工作助理",templateId:"developer"});
     manager.registry.setActiveAssistantId(work.id);
     expect(await view()).toEqual({topics:[],unassigned:[]});
-    await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,b.first,"conversation"))).rejects.toThrow("不可打开");
+    await expect(Promise.resolve(history(owner,PERSONAL_ASSISTANT_ID,b.first,"conversation"))).rejects.toThrow("不可查看");
     const w=manager.requireInstance(work.id),op=w.operator,ownerPrincipal=await configureVerifiedTestOwner(op,"fixture-group","paired-owner");
     const channelId=op.defaultFeishuChannelId;
     op.store.upsertSyncedMembers(channelId,"feishu",[{platformUserId:"same-group-member",rawName:"同事",sourceChatIds:["fixture-group"],isExternalTenant:false}]);
@@ -1494,12 +1526,14 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
     const workView=async()=>await read(owner,work.id) as import("../src/shared/assistant-topic-activity").TopicSidebarView;
     expect((await workView()).topics.map(t=>t.title)).toEqual(["飞书本人活动"]);
     expect((await workView()).topics[0]?.sessions[0]).toMatchObject({threadId:mine.thread,platform:"feishu"});
-    await open(owner,work.id,mine.thread,"conversation");
-    expect(w.service.store.state.currentThreadId).toBe(mine.thread);
-    await expect(Promise.resolve(open(owner,work.id,other.thread,"conversation"))).rejects.toThrow("不可打开");
+    const workSelected=w.service.store.state.currentThreadId;
+    const workHistory=await history(owner,work.id,mine.thread,"conversation") as import("../src/shared/assistant-topic-activity").TopicSidebarHistory;
+    expect(workHistory.session.threadId).toBe(mine.thread);
+    expect(w.service.store.state.currentThreadId).toBe(workSelected);
+    await expect(Promise.resolve(history(owner,work.id,other.thread,"conversation"))).rejects.toThrow("不可查看");
     await op.toggleChannel({channelId,enabled:false});
     expect((await workView()).topics).toHaveLength(0);
-    await expect(Promise.resolve(open(owner,work.id,mine.thread,"conversation"))).rejects.toThrow("不可打开");
+    await expect(Promise.resolve(history(owner,work.id,mine.thread,"conversation"))).rejects.toThrow("不可查看");
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
 

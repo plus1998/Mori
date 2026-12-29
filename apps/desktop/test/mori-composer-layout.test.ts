@@ -39,10 +39,10 @@ test("Mori session controls and its browser entry share the workspace cards", ()
   const app = source("App.tsx");
   const sidebar = source("MoriAssistantDock.tsx");
   expect(mori).toMatch(/cardsTarget &&\s*createPortal\(\s*<MoriAssistantSidebar[\s\S]*?cardsTarget,/);
-  expect(sidebar).toContain("onClick={() => onSwitchSession(item.threadId)}");
+  expect(sidebar).not.toContain("onSwitchSession");
   expect(sidebar).toContain("onClick={()=>onOpenSession(s)}");
   expect(sidebar).toContain("moriAssistantTopicSidebar(assistantId)");
-  expect(mori).toContain("moriAssistantOpenTopicSidebarSession(activeAssistantId,id,topicKind)");
+  expect(mori).toContain("onOpenTopicSession={openActivityHistory}");
   expect(sidebar).not.toContain("onOpenTask(task.id)");
   expect(app).toContain("sessionControlsRef: setMoriCardsTarget");
   expect(mori).not.toContain('className="mori-tasks"');
@@ -128,5 +128,31 @@ test("inactive project conversation clears visibility and Electron drag regions 
   expect(css).toMatch(
     /\.mori-panel-header\s+\.codex-main-topbar-actions[\s\S]*?-webkit-app-region:\s*no-drag\s*!important;/s,
   );
-  expect(css).toMatch(/\.mori-work-nav\s*\{[^}]*-webkit-app-region:\s*no-drag\s*!important;/s);
+  expect(css).not.toContain(".mori-work-nav");
+});
+
+test("assistant navigation has only the two live tabs and defaults to real activity on assistant change and tray link", () => {
+  const mori=source("MoriAssistant.tsx"), dock=source("MoriAssistantDock.tsx");
+  const tabList=dock.match(/const SIDEBAR_TABS:[\s\S]*?= \[([\s\S]*?)\];/)![1]!;
+  expect([...tabList.matchAll(/id: "([^"]+)"/g)].map(x=>x[1])).toEqual(["topics","customize"]);
+  expect(mori).toContain('navigation?.assistantId === activeAssistantId ? navigation.tab : "topics"');
+  expect(mori).toContain('setNavigation({ assistantId: nextId, tab: "topics" })');
+  expect(mori).toContain('setNavigation({ assistantId: activeAssistantId, tab: "topics" })');
+  expect(mori).not.toContain('sidebarTab === "groups"');
+  expect(mori).not.toContain('sidebarTab === "approvals"');
+  expect(mori).not.toContain("setWorkPage");
+  expect(dock).not.toContain("onNewSession");
+  expect(dock).not.toContain("searchTopics");
+  expect(mori).toContain("moriAssistantOpenMainConversation(activeAssistantId)");
+  expect(mori).toContain("if (historyReadOnly) return;");
+  expect(mori).not.toContain("WorkHomePanel");
+  expect(dock).not.toContain("onOpenTracker");
+  expect(dock).not.toContain('activeTab === "home"');
+  expect(source("mori-assistant-customizations.ts")).toContain('id: "work_rules"');
+  expect(mori).toContain("moriOperatorSetWorkRule(effectiveAssistantId,event,next)");
+  expect(mori).toContain('moriAssistantReadTopicSidebarHistory(activeAssistantId,id,"conversation")');
+  expect(mori).toContain("<MoriScheduledCards");
+  expect(mori).toContain("<MoriTopicHistoryDialog");
+  expect(dock).toContain("MoriActivityPending");
+  expect(source("mori-assistant.css")).not.toContain(".mori-work-home");
 });

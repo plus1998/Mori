@@ -435,7 +435,7 @@ export class MoriAssistantWindows {
     this.positionNotice();
   }
 
-  async showPanel(options?: { revealChat?: boolean }): Promise<void> {
+  async showPanel(options?: { revealChat?: boolean; historyThreadId?:string }): Promise<void> {
     if (!this.panel || this.panel.isDestroyed()) {
       this.panelCreation ??= this.create("panel");
       try {
@@ -462,7 +462,7 @@ export class MoriAssistantWindows {
     const y = Math.max(area.y, Math.min(anchor.y - height - 12, area.y + area.height - height));
     this.panel.setBounds({ x, y, width, height });
     if (options?.revealChat && !this.panel.webContents.isDestroyed()) {
-      this.panel.webContents.send(MORI_ASSISTANT_CHANNELS.openRequested);
+      this.panel.webContents.send(MORI_ASSISTANT_CHANNELS.openRequested,options.historyThreadId);
     }
     this.panel.show();
     this.panel.focus();

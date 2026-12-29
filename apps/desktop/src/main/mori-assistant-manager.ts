@@ -187,7 +187,7 @@ export interface MoriAssistantManagerDeps {
   broadcastAssistantChanged?: (event: AssistantChangedEvent) => void;
   broadcastOperatorChanged?: (assistantId: string) => void;
   onTrayStateChanged?: (state: MoriTrayState) => void;
-  openTrayChat?: (assistantId: string) => Promise<void>;
+  openTrayChat?: (assistantId: string, historyThreadId?:string) => Promise<void>;
   /** Host platform for tray gating; defaults to `process.platform`. */
   trayPlatform?: string;
   reportError?: (error: unknown) => void;
@@ -1253,18 +1253,26 @@ export class MoriAssistantManager {
   async trayOpenMain(assistantId: string, threadId?: string): Promise<void> {
     assertTrayThreadIdArg(threadId);
     const inst = this.requireInstance(assistantId);
-    let target: string | undefined;
-    if (threadId !== undefined) {
-      if (!inst.service.isDesktopThread(threadId)) throw new Error("只能打开本助理的桌面对话。");
-      target = threadId;
-    } else {
-      target = resolveTrayThreadId({
-        ...(inst.service.store.state.currentThreadId ? { currentThreadId: inst.service.store.state.currentThreadId } : {}),
-        desktopSessions: inst.service.desktopSessions(),
-      });
+    if(threadId!==undefined&&!inst.service.isDesktopThread(threadId))throw Error("只能打开本助理的桌面对话。");
+    if(inst.service.topicStore){
+      const primary=inst.service.primaryDesktopThreadId();
+      let historyThreadId:string|undefined;
+      if(threadId&&threadId!==primary){
+        const view=inst.service.desktopTopicSidebar();
+        if(![...view.unassigned,...view.topics.flatMap(t=>t.sessions)].some(s=>s.threadId===threadId&&s.kind==="conversation"))
+          throw Error("当前活动会话不可查看，关联或权限已改变。");
+        historyThreadId=threadId;
+      }
+      await inst.service.openMainDesktopConversation();
+      this.registry.setActiveAssistantId(assistantId);
+      await this.deps.openTrayChat?.(assistantId,historyThreadId);
+      return;
     }
-    if (target) await inst.service.selectSession(target);
-    else await inst.service.clearCurrentThreadForTray();
+    const target=threadId??resolveTrayThreadId({
+      ...(inst.service.store.state.currentThreadId?{currentThreadId:inst.service.store.state.currentThreadId}:{}),
+      desktopSessions:inst.service.desktopSessions(),
+    });
+    if(target)await inst.service.selectSession(target);else await inst.service.clearCurrentThreadForTray();
     await this.deps.openTrayChat?.(assistantId);
   }
 
@@ -1462,10 +1470,14 @@ export class MoriAssistantManager {
     if (owner?.id !== PERSONAL_ASSISTANT_ID || !personalHost || !owner.service.settings.enabled) {
       return false;
     }
-    if (owner.service.store.state.currentThreadId !== threadId) {
-      await owner.service.selectSession(threadId);
+    if(owner.service.topicStore&&owner.service.isDesktopThread(threadId)){
+      const primary=owner.service.primaryDesktopThreadId();
+      await owner.service.openMainDesktopConversation();
+      await personalHost.windows.showPanel({revealChat:true,...(threadId!==primary?{historyThreadId:threadId}:{})});
+    }else{
+      if(owner.service.store.state.currentThreadId!==threadId)await owner.service.selectSession(threadId);
+      await personalHost.windows.showPanel({revealChat:true});
     }
-    await personalHost.windows.showPanel({ revealChat: true });
     return true;
   }
 
@@ -1643,8 +1655,11 @@ export class MoriAssistantManager {
     });
 
     // 2. Unified assistant channels (backward compatible: optional assistantId defaults to "personal")
-    this.handle(M.snapshot, (cursor?: unknown, includeFeed?: unknown, assistantId?: unknown) => {
+    this.handle(M.snapshot, async (cursor?: unknown, includeFeed?: unknown, assistantId?: unknown) => {
       const inst = this.requireInstance(typeof assistantId === "string" ? assistantId : undefined);
+      // A stale pre-upgrade selection must not replace the main assistant feed.
+      if(inst.service.topicStore&&inst.service.store.state.currentThreadId!==inst.service.primaryDesktopThreadId())
+        await inst.service.openMainDesktopConversation();
       return inst.service.snapshot(typeof cursor === "string" ? cursor : undefined, includeFeed === true);
     });
     this.handle(M.saveSettings, async (value: unknown, assistantId?: unknown) => {
@@ -1674,19 +1689,23 @@ export class MoriAssistantManager {
       if(typeof id!=="string" || id!==this.registry.getActiveAssistantId())return {topics:[],unassigned:[]};
       return this.requireInstance(id).service.desktopTopicSidebar(id===PERSONAL_ASSISTANT_ID?this.personalHost?.wechat.currentTopicPairingKey():undefined);
     },true);
+    this.handle(M.readTopicSidebarHistory,(id,threadId,kind,cursor)=>{
+      if(typeof id!=="string"||id!==this.registry.getActiveAssistantId()||typeof threadId!=="string"||
+         (kind!=="conversation"&&kind!=="project")||(cursor!==undefined&&typeof cursor!=="string"))
+        throw Error("当前活动会话不可查看，关联或权限已改变。");
+      return this.requireInstance(id).service.readTopicSidebarHistory(threadId,kind,cursor,
+        id===PERSONAL_ASSISTANT_ID?this.personalHost?.wechat.currentTopicPairingKey():undefined);
+    },true);
     this.handle(M.openTopicSidebarSession, async (id,threadId,kind) => {
-      if(typeof id!=="string" || id!==this.registry.getActiveAssistantId() || typeof threadId!=="string" ||
-        (kind!=="conversation"&&kind!=="project"))throw Error("当前主题会话不可打开。");
+      // Opening Activity history is read-only. An explicitly requested native
+      // project may still open through the existing project navigation.
+      if(typeof id!=="string" || id!==this.registry.getActiveAssistantId() || typeof threadId!=="string" || kind!=="project")
+        throw Error("当前活动会话不可打开。");
       const inst=this.requireInstance(id), view=inst.service.desktopTopicSidebar(id===PERSONAL_ASSISTANT_ID?this.personalHost?.wechat.currentTopicPairingKey():undefined);
-      const target=[...view.unassigned,...view.topics.flatMap(t=>t.sessions)].find(s=>s.threadId===threadId&&s.kind===kind);
-      if(!target)throw Error("当前主题会话不可打开，关联或权限已改变。");
-      if(target.kind==="project"){
-        this.personalHost?.windows.hidePanel();
-        await this.deps.createBaseAssistantDeps().openThread(threadId);
-      }else{
-        await inst.service.selectSession(threadId);
-        this.deps.personalHostExtras?.onSessionSelected?.(inst.id,threadId);
-      }
+      const target=[...view.unassigned,...view.topics.flatMap(t=>t.sessions)].find(s=>s.threadId===threadId&&s.kind==="project");
+      if(!target)throw Error("当前活动会话不可打开，关联或权限已改变。");
+      this.personalHost?.windows?.hidePanel();
+      await this.deps.createBaseAssistantDeps().openThread(threadId);
     },true);
     this.handle(M.topicActivity, (id, threadId) => {
       if (typeof id !== "string" || !id || typeof threadId !== "string" || !threadId) throw new Error("请选择助理和对话。");
@@ -1761,13 +1780,18 @@ export class MoriAssistantManager {
     this.handle(M.draft, (value: unknown, assistantId?: unknown) =>
       this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.setDraft(String(value ?? "")),
     );
-    this.handle(M.newSession, (assistantId?: unknown) =>
-      this.requireInstance(typeof assistantId === "string" ? assistantId : undefined).service.newSession(),
-    );
+    const openMainConversation=(assistantId?:unknown)=>
+      this.requireInstance(typeof assistantId==="string"?assistantId:undefined).service.openMainDesktopConversation();
+    this.handle(M.openMainConversation,openMainConversation);
+    // An already-open older renderer cannot create a second user entry.
+    this.handle(M.newSession,openMainConversation);
     this.handle(M.selectSession, async (id: unknown, assistantId?: unknown) => {
       const inst = this.requireInstance(typeof assistantId === "string" ? assistantId : undefined);
       const threadId = String(id);
-      await inst.service.selectSession(threadId);
+      if(inst.service.topicStore&&inst.service.isDesktopThread(threadId)){
+        if(inst.service.primaryDesktopThreadId()!==threadId)throw Error("请在活动中查看原会话。");
+        await inst.service.openMainDesktopConversation();
+      }else await inst.service.selectSession(threadId);
       this.deps.personalHostExtras?.onSessionSelected?.(inst.id, threadId);
     });
     this.handle(M.respond, (request: unknown) => {

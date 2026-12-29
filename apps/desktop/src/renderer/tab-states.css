@@ -7,7 +7,6 @@
 :root[data-theme="dark"] :is(
   button[role="tab"][aria-selected="true"]:not(:where(.terminal-panel-tab-button, .usage-breakdown-events-tab)),
   :where(.image-library-tabs, .share-tabs, .sidebar-search-categories) button[aria-pressed="true"],
-  .mori-work-nav > button[aria-current="page"],
   .mcp-mode-toggle > .mcp-mode-btn.is-active,
   :where(.workspace-file-browser__mode-toggle:not(.workspace-docx-preview__toolbar, .workspace-pdf-preview__toolbar)) > .workspace-file-browser__mode-btn.is-active,
   :where(.terminal-panel-tab, .usage-breakdown-events-tab-shell):has(> button[role="tab"][aria-selected="true"])
@@ -37,7 +36,6 @@
 :root[data-theme="dark"] :is(
   button[role="tab"][aria-selected="false"]:not(:where(.terminal-panel-tab-button, .usage-breakdown-events-tab)):hover:not(:disabled),
   :where(.image-library-tabs, .share-tabs, .sidebar-search-categories) button[aria-pressed="false"]:hover:not(:disabled),
-  .mori-work-nav > button:not([aria-current="page"], :disabled):hover,
   .mcp-mode-toggle > .mcp-mode-btn:not(.is-active, :disabled):hover,
   :where(.workspace-file-browser__mode-toggle:not(.workspace-docx-preview__toolbar, .workspace-pdf-preview__toolbar)) > .workspace-file-browser__mode-btn:not(.is-active, :disabled):hover,
   :where(.terminal-panel-tab, .usage-breakdown-events-tab-shell):has(> button[role="tab"][aria-selected="false"]:hover:not(:disabled))
@@ -53,7 +51,6 @@
 :root[data-theme="dark"] :is(
   button[role="tab"][aria-selected],
   :where(.image-library-tabs, .share-tabs, .sidebar-search-categories) button[aria-pressed],
-  .mori-work-nav > button,
   .mcp-mode-toggle > .mcp-mode-btn,
   :where(.workspace-file-browser__mode-toggle:not(.workspace-docx-preview__toolbar, .workspace-pdf-preview__toolbar)) > .workspace-file-browser__mode-btn
 ):focus-visible {

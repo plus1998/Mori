@@ -157,6 +157,7 @@ export function MoriTrayMessage({
 
 export function MoriTrayChat() {
   const t = useTrayText();
+  const {i18n}=useTranslation();
   const [trayState, setTrayState] = useState<MoriTrayState>();
   const [trayError, setTrayError] = useState("");
   // Resolved only after trayState arrives, so the remembered thread is
@@ -237,6 +238,7 @@ export function MoriTrayChat() {
       : "";
   const images = draftKey ? (draftImages[draftKey] ?? []) : [];
   const effectiveThreadId = snapshot?.currentThreadId;
+  const readOnlyHistory=Boolean(snapshot&&effectiveThreadId&&effectiveThreadId!==snapshot.primaryDesktopThreadId);
   const visibleMessages = useMemo(
     () => (snapshot ? mergeTrayMessages(olderMessages, snapshot.messages) : []),
     [olderMessages, snapshot],
@@ -711,7 +713,7 @@ export function MoriTrayChat() {
   );
 
   const send = useCallback(async () => {
-    if (!selectedAssistantId || sending || !draftKey) return;
+    if (!selectedAssistantId || sending || !draftKey || readOnlyHistory) return;
     if (!traySnapshotMatchesSelection(snapshot, selectedAssistantId, selectedThreadId)) return;
     const assistantId = selectedAssistantId;
     const targetThreadId = traySendTargetId(selectedThreadId, snapshot);
@@ -773,7 +775,7 @@ export function MoriTrayChat() {
     } finally {
       setSending(false);
     }
-  }, [
+  }, [readOnlyHistory,
     selectedAssistantId,
     selectedThreadId,
     draftKey,
@@ -1473,6 +1475,15 @@ export function MoriTrayChat() {
           ) : null}
 
           <footer ref={composerRef} className="mori-tray-composer">
+            {readOnlyHistory ? (
+              <div className="mori-tray-disabled" role="status">
+                {i18n.t("moriSidebar.readOnlyHistory")}
+                <button type="button" className="mori-tray-icon-button"
+                  onClick={()=>{if(selectedAssistantId){writeTrayLastThread(storage(),selectedAssistantId,undefined);setSelectedThreadId(undefined);}}}>
+                  {i18n.t("moriSidebar.returnToAssistant")}
+                </button>
+              </div>
+            ) : <>
             {images.length > 0 ? (
               <div className="mori-tray-attachments">
                 {images.map((image) => (
@@ -1552,6 +1563,7 @@ export function MoriTrayChat() {
                 if (files.length) void addImages(files);
               }}
             />
+            </>}
           </footer>
         </>
       )}
