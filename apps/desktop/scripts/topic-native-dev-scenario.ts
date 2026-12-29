@@ -23,6 +23,7 @@ export async function runNativeTopicScenario(
   profile: string,
   port: number,
   projectOrigin = false,
+  modelComposer = false,
 ) {
   const readFacts = async (): Promise<Fact[]> => {
     try {
@@ -75,7 +76,7 @@ export async function runNativeTopicScenario(
         providerId: "mori-topic-fixture",
         modelId: "topic-fixture-model",
         displayName: "离线样本",
-        manualSpec: { contextTokens: 32768 },
+        manualSpec: { contextTokens: 32768,supportsReasoning:true },
         apiCompat: "openai_responses",
       });
       const s = await window.eco.moriAssistantSnapshot(undefined, false, "personal");
@@ -104,6 +105,55 @@ export async function runNativeTopicScenario(
     },
     { port },
   );
+  if(modelComposer){
+    const snapshot=()=>page.evaluate(async()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
+    const offered=(await snapshot()).customProviders.find(p=>p.id==="mori-topic-fixture")!.models.find(m=>m.candidateModelId==="topic-fixture-candidate")!;
+    expect(offered).toBeTruthy();
+    const harness=page.getByLabel("Harness",{exact:true});
+    const dialog=page.locator(".composer-main-model-picker[role=dialog]");
+    const recovered=[];
+    for(const core of ["pi","claude","codex"] as const){
+      const before=(await snapshot()).settings;
+      await expect(harness).toBeEnabled();
+      await harness.selectOption(core);
+      await expect(dialog).toBeVisible();
+      expect((await snapshot()).settings.agent).toBe(before.agent);
+      await page.screenshot({path:path.join(root,"composer-model-"+core+".png")});
+      await dialog.locator(".composer-main-model-picker-model-grid").getByRole("button",{name:offered.label,exact:true}).click({timeout:12000});
+      await expect.poll(async()=>{const r=(await snapshot()).settings;return [r.agent,r.providerId,r.model,r.accountMode]}).toEqual([core,"mori-topic-fixture",offered.id,"manual"]);
+      recovered.push({core,model:(await snapshot()).settings.model,provider:(await snapshot()).settings.providerId});
+      if(await dialog.isVisible())await page.locator(".mori-conversation-harness").click();
+    }
+    // Confirm exact configured route persisted across a renderer reload, not just the dropdown state.
+    const onDisk=JSON.parse(await fs.readFile(path.join(profile,"mori-assistant.json"),"utf8"));
+    expect(onDisk.settings).toMatchObject({agent:"codex",providerId:"mori-topic-fixture",model:offered.id});
+    await page.reload();
+    await page.waitForFunction(()=>!!window.eco?.moriAssistantSnapshot,undefined,{timeout:30000});
+    if(!await harness.isVisible())await page.getByRole("button",{name:"Mori",exact:true}).click({timeout:30000});
+    await expect(harness).toHaveValue("codex");
+    await page.locator(".mori-conversation-route").getByRole("button",{name:/主模型/}).click();
+    const slider=dialog.getByRole("slider");
+    await expect(slider).toBeVisible();
+    // Preserve and exercise the actual strength control in the composer; high is the deterministic
+    // fixture's supported native reasoning setting. An unchanged choice still must persist safely.
+    const setEffortKey=async(key:string,expected:string)=>{
+      if(!await dialog.isVisible())await page.locator(".mori-conversation-route").getByRole("button",{name:/主模型/}).click();
+      await expect(slider).toBeEnabled();
+      await slider.focus();
+      await slider.press(key);
+      await expect.poll(async()=>(await snapshot()).settings.reasoningEffort).toBe(expected);
+      await expect(harness).toBeEnabled();
+    };
+    await setEffortKey("End","max");
+    await page.screenshot({path:path.join(root,"composer-model-max.png")});
+    await setEffortKey("ArrowLeft","xhigh");
+    await setEffortKey("ArrowLeft","high");
+    await page.screenshot({path:path.join(root,"composer-model-effort.png")});
+    await page.keyboard.press("Escape");
+    await page.locator(".mori-conversation-route").evaluate(el=>el instanceof HTMLElement&&el.blur());
+    await fs.writeFile(path.join(root,"composer-model-reconciliation.json"),JSON.stringify({routes:recovered,settings:(await snapshot()).settings.reasoningEffort},null,2));
+    console.log("PASS real composer Harness selection keeps route until model confirmation; Pi, Claude and Codex persisted.");
+  }
   async function send(text: string) {
     const box = page
       .locator(
@@ -276,6 +326,7 @@ export async function runNativeTopicScenario(
     panel.getByRole("region", { name: "命令行工具调研" }).locator('article[data-stage="running"]'),
   ).toHaveCount(3, { timeout: 12_000 });
   await page.screenshot({ path: path.join(root, "native-three-running.png") });
+  if(modelComposer)await expect(page.getByLabel("Harness",{exact:true})).toBeDisabled();
   await send("Codex 那项请补充 CLI Dot 的说明，Claude 和 Pi 的目标不变。");
   const amended = await awaitFact(
     (f) =>
@@ -367,6 +418,11 @@ export async function runNativeTopicScenario(
     });
   op.close();
   const db = new DatabaseSync(path.join(profile, "eco-coding.sqlite"), { readOnly: true });
+  // An accepted work review is independent of the body's asynchronous result delivery.
+  // Wait for all three actual consumed receipts rather than reading between durable queue
+  // admission and native body completion.
+  await expect.poll(()=>Number(db.prepare("SELECT count(*) AS n FROM session_messages WHERE meta_kind='endpoint.result' AND status='consumed'").get()?.n),
+    {timeout:25000}).toBe(3);
   const messages = db
     .prepare(
       "SELECT meta_kind,status,COUNT(*) AS count FROM session_messages GROUP BY meta_kind,status ORDER BY meta_kind,status",

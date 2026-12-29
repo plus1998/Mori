@@ -39,7 +39,8 @@ await Promise.all(
 );
 const projectOrigin = process.argv.includes("--project-origin");
 const dockOverlap = process.argv.includes("--dock-overlap");
-const nativeRounds = projectOrigin || process.argv.includes("--native-rounds");
+const modelComposer=process.argv.includes("--composer-model");
+const nativeRounds = projectOrigin || modelComposer || process.argv.includes("--native-rounds");
 const threadId = "topic-fixture-" + randomUUID();
 const otherThreadId="topic-other-"+randomUUID(), otherHistoryId="topic-history-"+randomUUID();
 async function seedCards() {
@@ -395,7 +396,7 @@ try {
     out("PASS real Mori welcome portrait and dock stay separated in normal, compact and scrolled viewport.");
 
   } else if (nativeRounds) {
-    await runNativeTopicScenario(page, root, profile, await allocatePort(), projectOrigin);
+    await runNativeTopicScenario(page, root, profile, await allocatePort(), projectOrigin,modelComposer);
   } else {
     const { selected, target, source, subscription, sqlite } = cards!;
     const sidebar=page.locator(".mori-codex-sidebar");
