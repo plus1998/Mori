@@ -6234,7 +6234,7 @@ test("v3 actual Pi SDK worker consumes an exact revise command through embedded 
 test("conversation route is locked during a real active turn and saved settings govern only the next turn", async () => {
   const f = await fixture({custom:true});
   try {
-    const running = f.service.send("activity-model-route", "desktop", "route-running");
+    const running = f.service.send("activity-chat", "desktop", "route-running");
     for(let i=0;i<600;i++){
       const log = await fs.readFile(path.join(f.root,"runtime-requests.jsonl"),"utf8").catch(()=>"");
       if(log.includes('"method":"turn/start"'))break;
@@ -6243,6 +6243,8 @@ test("conversation route is locked during a real active turn and saved settings 
     expect(await fs.readFile(path.join(f.root,"runtime-requests.jsonl"),"utf8")).toContain('"method":"turn/start"');
     expect((await f.service.snapshot()).routeLocked).toBe(true);
     const before = f.service.settings.model;
+    await f.service.saveSettings({...f.service.settings});
+    expect((await f.service.snapshot()).routeLocked).toBe(true);
     await expect(f.service.saveSettings({...f.service.settings,model:"next-model",reasoningEffort:"max"}))
       .rejects.toThrow("当前工作结束");
     expect(f.service.settings.model).toBe(before);

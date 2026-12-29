@@ -1670,6 +1670,9 @@ export class MoriAssistantService {
       throw new Error("请等助理完成当前工作后再修改设置。");
     if (this.executionRouteLocked && routeChanged()) throw new Error("请等助理当前工作结束后再切换 Harness 或模型。");
     const previous = this.store.state.settings;
+    // Re-selecting the already effective model/effort is a no-op. In particular
+    // it must never tear down a runtime if a turn started after the UI read.
+    if (JSON.stringify(previous) === JSON.stringify(settings)) return;
     const changingRoute = routeChanged();
     this.routeMutationInProgress = changingRoute;
     try {
