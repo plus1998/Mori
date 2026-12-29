@@ -647,10 +647,17 @@ export class OperatorHost {
         if(auth&&address){
           const scope=this.store.topics.getScope(auth.scopeId);
           if(!scope||scope.platform==="feishu"&&(scope.channelId!==address.channelId||scope.chatId!==address.chatId))return false;
-          if(scope?.platform==="feishu"&&scope.threadKey!=="main"){
-            if(!address.inThread && !(record.payload.opts as OutboundSendOptions|undefined)?.replyInThread)return false;
+          if(scope?.platform==="feishu"){
+            const inThread=Boolean(address.inThread||(record.payload.opts as OutboundSendOptions|undefined)?.replyInThread);
             const origin=address.replyToMessageId?this.store.findInboundEventByPlatformMessageId(address.channelId,address.replyToMessageId):undefined;
-            if(!origin||origin.threadKey!==scope.threadKey||origin.chatId!==scope.chatId)return false;
+            if(scope.threadKey!=="main"){
+              if(!inThread||!origin||origin.threadKey!==scope.threadKey||origin.chatId!==scope.chatId)return false;
+            }else{
+              // Same chat is not the same native topic: do not widen or enter a
+              // native thread merely because the channel/group ID matches.
+              if(inThread||origin&&(origin.chatId!==scope.chatId||Boolean(origin.rawMeta?.inThread||origin.rawMeta?.threadId)))return false;
+              if(address.replyToMessageId&&!origin)return false;
+            }
           }
         }
         const cfg=normalizeFeishuChannelConfig(channel.config);
