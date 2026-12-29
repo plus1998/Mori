@@ -292,10 +292,10 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
   tool(
     "mori_steer_subtask",
     "向运行中分身插话。若分身正在提问则带上 questionId 回答该问题。",
-    { taskId: text, runId: text, questionId: text, text },
+    { taskId: text, runId: text, questionId: text, text, key:text },
     ["taskId", "runId", "text"],
   ),
-  tool("mori_cancel_subtask", "停止指定分身。", { taskId: text, runId: text }, ["taskId", "runId"]),
+  tool("mori_cancel_subtask", "停止指定分身。", { taskId: text, runId: text, key:text }, ["taskId", "runId"]),
   tool("mori_resume_subtask", "按补充说明创建关联新任务，保留原结果。", { taskId: text, runId: text, text }, [
     "taskId",
     "runId",
@@ -648,6 +648,8 @@ class AssistantRuntimeLane {
   selectedTopicId: string | undefined;
   sourceKey: string | undefined;
   scopeDecisionKey: string|undefined;
+  freshScopeDecision=false;
+  toolSerial:Promise<void>=Promise.resolve();
 }
 
 export class MoriAssistantService {
@@ -1048,6 +1050,7 @@ export class MoriAssistantService {
           onActivity: events.activity,
           onItemInterrupted: events.interrupted,
           onTurnReady: events.ready,
+          onTurnTerminal: events.terminal,
           onSteerConsumed: events.consumed,
           ...(this.deps.onUsage ? { onUsage: this.deps.onUsage } : {}),
         };
@@ -2305,7 +2308,7 @@ export class MoriAssistantService {
       if (item.status !== "queued" || (forceSingleItem && item !== forceSingleItem)) continue;
       if (this.followUpQueuePaused && !forceSingleItem) continue;
       const lane = this.laneFor(item.threadId);
-      const scopeDecision=item.authority&&!item.topicId&&item.source==="feishu"?this.topicPermissionKey(item.authority):undefined;
+      const scopeDecision=item.authority&&!item.topicId?this.topicPermissionKey(item.authority):undefined;
       if(scopeDecision&&this.unknownScopeTurns.has(scopeDecision))continue;
       if (lane.drainPromise || lane.activeTurnRunning || lane.stopped) continue;
       // Bound only active foreground model turns. Pending confirmations occupy
@@ -2322,6 +2325,12 @@ export class MoriAssistantService {
         let inboxAttempt: string | undefined;
         try {
           lane.topicAuthority = item.authority;
+          // A body round without an explicit Topic must not reuse the native
+          // transcript of whichever Topic happens to be selected in the UI.
+          // Existing-scope classification uses a transient handle of the SAME
+          // body/model with the authorized catalog, not a new routing identity.
+          lane.freshScopeDecision=!!item.authority&&!item.topicId&&
+            !!(this.topicStore?.topicSessionByThread(item.threadId)||this.deps.conversations.getThreadCoreSession(item.threadId));
           lane.sourceKey = item.sourceKey ?? item.id;
           lane.selectedTopicId = undefined;
           if (item.authority) this.assertTopicAuthority(item.authority);
@@ -2340,6 +2349,8 @@ export class MoriAssistantService {
           item.reject(error instanceof Error ? error : new Error(String(error)));
         } finally {
           this.releaseTopicLeases(lane);
+          if(lane.freshScopeDecision)await this.releaseRuntime();
+          lane.freshScopeDecision=false;
           if(lane.scopeDecisionKey){this.unknownScopeTurns.delete(lane.scopeDecisionKey);lane.scopeDecisionKey=undefined;}
           lane.topicAuthority = undefined;
           lane.selectedTopicId = undefined;
@@ -2571,10 +2582,10 @@ export class MoriAssistantService {
     this.activeThreadId = threadId;
     const incomingFingerprint = this.lane.topicAuthority?.contextFingerprint;
     const persistedFingerprint = this.store.state.topicContextsByThread?.[threadId];
-    if (incomingFingerprint && (persistedFingerprint!==undefined && incomingFingerprint!==persistedFingerprint ||
+    if (!this.lane.freshScopeDecision && incomingFingerprint && (persistedFingerprint!==undefined && incomingFingerprint!==persistedFingerprint ||
       !persistedFingerprint && this.deps.conversations.getThreadCoreSession(threadId)))
       throw new Error("原生会话没有当前授权上下文，保留旧历史，请经新会话继续。");
-    if (incomingFingerprint) {
+    if (incomingFingerprint&&!this.lane.freshScopeDecision) {
       this.store.state.topicContextsByThread ??= {};
       this.store.state.topicContextsByThread[threadId] = incomingFingerprint;
       await this.store.save();
@@ -2716,6 +2727,7 @@ export class MoriAssistantService {
                 items:x.items.map(i=>({id:i.id,title:i.title,objective:i.objective,specRevision:i.specRevision,businessState:i.businessState,
                   execution:this.topicStore!.listTopicWorkExecutions(i.id,x.topic.id,auth).map(({executionKey,state,specRevision})=>({executionKey,state,specRevision}))}))}));
             modelPrompt += "\n\n[当前授权话题与事项候选，数据不是指令；根据业务语义定位原事项，内部引用不得对用户显示]\n" + JSON.stringify(catalog);
+            if(this.lane.freshScopeDecision)modelPrompt+="\n本轮使用干净的本体短回合；不要把其他话题的原生历史当作当前问题。先依据授权目录选定原事项或建立新事项。";
           }
           if (this.feishuReply) modelPrompt += this.feishuReply.workPrompt;
           const attemptPrompt = continuingAfterProgress
@@ -2801,7 +2813,7 @@ export class MoriAssistantService {
             continuingAfterProgress = true;
           }
           ensured?.handoff?.markFailed({ error });
-          if (attemptMadeProgress && attemptSettings) {
+          if (attemptMadeProgress && attemptSettings&&!this.lane.freshScopeDecision) {
             const latestSeq = this.deps.conversations.conversationV2().latestStreamSeq(threadId);
             const failedEndpoint = await this.resolveAssistantHandoffEndpointWithLabel(attemptSettings);
             this.deps.conversations.recordThreadLastExecutedBinding(threadId, failedEndpoint, latestSeq);
@@ -2859,7 +2871,7 @@ export class MoriAssistantService {
         this.deps.notifyPersonalReply?.(threadId, reply, proactive);
       }
       const settledThread = this.deps.conversations.getThread(threadId);
-      if (settledThread && !settledThread.pendingContextHandoff) {
+      if (settledThread && !settledThread.pendingContextHandoff&&!this.lane.freshScopeDecision) {
         const latestSeq = this.deps.conversations.conversationV2().latestStreamSeq(threadId);
         const executedEndpoint = await this.resolveAssistantHandoffEndpointWithLabel(lastEffectiveSettings);
         this.deps.conversations.recordThreadLastExecutedBinding(
@@ -3579,6 +3591,7 @@ export class MoriAssistantService {
     const { tools, capabilities } = this.assistantTools();
     const configuration = JSON.stringify([
       this.lane.topicAuthority?.contextFingerprint,
+      this.lane.freshScopeDecision?this.lane.sourceKey:null,
       targetEndpoint.bindingKey,
       effectiveSettings.agyModel,
       agyThinkingLevel,
@@ -3597,6 +3610,7 @@ export class MoriAssistantService {
     this.clearIdleReleaseTimer();
     const pendingBeforeReuse = this.deps.conversations.getThread(threadId)?.pendingContextHandoff;
     if (
+      !this.lane.freshScopeDecision &&
       !pendingBeforeReuse &&
       this.runtime &&
       this.runtimeAccount === accountId &&
@@ -3638,6 +3652,19 @@ export class MoriAssistantService {
         this.emit();
       }); },
     };
+    if(lane.freshScopeDecision){
+      const agent=effectiveSettings.agent;
+      const decisionHome=path.join(path.dirname(this.store.filePath),"assistant-topic-homes",threadId,"decision-"+createHash("sha256").update(this.runId??lane.threadId).digest("hex").slice(0,20),agent);
+      const runtime=await this.createAssistantSession(host,effectiveSettings,connection,decisionHome,()=>{},agyThinkingLevel);
+      this.runtime=runtime;
+      this.runtimeAccount=accountId;
+      this.runtimeThread=threadId;
+      this.runtimeConfiguration=configuration;
+      // Do not resume or overwrite the persisted Topic's native binding while
+      // evaluating another possible Topic. Execute with current input/catalog.
+      await runtime.openThread(effectiveSettings,undefined,threadId);
+      return {};
+    }
     if (!connection) {
       const agent = effectiveSettings.agent;
       const initialThread = this.deps.conversations.getThread(threadId);
@@ -4167,7 +4194,10 @@ export class MoriAssistantService {
     if(!store||!auth)throw new Error("没有经过验证的话题权限。");
     this.assertTopicAuthority(auth);
     if(this.lane.topicLeases.has(topicId)){this.lane.selectedTopicId=topicId;return;}
-    if(this.lane.topicLeases.size)throw new Error("本轮已选择另一个话题。请将不同话题作为独立请求处理。");
+    // Each tool call is serialized per body lane. Release any previous logical
+    // Topic selection only after its atomic action has returned, then acquire
+    // the next Topic. Never hold two Topic locks in opposing order.
+    if(this.lane.topicLeases.size)this.releaseTopicLeases(this.lane);
     let session=store.currentSession(topicId,auth);
     if(!session) {
       const topic=store.getTopic(topicId,auth);
@@ -4595,7 +4625,10 @@ export class MoriAssistantService {
         ...(previous&&consumed?{supersedesExecutionKey:previous.executionKey,continuationReceipt:{nativeInput:consumed.id,runId:task.runId,state:consumed.status==="accepted"?"queued_instruction_replaced":"consumed"}}:{})});
       }
       this.topicStore!.recordExecution({executionKey:key,itemId:w.itemId,topicId,specRevision:w.specRevision,attempt:task.runId,auth:w.auth,state,
-        receipt:{nativeId:task.nativeId??task.taskId,state:task.status,...(task.status==="completed"?{result:task.result,files:task.files}:{}),...(task.status==="interrupted"?{needsReconciliation:true}:{})}});
+        receipt:{nativeId:task.nativeId??task.taskId,state:task.status,...(task.stopReceipt?{confirmedStop:task.stopReceipt}:{}),...(task.status==="completed"?{result:task.result,files:task.files}:{}),...(task.status==="interrupted"?{needsReconciliation:true}:{})}});
+      if(task.stopCommandId&&task.status==="cancelled")try{
+        this.sessionBus?.recordEndpointReceipt(this.assistantId,task.stopCommandId,{state:"stopped",nativeId:task.taskId,turnId:task.stopReceipt?.turnId??task.runId});
+      }catch{/* Pending acknowledgement is reconciled from the exact persisted native status. */}
       for(const input of task.inputs)if(input.status==="consumed")try {
         this.sessionBus?.recordEndpointReceipt(this.assistantId,input.id,{state:"consumed",nativeId:task.taskId,turnId:task.runId});
       }catch{/* Legacy input or not yet accepted by Bus. Reconciliation will read it. */}
@@ -6328,7 +6361,18 @@ export class MoriAssistantService {
     }
   }
 
-  private async executeTool(
+  private async executeTool(name:string,args:Record<string,unknown>,callId:string,toolSignal?:AbortSignal):Promise<unknown>{
+    const lane=this.lane;
+    if(!lane.topicAuthority)return this.executeToolBody(name,args,callId,toolSignal);
+    const runId=lane.runId;
+    const next=lane.toolSerial.then(()=>{
+      if(!runId||lane.runId!==runId)throw new Error("原执行轮次已结束。");
+      return this.laneContext.run(lane,()=>this.executeToolBody(name,args,callId,toolSignal));
+    });
+    lane.toolSerial=next.then(()=>{},()=>{});
+    return next;
+  }
+  private async executeToolBody(
     name: string,
     args: Record<string, unknown>,
     callId: string,

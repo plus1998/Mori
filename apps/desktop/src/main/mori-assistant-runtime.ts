@@ -106,6 +106,7 @@ export class MoriAssistantRuntime implements AssistantSession {
   private threadId: string | undefined;
   private turnId: string | undefined;
   private notifiedTurnId: string | undefined;
+  private pendingTerminalTurnId: string|undefined;
   private completion: { resolve(): void; reject(error: Error): void } | undefined;
   private readonly text = new Map<string, string>();
   private readonly streamingItemIds = new Set<string>();
@@ -789,6 +790,14 @@ export class MoriAssistantRuntime implements AssistantSession {
       }
     }
     if (method === "turn/completed" && p.turn) {
+      const actualCurrent=p.turn.id===this.notifiedTurnId;
+      const actualStopping=p.turn.id===this.pendingTerminalTurnId;
+      if(!actualCurrent&&!actualStopping)return;
+      const status=p.turn.status;
+      if(["completed","failed","interrupted","cancelled"].includes(status))
+        this.deps.onTurnTerminal?.({nativeId:p.threadId,turnId:p.turn.id,status:status as "completed"|"failed"|"interrupted"|"cancelled"});
+      if(actualStopping)this.pendingTerminalTurnId=undefined;
+      if(!actualCurrent)return; // A delayed native stop receipt cannot finish another turn.
       this.turnId = undefined;
       if (p.turn.status === "completed" && [...this.text.values()].some((text) => text.trim()))
         this.completion?.resolve();
@@ -805,8 +814,10 @@ export class MoriAssistantRuntime implements AssistantSession {
 
   async cancel(): Promise<void> {
     this.waitingForTools?.abort(new Error("助手已停止。"));
-    if (this.client && this.threadId && this.turnId)
+    if (this.client && this.threadId && this.turnId) {
+      this.pendingTerminalTurnId=this.turnId;
       await this.client.request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId });
+    }
     this.completion?.reject(new Error("助手已停止。"));
   }
 

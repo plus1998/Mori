@@ -59,6 +59,8 @@ export interface WorkerTask extends SubtaskView {
   order: number;
   pendingSpecRevisions?: Record<string, number>;
   quotaAttempts?: Array<{nativeId?:string;accountId?:string;state:"quota_exhausted"}>;
+  stopCommandId?:string;
+  stopReceipt?:{nativeId:string;turnId:string;status:"completed"|"failed"|"interrupted"|"cancelled"};
 }
 
 type Task = WorkerTask;
@@ -67,7 +69,8 @@ export interface WorkerEvents {
   noteTool():void;
   file(path: string): void;
   captured(id: string): void;
-  ready(): void;
+  ready(turnId?:string): void;
+  terminal(receipt:NonNullable<WorkerTask["stopReceipt"]>):void;
   activity(message: string): void;
   text(id: string, text: string, final: boolean): void;
   interrupted(id: string): void;
@@ -100,6 +103,9 @@ interface Active {
   chain: Promise<void>;
   answer?: { resolve(text: string): void; reject(error: Error): void };
   done?: Promise<void>;
+  turnId?:string;
+  terminal?:WorkerTask["stopReceipt"];
+  onTerminal?:()=>void;
 }
 function reason(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -133,6 +139,8 @@ function view(task: Task, desktop = false): SubtaskView {
     approvalDetail,
     pendingSpecRevisions,
     quotaAttempts,
+    stopCommandId,
+    stopReceipt,
     files,
     ...publicFields
   } = task;
@@ -516,13 +524,18 @@ export class AssistantSubtasks {
           this.save(task);
         }
       },
-      ready: () => {
+      ready: (turnId) => {
         if (!alive()) return;
+        if(turnId){active.turnId=turnId;delete active.terminal;}
         task.status = "running";
         const recovery = task.inputs.find((i) => i.id === task.recovery?.commandId);
         if (recovery) recovery.status = "accepted";
         task.progress = "执行中";
         this.save(task);
+      },
+      terminal: receipt=>{
+        if(this.active.get(task.taskId)!==active||receipt.nativeId!==task.nativeId||receipt.turnId!==active.turnId)return;
+        active.terminal=receipt;active.onTerminal?.();
       },
       activity: (message) => {
         if (alive() && task.status === "running" && message !== task.progress) {
@@ -645,8 +658,21 @@ export class AssistantSubtasks {
       }
     } finally {
       if (task.status === "stopping") {
-        task.status = "interrupted";
-        task.progress = "停止已请求，原生执行终止待核对";
+        // Native cancellation RPC acceptance is not itself terminal. Give the
+        // matching native turn/completed receipt a bounded opportunity to arrive.
+        if(!active.terminal&&active.turnId)await new Promise<void>(resolve=>{
+          const timer=setTimeout(resolve,1500);
+          active.onTerminal=()=>{clearTimeout(timer);resolve();};
+        });
+        delete active.onTerminal;
+        if(active.terminal&&(active.terminal.status==="interrupted"||active.terminal.status==="cancelled"||active.terminal.status==="completed")){
+          task.stopReceipt=active.terminal;
+          task.status="cancelled";
+          task.progress="原生执行已停止";
+        }else{
+          task.status="interrupted";
+          task.progress="停止已请求，原生执行终止待核对";
+        }
       } else if (unfinished.has(task.status)) {
         task.status = "interrupted";
         task.progress = "应用退出，执行结果待核对";
@@ -659,7 +685,7 @@ export class AssistantSubtasks {
       if (task.status === "completed" && this.host.review) {
         task.review = "pending";
         task.progress = "等待本体验收";
-      } else if (task.status === "completed" || task.status === "failed" || task.status === "interrupted") task.report = "pending";
+      } else if (task.status === "completed" || task.status === "failed" || task.status === "interrupted" || task.status==="cancelled"&&task.stopReceipt) task.report = "pending";
       try {
         this.save(task);
         await active.chain;
@@ -698,11 +724,13 @@ export class AssistantSubtasks {
     }
     if (input.action === "cancel") {
       if (task.status === "waiting") {
+        task.stopCommandId=input.commandId;
         task.status = "cancelled";
-        task.progress = "已取消";
+        task.progress = "尚未启动，已取消";
         this.save(task);
         this.pump();
       } else if (active && unfinished.has(task.status) && task.status !== "stopping") {
+        task.stopCommandId=input.commandId;
         task.status = "stopping";
         task.progress = "正在停止";
         this.save(task);

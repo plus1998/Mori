@@ -68,6 +68,8 @@ export interface AssistantSessionHost {
   onActivity(text: string): void;
   onUsage?(record: AccountUsageRecord, aggregate: boolean): void;
   onTurnReady?(turnId: string): void;
+  /** Actual native terminal event, never synthetic success of cancel(). */
+  onTurnTerminal?(receipt:{nativeId:string;turnId:string;status:"completed"|"failed"|"interrupted"|"cancelled"}):void;
   channelIntroduced?(source: "wechat" | "feishu"): boolean;
   onItemInterrupted?(itemId: string): void;
   onThinkingInterrupted?(itemId: string): void;

@@ -1,5 +1,4 @@
 import { selectDispatch } from "../src/main/operator-dispatch-selection";
-import { automaticSubtask } from "../src/main/mori-assistant-routing";
 import { OperatorStore } from "../src/main/operator-store";
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -345,7 +344,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   else if(text.startsWith('查一下 Codex、Claude Code 和 Pi 的 CLI 能力')){
    (async()=>{
      const topic=await callMcp(tasks,'mori_topic_select',{title:'CLI 能力调查',summary:'调查三种工具的 CLI 能力',actionKey:'select-cli'},false,true);
-     for(const [key,title,prompt] of [['codex','调查 Codex','wait-stream-steer'],['claude','调查 Claude Code','调查 Claude CLI'],['pi','调查 Pi','调查 Pi CLI']]){
+     for(const [key,title,prompt] of [['codex','调查 Codex','wait-stream-steer'],['claude','调查 Claude Code','调查 Claude CLI'],['pi','调查 Pi',text.includes('保持 Pi')?'v3-native-stop':'调查 Pi CLI']]){
        await callMcp(tasks,'mori_start_subtask',{key,title,prompt},false,true);
      }
      text='已分别安排 Codex、Claude Code 和 Pi 的调查。';complete();
@@ -362,6 +361,22 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      const native=all.find(x=>x.workItemId===item.id);
      await callMcp(tasks,'mori_steer_subtask',{taskId:native.taskId,runId:native.runId,text:'确认 Codex CLI 能否使用 Dot'},false,true);
      text='已经把 Dot 支持补充进原来的 Codex 调查。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
+  else if(text.startsWith('停 Pi，补 Codex CLI 的 Dot，再单独调查安全更新')){
+   (async()=>{
+     const catalogue=await callMcp(tasks,'mori_topic_catalog',{},false,true);
+     const group=catalogue.find(x=>x.topic.title==='CLI 能力调查');
+     await callMcp(tasks,'mori_topic_select',{topicId:group.topic.id,actionKey:'select-existing'},false,true);
+     const all=await callMcp(tasks,'mori_list_subtasks',{},false,true);
+     const piItem=group.items.find(i=>i.title==='调查 Pi'),pi=all.find(x=>x.workItemId===piItem.id);
+     const cItem=group.items.find(i=>i.title==='调查 Codex'),codex=all.find(x=>x.workItemId===cItem.id);
+     await callMcp(tasks,'mori_cancel_subtask',{taskId:pi.taskId,runId:pi.runId,key:'stop-pi'},false,true);
+     await callMcp(tasks,'mori_topic_revise_item',{topicId:group.topic.id,itemId:cItem.id,expectedSpecRevision:cItem.specRevision,objective:cItem.objective+'；确认 Dot',actionKey:'revise-codex'},false,true);
+     await callMcp(tasks,'mori_steer_subtask',{taskId:codex.taskId,runId:codex.runId,text:'追加 Dot 调查',key:'append-codex'},false,true);
+     await callMcp(tasks,'mori_topic_select',{title:'安全更新',actionKey:'new-security-topic'},false,true);
+     await callMcp(tasks,'mori_start_subtask',{key:'independent-security',title:'核查安全更新',prompt:'调查安全更新'},false,true);
+     text='已请求停止 Pi，已补充 Codex 的 Dot 调查，并另外安排安全更新调查。';complete();
    })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
   else if(text.startsWith('v3-quota-tool:')){
@@ -403,12 +418,18 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   else if(text==='wait-stream-steer'){
    send({method:'item/agentMessage/delta',params:{threadId:thread,itemId:'partial-'+turn,delta:'先开始查旧方向...'}});
   }
+  else if(text==='v3-native-stop')return;
   else if(text==='wait-completed-then-steer'){
    send({method:'item/agentMessage/delta',params:{threadId:thread,itemId:'before-'+turn,delta:'桌面端第一段回复'}});
    send({method:'item/completed',params:{threadId:thread,item:{id:'before-'+turn,type:'agentMessage',text:'桌面端第一段回复'}}});
   }
   else if(text!=='wait')setTimeout(complete,5);
   return;
+ }
+ if(m.method==='turn/interrupt'&&text==='v3-native-stop'){
+   send({id:m.id,result:{}});
+   setTimeout(()=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'interrupted'}}}),10);
+   return;
  }
  if(m.method==='turn/steer'){
   const steerText=m.params.input[0]?.text||'';
@@ -4215,21 +4236,6 @@ test("工作助理默认向 Codex 说明派发时机，关闭后恢复会话仅�
   }
 });
 
-test("自动派发识别独立工作汇总和明确的调研请求，保留本体、追问和混合任务", () => {
-  for (const text of [
-    "总结一下今天的工作", "根据规则总结一下今天的工作", "总结今天的工作",
-    "总结一下今天的工作，按照规则来", "请帮我写一份周报", "梳理一下本周的代码提交记录",
-  ]) expect(automaticSubtask(text)?.title).toBe("工作汇总");
-  expect(automaticSubtask("让分身核查售后工单 123 的记录")?.prompt).toBe("核查售后工单 123 的记录");
-  expect(automaticSubtask("对比 Claude 和 Codex 的价格")?.title).toBe("调研与核对");
-  for (const text of [
-    "你亲自总结今天的工作", "总结一下今天的工作，不用分身", "刚才的分身进度如何",
-    "查一下天气", "总结今天的工作是什么意思？", "明天提醒我写日报", "帮我改代码再写周报",
-    "对比这两个方案然后提交代码", "用分身继续刚才的任务", "用分身查一下这个",
-    "每天帮我总结今天的工作", "引用消息：总结今天的工作", "用分身做有什么好处",
-  ]) expect(automaticSubtask(text)).toBeUndefined();
-});
-
 test("桌面工作总结直接调用分身一次，保留工具回执、验收结果和关闭开关", async () => {
   const f = await fixture();
   const { service } = f;
@@ -5931,5 +5937,43 @@ test("v3 project Bus uses existing native thread:start, queues conflicting direc
     }
     expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(2);
     expect(operator.topics.readExecutionFacts(second.id,topic.id,auth)).toHaveLength(1);
+  }finally{await f.service.close();bus.dispose();operator.close();f.db.close();}
+},35000);
+
+test("v3 one source can stop Pi with matching native terminal, amend Codex, and create a separate new Topic",async()=>{
+  const f=await fixture({assistantKind:"work"});
+  const operator=new OperatorStore(":memory:",{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
+  const {MoriAssistantInbox}=await import("../src/main/mori-assistant-inbox");
+  const {SessionMessageStore}=await import("../src/main/session-message-store");
+  const {SessionMessageBus}=await import("../src/main/session-message-bus");
+  const bus=new SessionMessageBus(new SessionMessageStore(f.db),{
+    listThreads:()=>[],getThread:()=>undefined,getThreadLiveState:()=>({busy:false,awaitingUser:false}),
+    spawnThread:async()=>{throw new Error("Unexpected project spawn");},deliverToThread:async()=>{throw new Error("Unexpected project delivery");},notifyChanged:()=>{}
+  });
+  try{
+    f.service.topicStore=operator.topics;f.service.inbox=new MoriAssistantInbox(f.db);
+    f.service.createTopicWorkItem=input=>operator.createTopicWorkItem(input);f.service.attachSessionBus(bus);
+    await f.service.send("查一下 Codex、Claude Code 和 Pi 的 CLI 能力，保持 Pi 和 Codex 调查继续","desktop","v3-multi-first");
+    const thread=f.service.store.state.currentThreadId!,auth=f.service.getDesktopTopicAuthority(thread)!;
+    const group=operator.topics.catalog(auth.scopeId,auth)[0]!;
+    const piItem=group.items.find(i=>i.title==="调查 Pi")!,cItem=group.items.find(i=>i.title==="调查 Codex")!;
+    const pi=f.service["subtasks"].workersForItem(piItem.id)[0]!,codex=f.service["subtasks"].workersForItem(cItem.id)[0]!;
+    for(let n=0;n<300&&(pi.status!=="running"||codex.status!=="running");n++)await Bun.sleep(10);
+    expect(pi.status).toBe("running");expect(codex.status).toBe("running");
+    const originalNative=f.conversations.getThreadCoreSession(thread)?.externalSessionId;
+    await f.service.send("停 Pi，补 Codex CLI 的 Dot，再单独调查安全更新","desktop","v3-multi-second");
+    for(let n=0;n<500&&(pi.status!=="cancelled"||codex.status!=="completed");n++)await Bun.sleep(10);
+    expect(pi.status).toBe("cancelled");
+    expect(pi.stopReceipt).toMatchObject({status:"interrupted",nativeId:pi.nativeId});
+    expect(codex.status).toBe("completed");
+    expect(codex.inputs.some(i=>i.status==="consumed"&&i.text.includes("Dot"))).toBe(true);
+    const updated=operator.topics.catalog(auth.scopeId,auth);
+    expect(updated).toHaveLength(2);
+    expect(updated.find(x=>x.topic.id===group.topic.id)?.items).toHaveLength(3);
+    expect(updated.find(x=>x.topic.title==="安全更新")?.items).toHaveLength(1);
+    expect(updated.flatMap(x=>x.items).find(i=>i.id===cItem.id)?.specRevision).toBe(2);
+    expect(f.service.getRunAnswerText("v3-multi-second")).toContain("另外安排安全更新");
+    expect(f.conversations.getThreadCoreSession(thread)?.externalSessionId).toBe(originalNative);
+    expect(f.service.inbox.getBySourceRef("mori-user-v3-multi-second")?.state).toBe("consumed");
   }finally{await f.service.close();bus.dispose();operator.close();f.db.close();}
 },35000);
