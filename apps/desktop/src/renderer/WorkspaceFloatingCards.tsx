@@ -980,7 +980,7 @@ export function WorkspaceFloatingCards({
               <OverflowFadeText className="workspace-resource-row-title">{label}</OverflowFadeText>
             </button>
           </div> : null}
-          <div className="workspace-panel-section" ref={moriBrowser.sessionControlsRef} />
+          <div className="workspace-panel-section mori-cards-session-panel" ref={moriBrowser.sessionControlsRef} />
         </div>
       </section>
     );

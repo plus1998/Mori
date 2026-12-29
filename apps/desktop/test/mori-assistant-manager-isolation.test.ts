@@ -1578,6 +1578,8 @@ test("assistant management refuses removing a work assistant with an existing ac
     conversations.saveThread({id,title:"原生项目在途",prompt:"本地测试",workspacePath:dataDir,status:"running",message:"",createdAt:now,updatedAt:now,coreKind:"codex"});
     instance.service.store.state.taskIds.push(id);
     expect(instance.service.removalBlocked).toBe(true);
+    expect(manager.listSummaries().find(a=>a.id===entry.id)?.removalBlocked).toBe(true);
+    expect(manager.listSummaries().find(a=>a.id===PERSONAL_ASSISTANT_ID)?.removalBlocked).toBe(true);
     await expect(manager.deleteWorkAssistant({assistantId:entry.id,deleteData:false})).rejects.toThrow("仍有运行");
     expect(manager.requireInstance(entry.id)).toBe(instance);
     expect(conversations.getThread(id)?.status).toBe("running");
@@ -1586,6 +1588,19 @@ test("assistant management refuses removing a work assistant with an existing ac
     await expect(Promise.resolve(remove({}, {assistantId:entry.id,deleteData:false}))).rejects.toThrow("主窗口");
     await expect(Promise.resolve(remove(owner,{assistantId:entry.id,deleteData:true}))).rejects.toThrow("保留");
     await expect(Promise.resolve(remove(owner,{assistantId:entry.id,deleteData:false}))).rejects.toThrow("仍有运行");
+    manager.registry.setActiveAssistantId(PERSONAL_ASSISTANT_ID);
+    await expect(Promise.resolve(remove(owner,{assistantId:entry.id,deleteData:false}))).rejects.toThrow("当前助理已改变");
+    await expect(Promise.resolve(remove(owner,{assistantId:PERSONAL_ASSISTANT_ID,deleteData:false}))).rejects.toThrow("不可删除");
+    expect(manager.requireInstance(entry.id)).toBe(instance);
+    const idle=await manager.createWorkAssistant({name:"待审批的闲置助理",templateId:"developer"});
+    const idleInstance=manager.requireInstance(idle.id);
+    expect(manager.listSummaries().find(a=>a.id===idle.id)?.removalBlocked).toBe(false);
+    idleInstance.operator.store.saveMemoryProposal({
+      id:"fixture-removal-review",type:"fact",visibilityScope:"owner_only",title:"需要确认记忆",content:"纯合成记忆",importance:.5,pinned:false,
+      proposalKind:"ordinary",reason:"等待确认",status:"pending_owner",createdAt:now,updatedAt:now});
+    expect(manager.listSummaries().find(a=>a.id===idle.id)?.removalBlocked).toBe(true);
+    await expect(Promise.resolve(remove(owner,{assistantId:idle.id,deleteData:false}))).rejects.toThrow("仍有运行");
+    expect(manager.requireInstance(idle.id)).toBe(idleInstance);
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
 

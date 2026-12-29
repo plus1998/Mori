@@ -1310,6 +1310,17 @@ export class MoriAssistantManager {
     return references;
   }
 
+  private hasUnresolvedAssistantWork(inst: ManagedAssistantInstance): boolean {
+    const store=inst.operator.store;
+    try {
+      return Boolean(inst.service.removalBlocked || store.listRequestCards(1,"pending_owner").length ||
+        store.listOutboxByStatus(["pending","sending","unknown"],1).length ||
+        store.listDispatchJobsByStatus(["awaiting_reply_review"]).length ||
+        store.listMemoryProposals({status:"pending_owner",limit:1}).length ||
+        store.listDocWriteRequests("pending_owner",1).length);
+    } catch { return true; } // An unreadable state is not evidence it is safe to remove.
+  }
+
   listSummaries(): AssistantProfileSummary[] {
     return this.registry.list().map((profile) => {
       const inst = this.instances.get(profile.id);
@@ -1334,6 +1345,7 @@ export class MoriAssistantManager {
           ? { hasWechatChannel: inst?.service.wechatStatus.status === "connected" }
           : {}),
         pendingApprovalCount: pendingApprovals,
+        removalBlocked: profile.kind === "personal" || !inst || this.hasUnresolvedAssistantWork(inst),
       };
     });
   }
@@ -1402,8 +1414,7 @@ export class MoriAssistantManager {
       throw new Error("内置个人助理不可删除。");
     }
     const inst = this.instances.get(id);
-    if(inst?.service.removalBlocked||inst?.operator.store.listRequestCards(100).some(c=>c.status==="pending_owner")||
-      inst?.operator.store.listOutboxByStatus(["pending","sending","unknown"],1).length)
+    if(inst && this.hasUnresolvedAssistantWork(inst))
       throw new Error("该助理仍有运行、排队或待确认的工作，请先处理后再移除。");
     if (inst) {
       this.instances.delete(id);
@@ -1651,9 +1662,12 @@ export class MoriAssistantManager {
     this.handle(A.create, (input) => this.createWorkAssistant(input as CreateWorkAssistantInput));
     this.handle(A.updateMeta, (input) => this.updateAssistantMeta(input as UpdateAssistantProfileInput));
     this.handle(A.delete, (input) => {
-      // The owner-facing management dialog removes only the registry entry, not stored data.
+      // The owner-facing button removes only the selected registry entry, never stored data.
       if(!input||typeof input!=="object"||(input as DeleteWorkAssistantInput).deleteData!==false)
         throw Error("请在主窗口确认移除助理并保留其本地资料。");
+      const requested=(input as DeleteWorkAssistantInput).assistantId;
+      if(typeof requested!=="string" || requested!==this.registry.getActiveAssistantId() || !this.instances.has(requested))
+        throw Error("当前助理已改变，请重新打开。");
       return this.deleteWorkAssistant(input as DeleteWorkAssistantInput);
     },true);
     this.handle(A.activeGet, () => this.registry.getActiveAssistantId());

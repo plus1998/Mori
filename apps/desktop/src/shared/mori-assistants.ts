@@ -40,6 +40,8 @@ export interface AssistantProfileSummary extends AssistantProfileRecord {
   feishuStatus?: ChannelConnectionState;
   hasWechatChannel?: boolean;
   pendingApprovalCount?: number;
+  /** Non-destructive removal is blocked while genuine work/approval/delivery remains unresolved. */
+  removalBlocked?: boolean;
 }
 
 export interface CreateWorkAssistantInput {

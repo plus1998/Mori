@@ -41,6 +41,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -116,6 +117,7 @@ import {
   MoriAssistantSidebar,
   MoriGazePortrait,
   MoriHeaderAssistantSwitcher,
+  MoriRemoveAssistantAction,
   type MoriSidebarTab,
 } from "./MoriAssistantDock";
 import type { MoriIconMood } from "./MoriIcon";
@@ -131,7 +133,6 @@ import { MoriOperatorOnboarding } from "./MoriOperatorOnboarding";
 import { MoriOperatorPolicyTab } from "./MoriOperatorPolicyTab";
 import { MoriOperatorProjectsTab } from "./MoriOperatorProjectsTab";
 import { MoriOperatorSetupWizard } from "./MoriOperatorSetupWizard";
-import { MoriOperatorWorkTrackerTab } from "./MoriOperatorWorkTrackerTab";
 import { MoriPersonalSetupWizard } from "./MoriPersonalSetupWizard";
 import { MoriPetSettings } from "./MoriPetSettings";
 import { MoriPetSprite } from "./MoriPetSprite";
@@ -142,7 +143,7 @@ import { WORK_ACTIONS, WORK_EVENTS, type WorkAction, type WorkEvent } from "../s
 import { shouldMarkTrayRead } from "./mori-tray-api";
 import { DEFAULT_MORI_PET } from "./mori-default-pet";
 import { moriOperatorUiText } from "./mori-ui-copy";
-import { assistantCustomizationGroups, customizationTitle, type MoriCustomizationTab, type MoriCustomizationLocation } from "./mori-assistant-customizations";
+import { assistantCustomizationGroups, customizationTitle, customizationDescription, type MoriCustomizationTab, type MoriCustomizationLocation } from "./mori-assistant-customizations";
 import { startPointerDragSession } from "./pointer-drag-session";
 import { APP_THEME_STORAGE_KEY, readStoredAppTheme, resolveAppTheme, subscribeToSystemTheme } from "./theme";
 import {
@@ -387,56 +388,54 @@ const cleanCustomizationForm: CustomizationFormState = { dirty: false, saving: f
 
 type AssistantGlobalSettings = "providers" | "computerUse" | "mcp";
 
-function AssistantManagement({activeId,onSwitch,onState}:{
-  activeId:string;onSwitch:(id:string,setup?:boolean)=>void;onState:(state:CustomizationFormState)=>void;
+function MoriAssistantRemovalDialog({assistant,onClose,onRemoved}:{
+  assistant:AssistantProfileSummary;onClose:()=>void;onRemoved:(activeAssistantId:string)=>void;
 }){
-  const {assistants,refreshRegistry}=useAssistantsRegistry();
-  const [creating,setCreating]=useState(false);
-  const [removing,setRemoving]=useState<string>();
+  const dialog=useRef<HTMLDialogElement>(null);
+  const busyRef=useRef(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
-  useEffect(()=>{onState({dirty:false,saving:busy});},[busy,onState]);
-  const remove=async(id:string)=>{
-    const item=assistants.find(a=>a.id===id);
-    if(!item||item.kind!=="work"||item.status==="running"||item.status==="waiting")return;
-    setBusy(true);setError("");
+  const titleId=useId(), descriptionId=useId();
+  useLayoutEffect(()=>{
+    const node=dialog.current;node?.showModal();
+    return ()=>{if(node?.open)node.close();};
+  },[]);
+  async function confirm(){
+    if(busyRef.current||assistant.kind!=="work")return;
+    busyRef.current=true;setBusy(true);setError("");
     try{
-      const latest=await desktopApi().moriAssistantsList();
-      const live=latest.find(a=>a.id===id);
-      if(!live||live.status==="running"||live.status==="waiting")throw Error("助理仍在运行或等待确认，暂不移除。");
-      const outcome=await desktopApi().moriAssistantsDelete({assistantId:id,deleteData:false});
-      setRemoving(undefined);
-      await refreshRegistry();
-      if(outcome.deleted&&activeId===id)onSwitch(outcome.activeAssistantId);
-    }catch(e){setError(e instanceof Error?e.message:String(e));}
-    finally{setBusy(false);}
-  };
-  return <section className="mori-customization-management">
-    <SettingsButton type="button" variant="primary" disabled={busy} onClick={()=>setCreating(true)}><Plus size={15}/>{moriOperatorUiText("新建工作助理")}</SettingsButton>
-    {creating?<NewWorkAssistant onClose={()=>setCreating(false)} onCreated={id=>{setCreating(false);void refreshRegistry();onSwitch(id,true);}}/>:null}
-    <p className="mori-muted">助理各自保留独立工作区与资料。切换不会改变其他助理的配置。</p>
-    {assistants.map(item=><div className="mori-customization-assistant-row" key={item.id}>
-      <MoriGazePortrait kind={item.kind} name={item.name} avatar={item.avatar} size={38} mood="idle" gazeTracking/>
-      <span className="mori-settings-grow"><strong>{item.name}</strong><small>{item.roleTitle|| (item.kind==="personal"?"个人助理":"工作助理")}</small></span>
-      <SettingsButton disabled={busy||activeId===item.id} type="button" onClick={()=>onSwitch(item.id)}>{activeId===item.id?"当前助理":"切换"}</SettingsButton>
-      {item.kind==="work"?<SettingsButton type="button" variant="ghost" disabled={busy||item.status==="running"||item.status==="waiting"} onClick={()=>setRemoving(item.id)}>移除</SettingsButton>:null}
-      {removing===item.id?<div role="alert" className="mori-customization-removal">
-        <span>将「{item.name}」从助理列表移除？本地资料不会删除。不会移除正在工作的助理。</span>
-        <SettingsButton disabled={busy} onClick={()=>setRemoving(undefined)}>取消</SettingsButton>
-        <SettingsButton variant="primary" disabled={busy} onClick={()=>void remove(item.id)}>确认移除</SettingsButton>
-      </div>:null}
-    </div>)}
+      const api=desktopApi();
+      const [list,active]=await Promise.all([api.moriAssistantsList(),api.moriAssistantsActiveGet()]);
+      const current=list.find(a=>a.id===assistant.id);
+      if(active!==assistant.id||!current||current.kind!=="work")throw Error(moriOperatorUiText("当前助理已改变，请重新打开。"));
+      if(current.removalBlocked!==false||current.status==="running"||current.status==="waiting"||(current.pendingApprovalCount??0)>0)
+        throw Error(moriOperatorUiText("仍有运行、排队、待确认或待核对的工作，暂不能移除。"));
+      const outcome=await api.moriAssistantsDelete({assistantId:assistant.id,deleteData:false});
+      if(!outcome.deleted)throw Error(moriOperatorUiText("未能移除助理，请重试。"));
+      onRemoved(outcome.activeAssistantId);
+    }catch(err){setError(err instanceof Error?err.message:String(err));}
+    finally{busyRef.current=false;setBusy(false);}
+  }
+  return createPortal(<dialog ref={dialog} className="mori-assistant-removal-dialog" role="alertdialog"
+    aria-labelledby={titleId} aria-describedby={descriptionId}
+    onCancel={event=>{event.preventDefault();if(!busyRef.current)onClose();}}>
+    <h2 id={titleId}>{moriOperatorUiText("移除助理")}</h2>
+    <p id={descriptionId}><strong>{assistant.name}</strong><br/>{moriOperatorUiText("仅从助理列表移除，本地资料不会删除。仍有未处理工作的助理不能移除。")}</p>
     {error?<p role="alert" className="mori-error">{error}</p>:null}
-  </section>;
+    <div className="mori-assistant-removal-actions">
+      <SettingsButton type="button" autoFocus disabled={busy} onClick={onClose}>{moriOperatorUiText("取消")}</SettingsButton>
+      <SettingsButton type="button" variant="danger" disabled={busy} onClick={()=>void confirm()}>{moriOperatorUiText("确认移除")}</SettingsButton>
+    </div>
+  </dialog>,document.body);
 }
 
-function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, onClose, onSwitchAssistant, onOpenAppSettings, onOpenSource }: {
+function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, onClose, removalAssistant, onRemoveAssistant, onOpenAppSettings }: {
   assistantId: string;
   assistantName: string;
   tab: MoriCustomizationLocation;
   onClose: () => void;
-  onSwitchAssistant?: ((id:string,setup?:boolean)=>void)|undefined;
-  onOpenSource?: ((id:string)=>Promise<void>)|undefined;
+  removalAssistant?: AssistantProfileSummary | undefined;
+  onRemoveAssistant?: (()=>void) | undefined;
   onOpenAppSettings?: ((section:AssistantGlobalSettings)=>void)|undefined;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -444,6 +443,8 @@ function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, 
   const [form, setForm] = useState(cleanCustomizationForm);
   const [confirm, setConfirm] = useState<{ tab?: MoriCustomizationLocation; global?:AssistantGlobalSettings } | null>(null);
   const title = moriOperatorUiText(customizationTitle(tab));
+  const description = customizationDescription(tab);
+  const descriptionId = useId();
   useLayoutEffect(() => {
     const node = dialog.current;
     node?.showModal();
@@ -462,12 +463,13 @@ function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, 
   };
   const isPersonal=assistantId===PERSONAL_ASSISTANT_ID;
   return createPortal(
-    <dialog ref={dialog} className="mori-customization-dialog" aria-label={title}
+    <dialog ref={dialog} className="mori-customization-dialog" aria-label={title} aria-describedby={description ? descriptionId : undefined}
       onCancel={(event) => { event.preventDefault(); if (confirm) setConfirm(null); else request(); }}>
       <header className="mori-customization-header">
-        <div><h2>{title}</h2><small>{assistantName}</small></div>
+        <div className="mori-customization-header-copy"><h2>{title}</h2><small>{assistantName}</small>
+          {description ? <p id={descriptionId} className="mori-customization-description">{moriOperatorUiText(description)}</p> : null}</div>
         <div className="mori-customization-header-actions">
-          {tab!=="directory"?<SettingsButton variant="ghost" type="button" disabled={form.saving} onClick={()=>request("directory")}>全部自定义</SettingsButton>:null}
+          {tab!=="directory"?<SettingsButton variant="ghost" type="button" disabled={form.saving} onClick={()=>request("directory")}>{moriOperatorUiText("全部自定义")}</SettingsButton>:null}
           <button type="button" className="mori-customization-close" disabled={form.saving}
             aria-label={moriOperatorUiText("关闭")} onClick={() => request()}><X size={18} aria-hidden /></button>
         </div>
@@ -475,18 +477,17 @@ function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, 
       <div className="mori-customization-content" inert={!!confirm}>
         {tab==="directory"?<div className="mori-customization-directory">
           {assistantCustomizationGroups(isPersonal).map(group=><section key={group.title}><h3>{moriOperatorUiText(group.title)}</h3>
-            {group.entries.filter(e=>e.id!=="manage"||onSwitchAssistant).map(({id,label,icon:Icon})=>
-              <button key={id} type="button" className="mori-sidebar-link" onClick={()=>request(id)}><Icon size={16}/><span>{moriOperatorUiText(label)}</span><ChevronRight size={14}/></button>)}
+            {group.entries.map(({id,label,icon:Icon})=>
+              <button key={id} type="button" className="mori-sidebar-link" onClick={()=>request(id)}><Icon size={16} aria-hidden="true"/><span>{moriOperatorUiText(label)}</span><ChevronRight size={14} aria-hidden="true"/></button>)}
           </section>)}
-        </div>:tab==="manage"&&onSwitchAssistant?<AssistantManagement activeId={assistantId} onState={setForm} onSwitch={onSwitchAssistant}/>:
-        tab==="manage"?<p>请在主窗口管理助理。</p>:<MoriAssistantSettingsPanel key={tab} assistantId={assistantId} modalTab={tab}
+          {removalAssistant && onRemoveAssistant ? <MoriRemoveAssistantAction assistant={removalAssistant} onRemove={onRemoveAssistant}/> : null}
+        </div>:<MoriAssistantSettingsPanel key={tab} assistantId={assistantId} modalTab={tab}
           onCustomizationFormState={setForm} onOpenCustomization={request}
-          {...(onOpenSource?{onOpenSource}:{})}
           {...(onOpenAppSettings?{onOpenAppSettings:(section:AssistantGlobalSettings)=>request(undefined,section)}:{})} />}
       </div>
       {confirm ? (
         <div className="mori-customization-discard" role="alert">
-          <p>{tab==="setup"?"离开快速引导？尚未保存的步骤不会生效。":moriOperatorUiText("有未保存的更改。要放弃这些更改吗？")}</p>
+          <p>{tab==="setup"?moriOperatorUiText("离开快速引导？尚未保存的步骤不会生效。"):moriOperatorUiText("有未保存的更改。要放弃这些更改吗？")}</p>
           <SettingsButton onClick={() => setConfirm(null)}>{moriOperatorUiText("继续编辑")}</SettingsButton>
           <SettingsButton variant="primary" onClick={() => proceed(confirm.tab,confirm.global)}>{moriOperatorUiText("放弃更改")}</SettingsButton>
         </div>
@@ -497,7 +498,6 @@ function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, 
 }
 
 const INDEPENDENT_SETTINGS_TABS = new Set<MoriCustomizationTab>([
-  "work_tracker",
   "work_rules",
   "memory",
   "knowledge",
@@ -512,13 +512,11 @@ function MoriAssistantSettingsPanel({
   onCustomizationFormState,
   onOpenCustomization,
   onOpenAppSettings,
-  onOpenSource,
 }: {
   assistantId: string;
-  modalTab: Exclude<MoriCustomizationTab,"manage">;
+  modalTab: MoriCustomizationTab;
   onCustomizationFormState: (state:CustomizationFormState)=>void;
   onOpenCustomization: (tab:MoriCustomizationLocation)=>void;
-  onOpenSource?: ((id:string)=>Promise<void>)|undefined;
   onOpenAppSettings?: ((section:AssistantGlobalSettings)=>void)|undefined;
 }) {
   const { t } = useTranslation();
@@ -756,7 +754,7 @@ function MoriAssistantSettingsPanel({
   return (
     <SettingsPage
       className="mori-settings is-customization"
-      title={customizationTitle(tab)}
+      title={moriOperatorUiText(customizationTitle(tab))}
       description={isPersonal?"个人助理专属设置":"工作助理专属设置"}
     >
       {wizardOpen ? (
@@ -767,7 +765,7 @@ function MoriAssistantSettingsPanel({
               <div className="mori-settings-actions">
                 <SettingsButton type="button" variant="primary" onClick={()=>openCustomization("directory")}>查看全部自定义</SettingsButton>
                 <SettingsButton type="button" variant="secondary" onClick={()=>openCustomization("feishu")}>配置飞书</SettingsButton>
-                <SettingsButton type="button" variant="secondary" onClick={()=>openCustomization("conversation")}>账号策略</SettingsButton>
+                <SettingsButton type="button" variant="secondary" onClick={()=>openCustomization("conversation")}>{moriOperatorUiText("启用与账号")}</SettingsButton>
               </div>
             </SettingsSection>
           ) : isPersonal ? (
@@ -943,7 +941,7 @@ function MoriAssistantSettingsPanel({
                     )}
                   </>
               ) : null}
-              {tab === "workspace" ? <SettingsSection className="mori-settings-section" title="工作区与本地项目">
+              {tab === "workspace" ? <SettingsSection className="mori-settings-section" title={moriOperatorUiText("工作区与本地项目")}>
                   <p className="mori-workspace-note">
                     <FolderOpen size={14} />
                     <span title={snapshot.workspacePath}>{snapshot.workspacePath}</span>
@@ -1354,7 +1352,7 @@ function MoriAssistantSettingsPanel({
                   onActivate={handleActivateWorkInSettings}
                 />
               ) : tab === "work_rules" && operatorSnapshot.workRules ? (
-                <SettingsSection className="mori-settings-section" title={moriOperatorUiText("事件自动化")}
+                <SettingsSection className="mori-settings-section" title={moriOperatorUiText("任务规则")}
                   description={moriOperatorUiText("规则从下一次事件生效。选择后立即保存。")}>
                   <SettingsGroup>
                     {(Object.keys(WORK_EVENTS) as WorkEvent[]).map(event => (
@@ -1371,17 +1369,6 @@ function MoriAssistantSettingsPanel({
                   </SettingsGroup>
                   {(error || operatorError) && <p role="alert" className="mori-error">{error || operatorError}</p>}
                 </SettingsSection>
-              ) : tab === "work_tracker" ? (
-                <MoriOperatorWorkTrackerTab
-                  assistantId={effectiveAssistantId}
-                  assistantKind={isPersonal ? "personal" : "work"}
-                  snapshot={operatorSnapshot}
-                  onReload={reloadOperator}
-                  {...(onOpenSource?{onSource:async (id:string)=>{
-                    setBusy(true);
-                    try{await onOpenSource(id);}finally{setBusy(false);}
-                  }}:{})}
-                />
               ) : tab === "memory" ? (
                 <MoriOperatorMemoryTab
                   onModalStateChange={setIndependentForm}
@@ -1562,6 +1549,8 @@ export function MoriAssistantPanel({
   const sidebarTab = navigation?.assistantId === activeAssistantId ? navigation.tab : "topics";
   const setSidebarTab = (tab: MoriSidebarTab) => setNavigation({ assistantId: activeAssistantId, tab });
   const [customization, setCustomization] = useState<{ assistantId: string; tab: MoriCustomizationLocation }>();
+  const [creatingAssistant,setCreatingAssistant]=useState(false);
+  const [removalTarget,setRemovalTarget]=useState<string>();
   const openCustomization = (tab: MoriCustomizationLocation) => {
     setSidebarTab("customize");
     if(!floating)onOpenCards?.();
@@ -1575,6 +1564,7 @@ export function MoriAssistantPanel({
     setNavigation(current => current?.assistantId === activeAssistantId ? current : undefined);
     setCustomization(current=>current?.assistantId===activeAssistantId?current:undefined);
     setHistoryTarget(current=>current?.assistantId===activeAssistantId?current:undefined);
+    setRemovalTarget(current=>current===activeAssistantId?current:undefined);
   }, [activeAssistantId]);
   const selectAssistant = useCallback(
     async (nextId: string) => {
@@ -1590,6 +1580,26 @@ export function MoriAssistantPanel({
     },
     [floating, activeAssistantId, onActiveAssistantChange],
   );
+
+  const openAssistantCreation=()=>setCreatingAssistant(true);
+  const openAssistantRemoval=()=>{
+    if(floating||!activeAssistantProfile||activeAssistantProfile.kind!=="work"||activeAssistantProfile.removalBlocked!==false)return;
+    setCustomization(undefined);
+    setRemovalTarget(activeAssistantId);
+  };
+  const createdAssistant=(id:string)=>{
+    setCreatingAssistant(false);
+    void refreshRegistry().then(()=>selectAssistant(id)).then(()=>{
+      setNavigation({assistantId:id,tab:"customize"});
+      onOpenCards?.();
+      setCustomization({assistantId:id,tab:"setup"});
+    });
+  };
+  const removedAssistant=(id:string)=>{
+    setRemovalTarget(undefined);
+    setCustomization(undefined);
+    void refreshRegistry().then(()=>selectAssistant(id));
+  };
 
   const { snapshot, error, setError, refresh } = useAssistant(true, activeAssistantId);
   const workspaceId = snapshot?.assistantId ?? PERSONAL_ASSISTANT_ID;
@@ -2711,7 +2721,7 @@ export function MoriAssistantPanel({
         <div className="mori-disabled-footer">
           <span>
             {isPersonalAssistant
-              ? "个人助理尚未启用，可通过快速引导或设置页完成配置。"
+              ? moriOperatorUiText("个人助理尚未启用，可在自定义的「快速引导」或「启用与账号」完成配置。")
               : `工作伙伴「${snapshot.settings.name || activeAssistantProfile?.name || "工作助理"}」尚未启用，可通过快速引导完成配置。`}
           </span>
           {hasFeedContent ? (
@@ -2919,16 +2929,7 @@ export function MoriAssistantPanel({
     <MoriCustomizationDialog key={customization.assistantId+customization.tab}
       assistantId={customization.assistantId} assistantName={snapshot?.settings.name??activeAssistantProfile?.name??"Mori"} tab={customization.tab}
       onClose={()=>{setCustomization(undefined);void refresh();void refreshRegistry();}}
-      {...(!floating?{onOpenSource:async(id:string)=>{
-        const history=await desktopApi().moriAssistantReadTopicSidebarHistory(activeAssistantId,id,"conversation");
-        setCustomization(undefined);
-        setHistoryTarget({assistantId:activeAssistantId,session:history.session});
-      },onSwitchAssistant:(id:string,setup?:boolean)=>{
-        setCustomization(undefined);
-        void refreshRegistry().then(()=>selectAssistant(id)).then(()=>{
-          if(setup){setNavigation({assistantId:id,tab:"customize"});onOpenCards?.();setCustomization({assistantId:id,tab:"setup"});}
-        });
-      }}:{})}
+      {...(!floating?{removalAssistant:activeAssistantProfile,onRemoveAssistant:openAssistantRemoval}:{})}
       {...(onOpenAppSettings?{onOpenAppSettings}:{})}
     />
   ):null;
@@ -3189,6 +3190,8 @@ export function MoriAssistantPanel({
     <>
       {customizationDialog}
       {historyDialog}
+      {creatingAssistant?<NewWorkAssistant onClose={()=>setCreatingAssistant(false)} onCreated={createdAssistant}/>:null}
+      {removalTarget===activeAssistantId&&activeAssistantProfile?.kind==="work"?<MoriAssistantRemovalDialog assistant={activeAssistantProfile} onClose={()=>setRemovalTarget(undefined)} onRemoved={removedAssistant}/>:null}
       {cardsTarget &&
         createPortal(
           <MoriAssistantSidebar
@@ -3209,6 +3212,7 @@ export function MoriAssistantPanel({
               form?.querySelector<HTMLElement>("input:not(:disabled),textarea:not(:disabled),button:not(:disabled)")?.focus();
             }}
             onOpenCustomization={openCustomization}
+            onRemoveAssistant={openAssistantRemoval}
           />,
           cardsTarget,
         )}
@@ -3225,6 +3229,7 @@ export function MoriAssistantPanel({
               activeAssistantId={activeAssistantId}
               activeMood={activeMood}
               onSelectAssistant={(id) => void selectAssistant(id)}
+              onCreateAssistant={openAssistantCreation}
               onOpenSidebar={() => {
                 if (onOpenCards) onOpenCards();
                 else openCustomization("directory");
@@ -3256,6 +3261,7 @@ export function MoriAssistantPanel({
                   assistants={dockAssistants}
                   activeAssistantId={activeAssistantId}
                   onSelectAssistant={(id) => void selectAssistant(id)}
+                  onCreateAssistant={openAssistantCreation}
                 />
               ) : null}
               <div className="codex-main-topbar-action-group" data-group="workspace">

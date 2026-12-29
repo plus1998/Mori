@@ -150,6 +150,22 @@
   white-space: nowrap;
 }
 
+.mori-add-assistant-placeholder {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 50%;
+  color: var(--text-muted);
+  background: var(--bg-main);
+}
+.mori-dock-add:hover .mori-add-assistant-placeholder,
+.mori-header-switcher-add:hover .mori-add-assistant-placeholder {
+  color: var(--text-primary);
+  border-color: var(--text-muted);
+}
+.mori-header-switcher-add .mori-add-assistant-placeholder { width: 26px; height: 26px; }
 .mori-header-switcher {
   display: inline-flex;
   align-items: center;
@@ -207,10 +223,21 @@
 .mori-codex-sidebar {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   gap: 14px;
   padding: 6px 10px 10px;
   min-height: 0;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-primary);
+}
+
+.mori-sidebar-header {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
+  gap: 14px;
 }
 
 .mori-sidebar-hero {
@@ -330,9 +357,20 @@
 .mori-sidebar-body {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
   gap: 16px;
-  padding: 2px 0 0;
+  padding: 2px 0 2px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--workspace-panel-scrollbar-thumb) transparent;
 }
+.mori-sidebar-body > * { flex: 0 0 auto; min-width: 0; }
+.mori-sidebar-body:focus-visible { outline: 1px solid var(--border-subtle); outline-offset: -1px; }
+
 
 .mori-sidebar-activity,
 .mori-sidebar-chat {
@@ -484,6 +522,21 @@
 .mori-sidebar-tab { padding-inline: 8px; }
 .mori-sidebar-customizations { display: flex; flex-direction: column; gap: 20px; }
 .mori-sidebar-customization { min-height: 36px; }
-.mori-sidebar-customization > span:first-of-type { flex: 1; min-width: 0; }
-.mori-sidebar-customization-state { font-size: 11px; color: var(--text-muted); }
+.mori-sidebar-customization > span:first-of-type { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mori-sidebar-customization-state { flex: none; font-size: 11px; color: var(--text-muted); }
+.mori-customization-remove { display: flex; flex-direction: column; gap: 5px; align-items: center; padding: 10px 3px 4px; border-top: 1px solid var(--border-subtle); }
+.mori-customization-remove-button {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--status-deny-text, #dc2626) 35%, transparent);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--status-deny-text, #dc2626);
+  cursor: pointer;
+  font: inherit;
+}
+.mori-customization-remove-button:not(:disabled):hover { background: color-mix(in srgb, var(--status-deny-text, #dc2626) 9%, transparent); }
+.mori-customization-remove-button:disabled { opacity: .5; cursor: not-allowed; }
+.mori-customization-remove small { font-size: 11px; color: var(--text-muted); text-align: center; line-height: 1.4; }
 .mori-customization-chevron { flex: none; color: var(--text-muted); }

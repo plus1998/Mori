@@ -458,7 +458,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
         </p>
         {isPersonal ? (
           <p className="mori-muted" style={{ margin: 0 }}>
-            {moriOperatorUiText("隐私说明：个人飞书仅响应你本人发来的私聊消息，所有群聊与陌生人私聊都会自动忽略。开启连接后，请在「成员与权限」中将你的飞书账号设为本人。")}
+            {moriOperatorUiText("隐私说明：个人飞书仅响应你本人发来的私聊消息，所有群聊与陌生人私聊都会自动忽略。开启连接后，请在「成员权限」中将你的飞书账号设为本人。")}
           </p>
         ) : null}
       </SettingsSection>

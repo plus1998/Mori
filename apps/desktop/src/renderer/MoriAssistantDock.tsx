@@ -1,11 +1,12 @@
 import { i18n } from "./i18n";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   Check,
   ChevronRight,
   MessageCircle,
   ListChecks,
   Pencil,
+  Plus,
   X,
 } from "lucide-react";
 import type { AssistantProfileSummary } from "../shared/mori-assistants";
@@ -33,6 +34,7 @@ import {
 import { MoriPetSprite } from "./MoriPetSprite";
 import { WorkPortrait } from "./WorkPortrait";
 import { MoriActivityItemDialog, MoriActivityPending } from "./MoriActivityPending";
+import { MoriFollowUps } from "./MoriFollowUps";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import "./mori-assistant-dock.css";
 
@@ -181,12 +183,14 @@ export function MoriAssistantDock({
   activeMood,
   onSelectAssistant,
   onOpenSidebar,
+  onCreateAssistant,
 }: {
   assistants: AssistantProfileSummary[];
   activeAssistantId: string;
   activeMood?: MoriIconMood;
   onSelectAssistant: (assistantId: string) => void;
   onOpenSidebar: () => void;
+  onCreateAssistant: () => void;
 }) {
   return (
     <nav className="mori-assistant-dock" aria-label={i18n.t("moriSidebar.switch")}>
@@ -226,6 +230,12 @@ export function MoriAssistantDock({
             </button>
           );
         })}
+        <button type="button" className="mori-dock-item mori-dock-add"
+          title={moriOperatorUiText("新建工作助理")} aria-label={moriOperatorUiText("新建工作助理")}
+          aria-haspopup="dialog" onClick={onCreateAssistant}>
+          <span className="mori-dock-figure"><span className="mori-add-assistant-placeholder"><Plus size={21} strokeWidth={1.8} aria-hidden="true"/></span></span>
+          <span className="mori-dock-pill">{moriOperatorUiText("新增")}</span>
+        </button>
       </div>
     </nav>
   );
@@ -235,13 +245,14 @@ export function MoriHeaderAssistantSwitcher({
   assistants,
   activeAssistantId,
   onSelectAssistant,
+  onCreateAssistant,
 }: {
   assistants: AssistantProfileSummary[];
   activeAssistantId: string;
   onSelectAssistant: (assistantId: string) => void;
+  onCreateAssistant: () => void;
 }) {
   const others = assistants.filter((item) => item.id !== activeAssistantId);
-  if (others.length === 0) return null;
 
   return (
     <nav className="mori-header-switcher" aria-label={i18n.t("moriSidebar.other")}>
@@ -269,14 +280,33 @@ export function MoriHeaderAssistantSwitcher({
           </span>
         </button>
       ))}
+      <button type="button" className="mori-header-switcher-item mori-header-switcher-add"
+        title={moriOperatorUiText("新建工作助理")} aria-label={moriOperatorUiText("新建工作助理")}
+        aria-haspopup="dialog" onClick={onCreateAssistant}>
+        <span className="mori-add-assistant-placeholder"><Plus size={16} strokeWidth={1.8} aria-hidden="true"/></span>
+      </button>
     </nav>
   );
 }
 
-export type MoriSidebarTab = "topics" | "customize";
+/** Always scoped to the assistant whose customization list is on screen. */
+export function MoriRemoveAssistantAction({assistant,onRemove}:{assistant:AssistantProfileSummary;onRemove:()=>void}) {
+  const personal=assistant.kind==="personal";
+  const blocked=personal || assistant.removalBlocked!==false || assistant.status==="running" || assistant.status==="waiting" || (assistant.pendingApprovalCount??0)>0;
+  const hint=personal ? "内置个人助理不可移除。" : blocked ? "仍有运行、排队、待确认或待核对的工作，暂不能移除。" : "仅从助理列表移除，本地资料会保留。";
+  const hintId=useId();
+  return <div className="mori-customization-remove">
+    <button type="button" className="mori-customization-remove-button" aria-haspopup="dialog" aria-describedby={hintId}
+      disabled={blocked} onClick={onRemove}>{moriOperatorUiText("移除")}</button>
+    <small id={hintId}>{moriOperatorUiText(hint)}</small>
+  </div>;
+}
+
+export type MoriSidebarTab = "topics" | "followups" | "customize";
 
 const SIDEBAR_TABS: ReadonlyArray<{ id: MoriSidebarTab; label: string }> = [
   { id: "topics", label: "活动" },
+  { id: "followups", label: "跟进" },
   { id: "customize", label: "自定义" },
 ];
 
@@ -394,6 +424,7 @@ export function MoriAssistantSidebar({
   pendingInput,
   onOpenPrimaryPending,
   onOpenCustomization,
+  onRemoveAssistant,
 }: {
   assistant: AssistantProfileSummary;
   isPersonal: boolean;
@@ -408,70 +439,78 @@ export function MoriAssistantSidebar({
   pendingInput?: MoriAssistantPendingInput | undefined;
   onOpenPrimaryPending:()=>void;
   onOpenCustomization: (tab: MoriCustomizationTab) => void;
+  onRemoveAssistant: () => void;
 }) {
 
+  const sidebarId = useId();
   return (
     <section className="mori-codex-sidebar" aria-label={i18n.t("moriSidebar.sidebar")}>
-      <div
-        className="mori-sidebar-hero"
-        title={onCollapseSidebar ? "点击收起侧边栏" : undefined}
-        onClick={() => onCollapseSidebar?.()}
-      >
-        <div className="mori-sidebar-hero-avatar">
-          <MoriGazePortrait
-            kind={assistant.kind}
-            name={assistant.name}
-            avatar={assistant.avatar}
-            size={68}
-            mood={mood}
-            gazeTracking
-          />
-          <button
-            type="button"
-            className="mori-sidebar-hero-edit"
-            title={i18n.t("moriSidebar.edit")}
-            aria-label={i18n.t("moriSidebar.edit")}
-            onClick={(event) => {
-              event.stopPropagation();
-              onCustomize();
-            }}
-          >
-            <Pencil size={13} strokeWidth={1.9} aria-hidden="true" />
-          </button>
-        </div>
-        <span className="mori-sidebar-hero-name">
-          <span>{assistant.name}</span>
-        </span>
-      </div>
-
-      <div className="mori-sidebar-tabs" role="tablist" aria-label={i18n.t("moriSidebar.nav")}>
-        {SIDEBAR_TABS.map((tab) => {
-          const selected = activeTab === tab.id;
-          return (
+      <header className="mori-sidebar-header">
+        <div
+          className="mori-sidebar-hero"
+          title={onCollapseSidebar ? "点击收起侧边栏" : undefined}
+          onClick={() => onCollapseSidebar?.()}
+        >
+          <div className="mori-sidebar-hero-avatar">
+            <MoriGazePortrait
+              kind={assistant.kind}
+              name={assistant.name}
+              avatar={assistant.avatar}
+              size={68}
+              mood={mood}
+              gazeTracking
+            />
             <button
-              key={tab.id}
               type="button"
-              role="tab"
-              aria-selected={selected}
-              className={`mori-sidebar-tab${selected ? " is-active" : ""}`}
-              onClick={() => onSelectTab(tab.id)}
+              className="mori-sidebar-hero-edit"
+              title={i18n.t("moriSidebar.edit")}
+              aria-label={i18n.t("moriSidebar.edit")}
+              onClick={(event) => {
+                event.stopPropagation();
+                onCustomize();
+              }}
             >
-              <span>{tab.id === "topics" ? i18n.t("moriSidebar.topics") : moriOperatorUiText(tab.label)}</span>
+              <Pencil size={13} strokeWidth={1.9} aria-hidden="true" />
             </button>
-          );
-        })}
-      </div>
+          </div>
+          <span className="mori-sidebar-hero-name">
+            <span>{assistant.name}</span>
+          </span>
+        </div>
 
-      <div className="mori-sidebar-body">
+        <div className="mori-sidebar-tabs" role="tablist" aria-label={i18n.t("moriSidebar.nav")}>
+          {SIDEBAR_TABS.map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`${sidebarId}-${tab.id}`}
+                aria-controls={`${sidebarId}-panel`}
+                aria-selected={selected}
+                className={`mori-sidebar-tab${selected ? " is-active" : ""}`}
+                onClick={() => onSelectTab(tab.id)}
+              >
+                <span>{tab.id === "topics" ? i18n.t("moriSidebar.topics") : moriOperatorUiText(tab.label)}</span>
+              </button>
+            );
+          })}
+        </div>
+      </header>
+      <div key={`${assistant.id}:${activeTab}`} className="mori-sidebar-body" role="tabpanel"
+        id={`${sidebarId}-panel`} aria-labelledby={`${sidebarId}-${activeTab}`} tabIndex={0}>
         {activeTab === "topics" ? (
           <MoriTopicSidebar key={assistant.id} assistantId={assistant.id}
             currentSessionId={currentSessionId} sessionBusy={sessionBusy}
             onOpenSession={onOpenTopicSession} pendingInput={pendingInput} onOpenPrimaryPending={onOpenPrimaryPending} />
+        ) : activeTab === "followups" ? (
+          <MoriFollowUps key={assistant.id} assistantId={assistant.id}/>
         ) : activeTab === "customize" ? (
           <div className="mori-sidebar-customizations" aria-label={moriOperatorUiText("自定义")}>
             {assistantCustomizationGroups(isPersonal).map(({ title, entries }) => (
               <div className="mori-sidebar-group" key={title}>
-                <div className="mori-sidebar-group-title">{moriOperatorUiText(title)}</div>
+                <div role="heading" aria-level={3} className="mori-sidebar-group-title">{moriOperatorUiText(title)}</div>
                 <div className="mori-sidebar-links">
                   {entries.map(({ id, label, icon: Icon }) => (
                     <button type="button" key={id} className="mori-sidebar-link mori-sidebar-customization"
@@ -486,6 +525,7 @@ export function MoriAssistantSidebar({
                 </div>
               </div>
             ))}
+            <MoriRemoveAssistantAction assistant={assistant} onRemove={onRemoveAssistant}/>
           </div>
         ) : null}
       </div>

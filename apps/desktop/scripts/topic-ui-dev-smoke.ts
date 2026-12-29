@@ -5,6 +5,7 @@
  * shared goal CAS and actual consumed native follow-up. No external hosts or accounts.
  */
 import { runCustomizationScenario } from "./topic-customization-dev-scenario";
+import { assertSidebarHeaderPinned } from "./topic-sidebar-scroll-dev-scenario";
 import { runNativeTopicScenario } from "./topic-native-dev-scenario";
 import {seedWorkGroupFixture,runWorkGroupScenario} from "./topic-work-group-dev-scenario";
 import { spawn } from "node:child_process";
@@ -417,7 +418,7 @@ try {
     const reopened=await openRealDesktop();
     const sidebar=reopened.locator(".mori-codex-sidebar");
     if(!await sidebar.isVisible())await reopened.getByRole("button",{name:"打开工作区卡片"}).click();
-    await expect(sidebar.getByRole("tab")).toHaveCount(2);
+    await expect(sidebar.getByRole("tab")).toHaveCount(3);
     await expect(sidebar.getByRole("tab",{name:"活动",exact:true})).toHaveAttribute("aria-selected","true");
     await expect(sidebar.getByRole("button",{name:"新建对话",exact:true})).toHaveCount(0);
     await expect(sidebar.getByRole("textbox",{name:"搜索活动或会话…"})).toHaveCount(0);
@@ -480,14 +481,29 @@ try {
     await expect(history.locator(".mori-topic-sidebar-toggle")).toHaveCount(24);
     const ordered=await history.locator(".mori-topic-sidebar-toggle strong").allTextContents();
     expect(ordered).toEqual(Array.from({length:24},(_,i)=>"旧活动 "+String(24-i).padStart(2,"0")));
-    await history.getByRole("button",{name:/旧活动 01/}).scrollIntoViewIfNeeded();
-    await expect(history.getByRole("button",{name:/旧活动 01/})).toBeInViewport();
-    const scrollProof=await history.getByRole("button",{name:/旧活动 01/}).evaluate(e=>{
-      let p=e.parentElement;while(p){if(p.scrollTop>0&&p.scrollHeight>p.clientHeight)return {scrollTop:p.scrollTop,scrollHeight:p.scrollHeight,clientHeight:p.clientHeight};p=p.parentElement;}return null;
-    });
-    expect(scrollProof).not.toBeNull();
-    await page.screenshot({path:path.join(root,"activity-older-scroll.png")});
+    const lastActivity=history.getByRole("button",{name:/旧活动 01/});
+    const testApp=app!;
+    const originalSize=await testApp.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.getContentSize());
+    const scrollProof=await assertSidebarHeaderPinned(page,lastActivity,root,"activity-older-scroll.png");
+    const fixedHeaderGeometry=[{size:originalSize,activity:scrollProof,customize:await (async()=>{
+      await sidebar.getByRole("tab",{name:"自定义",exact:true}).click();
+      return assertSidebarHeaderPinned(page,sidebar.locator(".mori-customization-remove"),root,"customization-pinned-normal.png");
+    })()}];
+    for(const size of [[1050,620],[540,620]]){
+      await testApp.evaluate(({BrowserWindow},size)=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.setContentSize(size[0]!,size[1]!),size);
+      await sleep(350);
+      await sidebar.getByRole("tab",{name:"活动",exact:true}).click();
+      const activity=await assertSidebarHeaderPinned(page,lastActivity,root,`activity-pinned-${size[0]}.png`);
+      await sidebar.getByRole("tab",{name:"自定义",exact:true}).click();
+      const customize=await assertSidebarHeaderPinned(page,sidebar.locator(".mori-customization-remove"),root,`customization-pinned-${size[0]}.png`);
+      fixedHeaderGeometry.push({size,activity,customize});
+    }
+    await testApp.evaluate(({BrowserWindow},size)=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.setContentSize(size[0]!,size[1]!),originalSize);
+    await sleep(350);
+    await sidebar.getByRole("tab",{name:"活动",exact:true}).click();
+    await expect.poll(()=>sidebar.locator(".mori-sidebar-body").evaluate(e=>e.scrollTop)).toBe(0);
     const pending=sidebar.getByRole("region",{name:"待处理",exact:true});
+    await fs.writeFile(path.join(root,"sidebar-fixed-header-reconciliation.json"),JSON.stringify(fixedHeaderGeometry,null,2));
     const beforePending=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
     const pendingFeed=await page.locator(".mori-messages").elementHandle();
     const pendingComposer=await page.locator(".mori-composer-wrap").elementHandle();

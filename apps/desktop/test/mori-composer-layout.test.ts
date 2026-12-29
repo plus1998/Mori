@@ -94,9 +94,16 @@ test("assistant settings live only in contextual dialogs; global settings and ex
   expect(css).not.toContain(".mori-settings-tabs");
   expect(dock).not.toContain("MoriIdentityModal");
   expect(mori).toContain('onCustomize={() => openCustomization("instructions")}');
-  for(const id of ["instructions","conversation","setup","manage","workspace","computer","desktop","collaboration","work_tracker",
+  for(const id of ["instructions","conversation","setup","workspace","computer","desktop","collaboration",
     "feishu","wechat","vault","knowledge","memory","skills","mcp","browser","policy","projects","members"])expect(registry).toContain(`id: "${id}"`);
   expect(mori).toContain('deleteData:false');
+  expect(mori).not.toContain("AssistantManagement");
+  expect(registry).not.toContain('id: "manage"');
+  expect(registry).not.toContain('id: "work_tracker"');
+  expect(dock).toContain("mori-dock-add");
+  expect(dock).toContain("MoriRemoveAssistantAction");
+  expect(dock).toContain("mori-sidebar-header");
+  expect(source("mori-assistant-dock.css")).toMatch(/\.mori-sidebar-body\s*\{[^}]*overflow-y:\s*auto;/s);
 });
 
 test("Mori skills search input overrides SettingsInput base padding to clear the search icon", () => {
@@ -131,10 +138,10 @@ test("inactive project conversation clears visibility and Electron drag regions 
   expect(css).not.toContain(".mori-work-nav");
 });
 
-test("assistant navigation has only the two live tabs and defaults to real activity on assistant change and tray link", () => {
+test("assistant navigation has only the three live tabs and defaults to real activity on assistant change and tray link", () => {
   const mori=source("MoriAssistant.tsx"), dock=source("MoriAssistantDock.tsx");
   const tabList=dock.match(/const SIDEBAR_TABS:[\s\S]*?= \[([\s\S]*?)\];/)![1]!;
-  expect([...tabList.matchAll(/id: "([^"]+)"/g)].map(x=>x[1])).toEqual(["topics","customize"]);
+  expect([...tabList.matchAll(/id: "([^"]+)"/g)].map(x=>x[1])).toEqual(["topics","followups","customize"]);
   expect(mori).toContain('navigation?.assistantId === activeAssistantId ? navigation.tab : "topics"');
   expect(mori).toContain('setNavigation({ assistantId: nextId, tab: "topics" })');
   expect(mori).toContain('setNavigation({ assistantId: activeAssistantId, tab: "topics" })');
@@ -150,9 +157,10 @@ test("assistant navigation has only the two live tabs and defaults to real activ
   expect(dock).not.toContain('activeTab === "home"');
   expect(source("mori-assistant-customizations.ts")).toContain('id: "work_rules"');
   expect(mori).toContain("moriOperatorSetWorkRule(effectiveAssistantId,event,next)");
-  expect(mori).toContain('moriAssistantReadTopicSidebarHistory(activeAssistantId,id,"conversation")');
+  expect(mori).toContain("moriAssistantReadTopicSidebarHistory");
   expect(mori).toContain("<MoriScheduledCards");
   expect(mori).toContain("<MoriTopicHistoryDialog");
   expect(dock).toContain("MoriActivityPending");
+  expect(dock).toContain("MoriFollowUps");
   expect(source("mori-assistant.css")).not.toContain(".mori-work-home");
 });
