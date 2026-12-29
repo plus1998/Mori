@@ -896,6 +896,15 @@ export class MoriTopicStore {
           ),
           "仍有未完成事项，不得归档话题",
         );
+      if (patch.lifecycle && patch.lifecycle !== "open")
+        assert(
+          !this.row(
+            "SELECT 1 FROM assistant_topic_share_grants WHERE (source_topic_id=? OR target_topic_id=?) AND revoked_at IS NULL AND state IN ('approved','unknown')",
+            id,
+            id,
+          ),
+          "仍有未送达或待核对的授权分享，不得归档话题",
+        );
       assert((patch.title ?? t.title).trim(), "话题标题不能为空");
       // Don't re-label a prior private summary under a different authority fingerprint.
       const same = t.summary_fingerprint === auth.contextFingerprint;
@@ -1908,7 +1917,7 @@ export class MoriTopicStore {
           item.spec_revision === input.expectedSpecRevision,
         "原事项权限或目标版本变化",
       );
-      this.topicRow(input.targetTopicId, b);
+      assert(this.topicRow(input.targetTopicId, b).lifecycle === "open", "目标话题已归档");
       const scope = this.getScope(b.scopeId);
       assert(
         scope &&
