@@ -282,3 +282,21 @@ test("T18 日常 IPC/组件不保留直发和分身设置；可选服务无旧�
   const { llmPrompt, systemOneQuestions, thresholds, ...light } = DEFAULT_OPERATOR_POLICY_BUNDLE;
   expect(validateOperatorPolicyBundle(light).ok).toBe(true);
 });
+
+test("F05 owner approval displays exact consent and group names; ambiguous, revoked, sent, unknown and failed do not offer a send", async () => {
+  const {TopicShareRows}=await import("../src/renderer/TopicShareApprovalPanel");
+  const base={candidateId:"opaque-candidate-never-displayed",sourceName:"周末项目",targetName:"出行群",sourceTopicName:"本周准备",
+    targetTopicName:"周六行程",itemName:"行程核对",summary:"周六 09:30 集合。\n仅此一段。",state:"ready" as const};
+  const render=(rows:import("../src/shared/assistant-topic-activity").TopicShareCandidate[], review?:typeof base)=>
+    renderLocalized(<TopicShareRows rows={rows} review={review} setReview={()=>{}} busy={false} notice="" submit={()=>{}}/>,"zh-CN");
+  const preview=render([base]);expect(preview).toContain("核对并分享摘要");expect(preview).not.toContain("确认分享此摘要");
+  for(const text of [base.sourceName,base.targetName,base.summary,base.itemName])expect(preview).toContain(text);
+  expect(preview).not.toContain(base.candidateId);
+  expect(render([base],base)).toContain("确认分享此摘要");
+  for(const changed of [{...base,summary:"其他正文"},{...base,targetName:"另一个群"},{...base,targetTopicName:"另一话题"}])
+    expect(render([changed],base)).not.toContain("确认分享此摘要");
+  for(const state of ["awaiting_target","ambiguous","sent","unknown","failed"] as const){
+    const html=render([{...base,state}],base);expect(html).not.toContain("确认分享此摘要");expect(html).not.toContain("核对并分享摘要");
+  }
+  expect(render([],base)).toBe("");
+});

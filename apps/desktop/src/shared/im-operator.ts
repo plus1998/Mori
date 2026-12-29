@@ -619,6 +619,8 @@ export const MORI_OPERATOR_CHANNELS = {
   publishPolicy: "mori-operator:publish-policy",
   rollbackPolicy: "mori-operator:rollback-policy",
   classifyMessage: "mori-operator:classify-message",
+  listTopicShareApprovals: "mori-operator:list-topic-share-approvals",
+  approveAndSendTopicShare: "mori-operator:approve-and-send-topic-share",
   listRequestCards: "mori-operator:list-request-cards",
   resolveRequestCard: "mori-operator:resolve-request-card",
   resolveDraftReply: "mori-operator:resolve-draft-reply",

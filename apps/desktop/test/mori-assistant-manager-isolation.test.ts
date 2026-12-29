@@ -83,6 +83,7 @@ function createTestManager(
   adapterHandles: Map<string, MockFeishuAdapterHandle>,
   botIdByAppId: Record<string, { openId: string; name: string }>,
   withProvider = false,
+  ownerDesktop: Pick<import("../src/main/mori-assistant-manager").MoriAssistantManagerDeps, "ipcMain"|"isOwnerDesktopFrame"> = {},
 ) {
   const convDb = new DatabaseSync(path.join(dataDir, "conversations.sqlite"));
   const conversations = new ConversationStore(convDb);
@@ -92,6 +93,7 @@ function createTestManager(
   mcpStore.initialize();
 
   const manager = new MoriAssistantManager({
+    ...ownerDesktop,
     dataDir,
     personalWorkspaceDir: path.join(dataDir, "personal-workspace"),
     mcpStore,
@@ -1227,4 +1229,31 @@ test("点击桌面提醒时个人助理会话优先在悬浮窗展示，工作�
     await manager.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test("F05 owner-only desktop share IPC refuses other frames and assistants, and forwards only the selected host candidate",async()=>{
+  const dataDir=makeTempDir("mori-topic-share-ui-");
+  const handlers=new Map<string,(e:unknown,...args:unknown[])=>unknown>();
+  const mainFrame={syntheticOwner:true};
+  const {manager}=createTestManager(dataDir,new Map(),{},true,{
+    isOwnerDesktopFrame:e=>e===mainFrame,
+    ipcMain:{handle:(k,cb)=>{handlers.set(k,cb)},removeHandler:k=>{handlers.delete(k)}}
+  });
+  try{
+    await manager.initialize();
+    const work=await manager.createWorkAssistant({name:"本地审批样本",templateId:"developer"});
+    const inst=manager.requireInstance(work.id);
+    await inst.service.saveSettings({...inst.service.settings,enabled:true,accountMode:"manual",agent:"codex",modelSource:"custom",providerId:"test",model:"synthetic"});
+    const O=(await import("../src/shared/im-operator")).MORI_OPERATOR_CHANNELS;
+    const list=handlers.get(O.listTopicShareApprovals)!, send=handlers.get(O.approveAndSendTopicShare)!;
+    await expect(Promise.resolve(list({},work.id))).rejects.toThrow("主窗口");
+    await expect(Promise.resolve(send({},"a".repeat(64),work.id))).rejects.toThrow("主窗口");
+    expect(await list(mainFrame,"personal")).toEqual([]);
+    await expect(Promise.resolve(send(mainFrame,"a".repeat(64),"personal"))).rejects.toThrow("分享授权");
+    manager.registry.setActiveAssistantId(work.id);
+    expect(await list(mainFrame,work.id)).toEqual([]);
+    await expect(Promise.resolve(send(mainFrame,{target:"另一个群",summary:"任意内容"},work.id))).rejects.toThrow("分享授权");
+    await expect(Promise.resolve(send(mainFrame,"a".repeat(64),work.id))).rejects.toThrow();
+    expect(inst.operator.store.listOutboxByStatus(["pending","sending","sent","failed","unknown"])).toHaveLength(0);
+  }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });

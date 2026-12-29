@@ -13057,6 +13057,10 @@ async function registerIpcHandlers(): Promise<void> {
   }
 
   moriAssistantManager = new MoriAssistantManager({
+    isOwnerDesktopFrame: (value) => {
+      const event=value as Electron.IpcMainInvokeEvent|undefined;
+      return !!event?.sender && event.sender === getMainWindow()?.webContents && event.senderFrame === event.sender.mainFrame;
+    },
     dataDir: app.getPath("userData"),
     personalWorkspaceDir: assistantWorkspacePath,
     mcpStore,

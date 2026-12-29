@@ -1,3 +1,4 @@
+import { TopicShareApprovalPanel } from "./TopicShareApprovalPanel";
 import { i18n } from "./i18n";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { CheckCircle2, ClipboardCheck, LoaderCircle, RefreshCw, Send, XCircle } from "lucide-react";
@@ -555,6 +556,8 @@ export function MoriOperatorApprovalsTab({
           <span>{notice}</span>
         </p>
       ) : null}
+
+      {assistantId ? <TopicShareApprovalPanel key={assistantId} assistantId={assistantId}/> : null}
 
       {/* Section 1: Pending Draft Replies */}
       <div

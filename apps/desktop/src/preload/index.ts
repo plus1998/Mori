@@ -501,6 +501,12 @@ const api = {
   moriOperatorClassifyMessage(text: string, assistantId?: string): Promise<import("../shared/assistant-topic-activity").JevClassification> {
     return ipcRenderer.invoke(MORI_OPERATOR.classifyMessage, text, assistantId);
   },
+  moriOperatorListTopicShareApprovals(assistantId: string):Promise<import("../shared/assistant-topic-activity").TopicShareCandidate[]> {
+    return ipcRenderer.invoke(MORI_OPERATOR.listTopicShareApprovals,assistantId);
+  },
+  moriOperatorApproveAndSendTopicShare(candidateId:string,assistantId:string):Promise<import("../shared/assistant-topic-activity").TopicShareSendResult> {
+    return ipcRenderer.invoke(MORI_OPERATOR.approveAndSendTopicShare,candidateId,assistantId);
+  },
   moriOperatorListRequestCards(limit?: number, assistantId?: string): Promise<RequestCardRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.listRequestCards, limit, assistantId); },
   moriOperatorResolveRequestCard(input: OperatorResolveRequestCardInput, assistantId?: string): Promise<RequestCardRecord> { return ipcRenderer.invoke(MORI_OPERATOR.resolveRequestCard, input, assistantId); },
   moriOperatorResolveDraftReply(input: OperatorResolveDraftReplyInput, assistantId?: string): Promise<DispatchJobRecord> { return ipcRenderer.invoke(MORI_OPERATOR.resolveDraftReply, input, assistantId); },

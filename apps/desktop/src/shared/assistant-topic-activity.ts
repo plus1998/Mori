@@ -135,3 +135,20 @@ export function validateTopicActivityCommand(value: unknown): TopicActivityComma
       : {}),
   };
 }
+
+/** Local owner approval view; source and destination are independently verified by the IM host. */
+export interface TopicShareCandidate {
+  candidateId: string;
+  sourceName: string;
+  targetName: string;
+  summary: string;
+  sourceTopicName: string;
+  itemName: string;
+  targetTopicName?: string;
+  state: "ready" | "awaiting_target" | "ambiguous" | "sent" | "unknown" | "failed";
+}
+export interface TopicShareSendResult {
+  sent: boolean;
+  messageId?: string;
+  state: string;
+}

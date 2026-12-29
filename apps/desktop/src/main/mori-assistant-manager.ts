@@ -119,6 +119,8 @@ export interface MoriAssistantManagerDeps {
   personalWorkspaceDir: string;
   mcpStore: McpStore;
   ipcMain?: OperatorIpcMainLike;
+  /** Sensitive, local-only owner operations must originate in the trusted main window's top frame. */
+  isOwnerDesktopFrame?: (event:unknown)=>boolean;
   /** Base deps shared across all assistant service instances (each instance gets its own isolated paths, vault, MCP gateway, codexHome, workspace). */
   createBaseAssistantDeps: () => Omit<
     MoriAssistantDeps,
@@ -1561,10 +1563,11 @@ export class MoriAssistantManager {
     this.instances.clear();
   }
 
-  private handle(channel: string, listener: (...args: unknown[]) => unknown): void {
+  private handle(channel: string, listener: (...args: unknown[]) => unknown, ownerDesktopOnly=false): void {
     if (!this.deps.ipcMain) return;
     this.deps.ipcMain.removeHandler(channel);
-    this.deps.ipcMain.handle(channel, async (_event, ...args) => {
+    this.deps.ipcMain.handle(channel, async (event, ...args) => {
+      if (ownerDesktopOnly && !this.deps.isOwnerDesktopFrame?.(event)) throw Error("只能在主窗口中操作。");
       await this.initialize();
       return listener(...args);
     });
@@ -1608,13 +1611,13 @@ export class MoriAssistantManager {
       if (typeof projectThreadId !== "string" || !projectThreadId || projectThreadId.length>256) return null;
       const inst=this.getInstance(this.registry.getActiveAssistantId());
       return inst?.service.getDesktopProjectTopicBinding(projectThreadId)?.view ?? null;
-    });
+    }, true);
     this.handle(M.reviseProjectTopicGoal, async (projectThreadId, value) => {
       if (typeof projectThreadId !== "string" || !projectThreadId || projectThreadId.length>256) throw Error("事项关联已改变，请重新打开。");
       const inst=this.getInstance(this.registry.getActiveAssistantId());
       if (!inst) throw Error("事项关联已改变，请重新打开。");
       await reviseBoundProjectGoal(inst.operator.store,inst.service,projectThreadId,value);
-    });
+    }, true);
     this.handle(M.topicActivity, (id, threadId) => {
       if (typeof id !== "string" || !id || typeof threadId !== "string" || !threadId) throw new Error("请选择助理和对话。");
       const {operator,service}=this.requireInstance(id);
@@ -1863,6 +1866,19 @@ export class MoriAssistantManager {
       if (typeof text !== "string" || !text.trim() || text.length > 8000) throw new Error("请输入一段简短的测试消息。");
       return op(id).classifyInboundJev(text.trim());
     });
+    const activeShareHost=(assistantId:unknown)=>{
+      if (typeof assistantId!=="string" || !assistantId || assistantId!==this.registry.getActiveAssistantId()) return;
+      const inst=this.getInstance(assistantId);
+      return inst?.kind==="work" && inst.service.settings.enabled ? inst.operator : undefined;
+    };
+    this.handle(O.listTopicShareApprovals,(assistantId)=>{
+      return activeShareHost(assistantId)?.listTopicShareApprovals() ?? [];
+    }, true);
+    this.handle(O.approveAndSendTopicShare,(candidateId,assistantId)=>{
+      const host=activeShareHost(assistantId);
+      if(!host || typeof candidateId!=="string" || !/^[a-f0-9]{64}$/.test(candidateId)) throw Error("分享授权已改变，请重新核对。");
+      return host.approveAndSendTopicShare(candidateId);
+    }, true);
     this.handle(O.listRequestCards, (limit?: unknown, assistantId?: unknown) =>
       op(assistantId).store.listRequestCards(typeof limit === "number" ? limit : 100),
     );
