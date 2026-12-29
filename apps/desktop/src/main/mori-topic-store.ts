@@ -138,7 +138,7 @@ export class MoriTopicStore {
           topic_id TEXT NOT NULL REFERENCES assistant_topics(id),
           source_key TEXT NOT NULL,origin_principal_id TEXT NOT NULL,origin_authority_version TEXT NOT NULL,
           target_principal_id TEXT NOT NULL,target_authority_version TEXT NOT NULL,target_context_fingerprint TEXT NOT NULL,
-          created_at TEXT NOT NULL,PRIMARY KEY(topic_id,source_key,target_principal_id)
+          created_at TEXT NOT NULL,revoked_at TEXT,PRIMARY KEY(topic_id,source_key,target_principal_id)
         );
         CREATE TABLE IF NOT EXISTS assistant_topic_share_grants (
           id TEXT PRIMARY KEY,source_scope_id TEXT NOT NULL REFERENCES assistant_conversation_scopes(id),
@@ -165,6 +165,7 @@ export class MoriTopicStore {
           created_at TEXT NOT NULL, PRIMARY KEY(legacy_kind,legacy_id)
         );`);
       this.addColumn("assistant_message_bindings", "context_fingerprint", "TEXT");
+      this.addColumn("assistant_topic_group_grants", "revoked_at", "TEXT");
       this.addColumn("assistant_work_items", "topic_id", "TEXT REFERENCES assistant_topics(id)");
       this.addColumn("assistant_work_items", "spec_revision", "INTEGER NOT NULL DEFAULT 1");
       this.addColumn("assistant_work_items", "topic_business_state", "TEXT NOT NULL DEFAULT 'open'");
@@ -586,7 +587,7 @@ export class MoriTopicStore {
       return true;
     return Boolean(
       this.row(
-        `SELECT 1 FROM assistant_topic_group_grants g JOIN assistant_scope_principals origin ON origin.scope_id=? AND origin.principal_id=g.origin_principal_id AND origin.authority_version=g.origin_authority_version WHERE g.topic_id=? AND g.target_principal_id=? AND g.target_authority_version=? AND g.target_context_fingerprint=?`,
+        `SELECT 1 FROM assistant_topic_group_grants g JOIN assistant_scope_principals origin ON origin.scope_id=? AND origin.principal_id=g.origin_principal_id AND origin.authority_version=g.origin_authority_version WHERE g.topic_id=? AND g.target_principal_id=? AND g.target_authority_version=? AND g.target_context_fingerprint=? AND g.revoked_at IS NULL`,
         row.scope_id,
         row.id,
         auth.principalId,
@@ -625,6 +626,15 @@ export class MoriTopicStore {
         targetAuth.scopeId,
       );
       if (!topic || topic.lifecycle !== "open") return;
+      if (
+        this.row(
+          "SELECT 1 FROM assistant_topic_group_grants WHERE topic_id=? AND source_key=? AND target_principal_id=? AND revoked_at IS NOT NULL",
+          topicId,
+          sourceKey,
+          targetAuth.principalId,
+        )
+      )
+        return;
       if (origin.principal_id !== targetAuth.principalId)
         this.run(
           `INSERT INTO assistant_topic_group_grants(topic_id,source_key,origin_principal_id,origin_authority_version,target_principal_id,target_authority_version,target_context_fingerprint,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(topic_id,source_key,target_principal_id) DO UPDATE SET origin_authority_version=excluded.origin_authority_version,target_authority_version=excluded.target_authority_version,target_context_fingerprint=excluded.target_context_fingerprint`,
@@ -639,6 +649,18 @@ export class MoriTopicStore {
         );
       return this.getTopic(topicId, targetAuth);
     });
+  }
+  /** Trusted recall of the actual original group source only. Preserve grant audit
+   * and all work/effects created by the other authorized participant. */
+  revokeTopicGroupReference(sourceKey: string): number {
+    if (!sourceKey) return 0;
+    return Number(
+      this.run(
+        "UPDATE assistant_topic_group_grants SET revoked_at=COALESCE(revoked_at,?) WHERE source_key=? AND revoked_at IS NULL",
+        stamp(),
+        sourceKey,
+      ).changes,
+    );
   }
   private topicRow(id: string, auth: TopicAuthority): Row {
     const row = this.row("SELECT * FROM assistant_topics WHERE id=?", id);
@@ -1823,13 +1845,15 @@ export class MoriTopicStore {
   revokeTopicSharesByApprovalRef(ref: string): number {
     if (!ref) return 0;
     const now = stamp();
-    return this.run(
-      "UPDATE assistant_topic_share_grants SET revoked_at=COALESCE(revoked_at,?),updated_at=? WHERE revoked_at IS NULL AND (source_approval_ref=? OR target_approval_ref=?)",
-      now,
-      now,
-      ref,
-      ref,
-    ).changes;
+    return Number(
+      this.run(
+        "UPDATE assistant_topic_share_grants SET revoked_at=COALESCE(revoked_at,?),updated_at=? WHERE revoked_at IS NULL AND (source_approval_ref=? OR target_approval_ref=?)",
+        now,
+        now,
+        ref,
+        ref,
+      ).changes,
+    );
   }
   revokeTopicShare(id: string, actor: TopicAuthority): void {
     const g = this.candidateTopicShare(id);
