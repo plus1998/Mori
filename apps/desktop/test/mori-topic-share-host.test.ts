@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { DEFAULT_FEISHU_CHANNEL_ID,OperatorHost } from "../src/main/operator-host";
 import { FEISHU_CAPABILITIES } from "../src/main/feishu-im-adapter";
 import type { IMChannelAdapter,NormalizedInboundMessage,ChannelAddress } from "../src/shared/im-channel";
+import type { PreparedAssistantSession } from "../src/main/mori-assistant-session";
 import type { TopicAuthority } from "../src/shared/mori-topic";
 
 describe("scoped topic publication host",()=>{
@@ -91,5 +92,78 @@ describe("scoped topic publication host",()=>{
       expect(host.store.topics.listTopicSharedSummaries(topicB.id,authB,a=>host.verifyTopicAuthority(a))).toEqual([]);
       expect(sent).toHaveLength(1);
     }finally{release();await host.close();rmSync(temp,{recursive:true,force:true});}
+  });
+  test("same-group verified human quote exposes only B's scoped own-item recording tool, never A's evidence",async()=>{
+    const temp=mkdtempSync(join(tmpdir(),"mori-group-topic-fixture-"));
+    const channelId=DEFAULT_FEISHU_CHANNEL_ID;
+    let sent=0,toolCalls=0,rejectedWrongArgs=0,deniedOtherScope=0;
+    const prompts:string[]=[];
+    const adapter:IMChannelAdapter={id:channelId,platform:"feishu",capabilities:FEISHU_CAPABILITIES,start:async()=>{},stop:async()=>{},
+      getStatus:()=>({channelId,platform:"feishu",state:"connected"}),sendText:async()=>({messageId:"out-"+(++sent)}),
+      readInboundMessage:async(id)=>({messageId:id,messageType:"text",text:"A在群中公开的请求",attachments:[]})};
+    const prepare=async():Promise<PreparedAssistantSession>=>({
+      binding:"configured-runtime",settings:{agent:"codex"} as never,current:()=>true,
+      create:async deps=>({
+        openThread:async()=> "restricted-native",
+        close:async()=>{},cancel:async()=>{},
+        send:async(prompt)=>{
+          prompts.push(String(prompt));
+          expect(deps.tools.some(t=>t.name==="mori_start_task")).toBe(false);
+          if(deps.tools.some(t=>t.name==="record_topic_item")){
+            try{await deps.callTool("record_topic_item",{title:"B的跟进",topicId:"invented-owner-topic"});}catch{rejectedWrongArgs++;}
+            const result=await deps.callTool("record_topic_item",{title:"核对B自己的事项"});
+            expect(result).toEqual({recorded:true,title:"核对B自己的事项"});
+            toolCalls++;
+          }else{
+            try{await deps.callTool("record_topic_item",{title:"越权记录"});}catch{deniedOtherScope++;}
+          }
+          deps.onText("answer","已核对当前请求。",true);
+        },
+      }),
+    });
+    const host=new OperatorHost({assistantId:"work",assistantKind:"work",dbPath:join(temp,"store.sqlite"),dataDir:temp,
+      colleagueHome:join(temp,"restricted"),prepareColleagueSession:prepare,
+      desktopProjects:()=>[],secretCodec:{isAvailable:()=>true,encrypt:s=>s,decrypt:s=>s},
+      broadcastChanged:()=>{},createFeishuAdapter:()=>adapter,runOwnerOperator:async()=>""});
+    const message=(id:string,chatId:string,sender:string,text:string,parentId?:string):NormalizedInboundMessage=>({
+      platform:"feishu",senderType:"user",channelId,platformEventId:"event-"+id,platformMessageId:id,
+      senderPlatformId:sender,mentionedBot:true,text,occurredAt:new Date().toISOString(),attachments:[],
+      rawMeta:{...(parentId?{parentId}:{})},address:{platform:"feishu",channelId,chatId,chatType:"group",threadKey:"main",replyToMessageId:id}});
+    const wait=async(check:()=>boolean)=>{for(let i=0;i<160&&!check();i++)await new Promise(r=>setTimeout(r,5));expect(check()).toBe(true);};
+    try{
+      await host.saveFeishuChannel({config:{appId:"fixture",domain:"feishu",processingMode:"active",groupScopeMode:"allowlist",
+        allowedChatIds:["group-a","group-b"],directMessageMode:"owner_only",groupRequireMention:true},appSecret:"fixture"});
+      await host.toggleChannel({channelId,enabled:true});
+      host.store.upsertSyncedMembers(channelId,"feishu",[{platformUserId:"A",rawName:"A",isExternalTenant:false,sourceChatIds:["group-a","group-b"]},
+        {platformUserId:"B",rawName:"B",isExternalTenant:false,sourceChatIds:["group-a","group-b"]}]);
+      const a=host.bindOwnerIdentity({channelId,platformUserId:"A"});
+      const b=host.store.findPrincipalByIdentity(channelId,"B")!;
+      const original=message("root-a","group-a","A","A群公开请求");
+      const authA=host.topicAuthority(original,a);
+      const root=host.store.stageInbound(original,{platform:"feishu",channelId,targetId:"work",sourceId:original.platformMessageId,
+        scopeId:authA.scopeId,principalId:a.id,authorityVersion:authA.authorityVersion});
+      const topic=host.store.topics.createTopic({scopeId:authA.scopeId,title:"A私密名称",summary:"A绝不共享摘要",auth:authA,sourceKey:root.key,actionKey:"topic"});
+      host.store.topics.bindSession({topicId:topic.id,auth:authA,threadId:"private-a"});
+      host.store.createTopicWorkItem({topicId:topic.id,title:"A私密事项",objective:"A绝不共享材料",auth:authA,sourceKey:root.key,actionKey:"item"});
+      const bRequest=message("root-b","group-a","B","请记录我自己的后续核对事项","root-a");
+      await host.handleInboundMessage(bRequest);
+      await wait(()=>toolCalls===1&&sent>=1);
+      const authB=host.topicAuthority(bRequest,b);
+      const linked=host.store.topics.getTopic(topic.id,authB);
+      expect(linked.title).toBe("已关联话题");expect(linked.summary).toBe("");
+      const own=host.store.topics.listWorkItems(topic.id,authB);
+      expect(own.map(item=>item.title)).toEqual(["核对B自己的事项"]);
+      expect(own[0]?.objective).toBe(bRequest.text);
+      expect(prompts.join(" ")).not.toContain("A绝不共享");
+      expect(rejectedWrongArgs).toBe(1);
+      await host.handleInboundMessage(message("wrong-group","group-b","B","请记录跨群事项","root-a"));
+      await wait(()=>deniedOtherScope===1);
+      expect(toolCalls).toBe(1);
+      await host.handleInboundRecall({platform:"feishu",channelId,platformMessageId:"root-a",chatId:"group-a",occurredAt:new Date().toISOString()});
+      await host.handleInboundMessage(message("revoked-quote","group-a","B","再试一下","root-a"));
+      await wait(()=>deniedOtherScope===2);
+      expect(toolCalls).toBe(1);
+      expect(host.store.topics.getCurrentWorkItem(own[0]!.id,authB)?.objective).toBe(bRequest.text);
+    }finally{await host.close();rmSync(temp,{recursive:true,force:true});}
   });
 });

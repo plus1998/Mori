@@ -4405,7 +4405,10 @@ export class OperatorHost {
     const existing=matches && this.store.inbox.getBySourceRef(matches.id);
     this.store.inbox.recall({platform:recall.platform,channelId:recall.channelId,targetId:this.assistantId,
       sourceId:recall.platformMessageId},recall.chatId,existing?[existing.scopeId]:undefined);
-    if(existing)this.store.topics.revokeTopicSharesByApprovalRef(existing.key);
+    if(existing){
+      this.store.topics.revokeTopicSharesByApprovalRef(existing.key);
+      this.store.topics.revokeTopicGroupReference(existing.key);
+    }
     this.notifyChanged();
   }
   private recoverPendingInbound():void {
@@ -5730,8 +5733,30 @@ export class OperatorHost {
     if (this.deps.colleagueHome) {
       if (!this.deps.prepareColleagueSession) throw new Error("工作助理会话入口尚未接入");
       const key = colleagueScope(input.message, input.principal);
+      const auth=this.topicAuthority(input.message,input.principal);
+      const groupTopic=input.principal.role!=="guest"?this.grantTopicForVerifiedGroupQuote(input.message,auth):undefined;
+      const ownReceipt=this.store.inbox.getBySourceRef(input.batch.eventIds[0]??"");
+      const recordOwnTopicItem=(title:string)=>{
+        if(!groupTopic||!ownReceipt||!this.verifyTopicAuthority(auth)||
+          /\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|action|lease|smsg|worker)_[a-f\d-]{12,})\b/i.test(title))
+          throw new Error("原同群事项授权或自然标题无效。");
+        const current=this.store.inbox.get(ownReceipt.key);
+        const live=this.grantTopicForVerifiedGroupQuote(input.message,auth);
+        const event=current&&this.store.inboundEvent(current.sourceRef);
+        const scope=this.store.topics.getScope(auth.scopeId);
+        if(!current||!event||!scope||live?.id!==groupTopic.id||current.principalId!==auth.principalId||
+          current.scopeId!==auth.scopeId||current.authorityVersion!==auth.authorityVersion||
+          current.recalledAt!==undefined||["rejected","cancelled","unknown"].includes(current.state)||!event.textContent.trim())
+          throw new Error("原群引用或记录权限已撤销。");
+        const created=this.store.createTopicWorkItem({topicId:live.id,title,objective:event.textContent.trim(),
+          auth,sourceKey:current.key,actionKey:"record-own-group-topic-request",
+          reply:{requestRef:current.key,address:{platform:"feishu",channelId:event.channelId,chatId:event.chatId,
+            threadKey:scope.threadKey,replyToMessageId:event.platformMessageId,replyInThread:scope.threadKey!=="main"}}});
+        return {recorded:true as const,title:created.title};
+      };
       return runColleagueAgent({
         ...input, home: this.deps.colleagueHome, store: this.store, knowledge: this.knowledge, memory: this.memory,
+        ...(groupTopic&&ownReceipt?{ownTopicItem:{contextKey:groupTopic.id,record:recordOwnTopicItem}}:{}),
         session: await this.deps.prepareColleagueSession(),
         collect: receive => {
           this.colleagueInputs.set(key, { batch: input.batch, receive });

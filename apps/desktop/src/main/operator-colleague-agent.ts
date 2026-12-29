@@ -32,6 +32,8 @@ interface ColleagueInput {
   downloadFile(id: string, key: string, options: InboundFileDownloadOptions): Promise<DownloadedInboundFile>;
   enabled(): boolean;
   collect?: (receive: (message: NormalizedInboundMessage) => void) => () => void;
+  /** Fixed verified same-group Topic, never writable by caller-supplied IDs. */
+  ownTopicItem?: {contextKey:string;record:(title:string)=>{recorded:true;title:string}};
   signal: AbortSignal;
 }
 
@@ -81,7 +83,7 @@ export async function runColleagueAgent(input: ColleagueInput): Promise<Receptio
   const scope = { channelId: batch.channelId, chatId: batch.chatId, chatType: batch.chatType, sender: message.senderPlatformId,
     topic: message.address.inThread ? batch.threadKey : "", before: batch.createdAt, mentioned: message.mentionedBot };
   const key = createHash("sha256").update(JSON.stringify([colleagueScope(message, principal),
-    permissions(principal), session.binding])).digest("hex");
+    permissions(principal), session.binding,input.ownTopicItem?.contextKey??"ordinary"])).digest("hex");
   const home = path.join(input.home, key);
   // A sandbox lives for one batch. Rebuild context from currently visible history on the next batch.
   const ephemeral = session.settings.agent === "antigravity" || session.settings.agent === "grok";
@@ -201,6 +203,7 @@ export async function runColleagueAgent(input: ColleagueInput): Promise<Receptio
     "需要历史或资料时主动用工具检索。没有证据就说明缺口。只输出可直接发到当前聊天的答复，不泄露内部标识。",
     principal.role === "guest" ? "访客不能申请项目操作，不承诺执行。"
       : "项目排查和变更需要通过对应工具申请，不能自行执行。根据 requests 查审批与执行状态，避免重复申请。其他受限操作只输出 OWNER_CONFIRM: 加具体待确认事项。绝不能声称已执行未完成的操作。",
+    ...(input.ownTopicItem?["当前明确引用了本群已有话题。只在当前发言人明确要求记录一个自己的新跟进事项时调用 record_topic_item；不获取或修改其他发言人的事项、验收结果、私有概要，记录并不代表执行。"]:[]),
     input.policy.operatorGuidance.externalToneInstructions,
   ].join("\n");
   let file: string | undefined;
@@ -208,11 +211,21 @@ export async function runColleagueAgent(input: ColleagueInput): Promise<Receptio
   const runtime = await session.create({
     assistantKind: "work",
     restricted: { instructions, verify },
-    cwd: workspace, tools: principal.role === "guest" ? tools.filter(t => !t.name.startsWith("request_")) : tools,
+    cwd: workspace, tools: [
+      ...(principal.role === "guest" ? tools.filter(t => !t.name.startsWith("request_")) : tools),
+      ...(input.ownTopicItem&&principal.role!=="guest"?[tool("record_topic_item","将当前发言人明确请求的新跟进事项登记在原群已关联话题中，仅记录自己的请求。不会执行、修改原话题他人事项或外发材料。","title")]:[]),
+    ],
     onText(_id, text, final) { if (final) answer = text.trim(); }, onActivity() {},
     async callTool(name, args) {
       verify();
       if (++calls > 12) throw new Error("本轮工具调用次数已达上限");
+      if(name==="record_topic_item"){
+        if(!input.ownTopicItem||principal.role==="guest"||Object.keys(args).length!==1||
+          typeof args.title!=="string"||!args.title.trim()||args.title.length>100)
+          throw new Error("当前请求没有已核验的同群事项记录权限或参数无效。");
+        const result=input.ownTopicItem.record(args.title.trim());
+        verify();return result;
+      }
       if (name === "download_file") {
         const messageId = typeof args.messageId === "string" ? args.messageId.trim() : "";
         const fileKey = typeof args.fileKey === "string" ? args.fileKey.trim() : "";
