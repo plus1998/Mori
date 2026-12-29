@@ -13,7 +13,7 @@ import { EXECUTION_LABELS, WORK_ACTIONS, isWorkEvent, type WorkExecution, type W
 import { randomUUID } from "node:crypto";
 import { MoriTopicStore } from "./mori-topic-store";
 import { backupBeforeTopicUpgrade } from "./mori-topic-migration";
-import type { TopicAuthority, TopicWorkItem } from "../shared/mori-topic";
+import type { TopicAuthority, TopicReplyAddress, TopicWorkItem } from "../shared/mori-topic";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -3952,9 +3952,9 @@ export class OperatorStore {
     return rows.map((row) => this.mapWorkItemRow(row));
   }
 
-  createTopicWorkItem(input: {topicId:string;title:string;objective:string;auth:TopicAuthority;sourceKey:string;actionKey:string}): TopicWorkItem {
+  createTopicWorkItem(input: {topicId:string;title:string;objective:string;auth:TopicAuthority;sourceKey:string;actionKey:string;reply?:{requestRef:string;address:TopicReplyAddress}}): TopicWorkItem {
     return this.transaction(()=>{
-      const action=this.topics.commitAction({sourceKey:input.sourceKey,actionKey:input.actionKey,scopeId:input.auth.scopeId,topicId:input.topicId,intent:"create_work",targetRef:input.topicId,payload:{title:input.title,objective:input.objective},auth:input.auth});
+      const action=this.topics.commitAction({sourceKey:input.sourceKey,actionKey:input.actionKey,scopeId:input.auth.scopeId,topicId:input.topicId,intent:"create_work",targetRef:input.topicId,payload:{title:input.title,objective:input.objective,reply:input.reply??null},auth:input.auth});
       if(action.status==="committed"){
         const id=(action.receipt as {itemId?:string}|undefined)?.itemId;
         const known=this.topics.listWorkItems(input.topicId,input.auth).find(item=>item.id===id);
@@ -3963,6 +3963,7 @@ export class OperatorStore {
       if(action.status!=="prepared")throw new Error("事项创建意图未确认");
       const item=this.saveWorkItem({title:input.title,objective:input.objective,visibilityScope:input.auth.isOwner?"owner_only":"external_safe"});
       const scoped=this.topics.bindWorkItem({topicId:input.topicId,itemId:item.id,auth:input.auth});
+      if(input.reply)this.topics.subscribeReply({topicId:input.topicId,itemId:item.id,requestRef:input.reply.requestRef,address:input.reply.address,auth:input.auth});
       this.topics.settleAction(action.id,"committed",{itemId:item.id});
       return scoped;
     });
