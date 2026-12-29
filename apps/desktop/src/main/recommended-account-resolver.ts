@@ -88,7 +88,7 @@ export interface RecommendedAccountSelector {
 
 // Share reservations across overlapping allocations (assistant, operator, and
 // Multi-Agents). Back-to-back calls after an earlier batch completes start fresh
-// with weekly reset order unless the caller passes explicit active burst loads.
+// with quota ranking unless the caller passes explicit active burst loads.
 export function createRecommendedAccountSelector(): RecommendedAccountSelector {
   let batch: { until: number; pending: number; loads: BatchLoads } | undefined;
   const withBatch = async <T>(now: number, run: (loads: BatchLoads) => Promise<T>): Promise<T> => {
@@ -204,7 +204,7 @@ export async function recommendAntigravityAccount(
 /**
  * Resolves a recommended account using strict tiered provider priority.
  * Tier N is only probed when all accounts in tiers 0..N-1 are unavailable, blocked, or incompatible.
- * An existing thread checks its own binding first. New selections use weekly reset order.
+ * An existing thread checks its own binding first. New selections use the shared quota ranking.
  */
 export async function selectRecommendedAccount(
   policy: RecommendedAccountPolicy,

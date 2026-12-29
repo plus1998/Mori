@@ -221,7 +221,7 @@ test("many Grok candidates do not launch model discovery until eligible for sele
   expect(catalogs).toEqual(["0", "1"]);
 });
 
-test("manual dispatch candidates respect non-renewing Codex subscriptions without overriding an explicit account", async () => {
+test("manual dispatch prioritizes the earliest Codex billing date without overriding an explicit account", async () => {
   const candidates: OperatorDispatchDefaults = {
     coreKind: "codex", providerId: "openai", modelId: "gpt", accountId: "ample", bashReviewMode: "auto",
     additionalCandidates: [{ coreKind: "codex", providerId: "openai", modelId: "gpt", accountId: "ending" }],
@@ -232,7 +232,7 @@ test("manual dispatch candidates respect non-renewing Codex subscriptions withou
     checkRoute: () => {},
     codex: async id => ({
       quota: codex(id === "ample" ? 90 : 15, 95),
-      subscription: { status: "available", activeUntil: new Date(early).toISOString(), willRenew: id !== "ending" },
+      subscription: { status: "available", activeUntil: new Date(id === "ending" ? early : late).toISOString(), willRenew: true },
       models: ["gpt"],
     }),
     agy: async () => { throw new Error("unexpected"); },

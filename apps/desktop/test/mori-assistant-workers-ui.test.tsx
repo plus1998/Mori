@@ -213,8 +213,8 @@ test("派发预设界面无未翻译乱码，拆分 Antigravity 与 Grok，并�
     "zh-CN",
   );
   expect(legacyHtml).not.toContain("moriOperatorUiCopy");
-  expect(legacyHtml).toContain("周额度最早刷新");
-  expect(legacyHtml).toContain("7 天内到期且不续费");
+  expect(legacyHtml).toContain("再按周额度刷新时间从早到晚、剩余额度从多到少排序");
+  expect(legacyHtml).toContain("7 天内结束的 Codex 账号，包含自动续订账号");
   expect(legacyHtml).not.toContain("ACP (Antigravity / Grok)");
   expect(legacyHtml).toContain("推荐账号（默认）");
   expect(legacyHtml).toContain("手动指定候选");

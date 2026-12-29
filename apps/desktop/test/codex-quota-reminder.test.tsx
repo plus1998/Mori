@@ -552,7 +552,7 @@ test("CodexQuotaMonitor forwards subscription metadata into the snapshot", async
   }
 });
 
-test("formatCodexSubscriptionText shows year/month/day normally and adds time when non-renewing within 7 days", () => {
+test("formatCodexSubscriptionText adds the time for billing periods ending within 7 days, including renewals", () => {
   const now = Date.parse("2027-01-18T00:00:00Z");
   const t = ((key: string, options?: Record<string, unknown>) =>
     `${key}:${String(options?.date ?? options?.status ?? "")}`) as unknown as Parameters<typeof formatCodexSubscriptionText>[1];
@@ -579,6 +579,6 @@ test("formatCodexSubscriptionText shows year/month/day normally and adds time wh
     "zh-CN",
     now,
   );
-  expect(renewing).toBe("settings.openaiAccounts.subscriptionActiveUntil:2027/01/20");
+  expect(renewing).toMatch(/^settings\.openaiAccounts\.subscriptionActiveUntil:2027\/01\/20 \d{2}:\d{2}$/);
   expect(formatCodexSubscriptionText(undefined, t, "zh-CN", now)).toBeUndefined();
 });

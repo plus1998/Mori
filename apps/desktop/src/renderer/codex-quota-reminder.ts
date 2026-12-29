@@ -1,6 +1,6 @@
 import type { TFunction } from "i18next";
 import { codexQuotaResetAt, codexQuotaPeriod } from "../shared/codex-quota-window";
-import { codexSubscriptionEndAt } from "../shared/codex-quota-refresh";
+import { codexBillingPeriodEndAt } from "../shared/codex-quota-refresh";
 import { prioritySubscriptionEnd } from "../shared/operator-dispatch-quota";
 import { type AppLocale, formatAppDateTime } from "../shared/locale";
 import { canUseOpenAIAccountCredentials } from "../shared/openai-account";
@@ -72,12 +72,11 @@ export function formatCodexSubscriptionText(
       ? t("settings.openaiAccounts.subscriptionHttpError", { status: subscription.httpStatus })
       : t("settings.openaiAccounts.subscriptionError");
   }
-  const timestamp = Date.parse(subscription.activeUntil);
-  if (!Number.isFinite(timestamp)) {
+  const timestamp = codexBillingPeriodEndAt(subscription);
+  if (timestamp === undefined) {
     return t("settings.openaiAccounts.subscriptionError");
   }
-  const includeTime =
-    now !== undefined && prioritySubscriptionEnd(codexSubscriptionEndAt(subscription), now) !== undefined;
+  const includeTime = now !== undefined && prioritySubscriptionEnd(timestamp, now) !== undefined;
   const date = formatAppDateTime(
     locale,
     new Date(timestamp),

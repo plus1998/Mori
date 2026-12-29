@@ -556,13 +556,15 @@ test("load balancing never picks an idle account with insufficient quota or an i
   expect(result.skipped.join()).toContain("模型 gemini-pro 不可用");
 });
 
-test("Codex uses confirmed non-renewal to break weekly reset ties within an eligible provider", async () => {
+test("Codex ranks upcoming billing periods before weekly resets, then compares remaining quota", async () => {
   const day = 86_400_000;
   const ends = (delay: number) => ({ status: "available" as const, activeUntil: new Date(now + delay).toISOString(), willRenew: false });
   const balances = {
     firstReset: { quota: codexQuota(5, 30) },
     ample: { quota: codexQuota(95, 60) },
-    later: { quota: codexQuota(75, 60), subscription: ends(7 * day) },
+    later: { quota: codexQuota(75, 45), subscription: ends(7 * day) },
+    renewing: { quota: codexQuota(10, 90), subscription: { ...ends(day / 2), willRenew: true } },
+    sameEnd: { quota: codexQuota(8, 50), subscription: ends(day) },
     soon: { quota: codexQuota(12, 60), subscription: ends(day) },
     tie: { quota: codexQuota(30, 60), subscription: ends(day) },
     blocked: { quota: codexQuota(4, 60), subscription: ends(1000) },
@@ -575,21 +577,32 @@ test("Codex uses confirmed non-renewal to break weekly reset ties within an elig
   });
   const policy = { providers: [{ provider: "codex" as const, modelId: "gpt" }] };
   const first = await selectRecommendedAccount(policy, sources);
-  expect(first.accountId).toBe("firstReset");
-  expect((await selectRecommendedAccount(policy, sources, new Set(["firstReset"]))).accountId).toBe("tie");
+  expect(first.accountId).toBe("renewing");
   expect(first.skipped.join()).toContain("5%");
   expect(first.skipped.join()).toContain("模型 gpt 不可用");
-  expect((await selectRecommendedAccount(policy, sources, new Set(["firstReset", "tie"]))).accountId).toBe("soon");
-  expect((await selectRecommendedAccount(policy, sources, new Set(["firstReset", "tie", "soon"]))).accountId).toBe("later");
+  const excluded = new Set([first.accountId]);
+  for (const id of ["sameEnd", "tie", "soon", "later", "firstReset", "ample"]) {
+    expect((await selectRecommendedAccount(policy, sources, excluded)).accountId).toBe(id);
+    excluded.add(id);
+  }
   expect((await selectRecommendedAccount({ providers: [{ provider: "antigravity" }, ...policy.providers] }, sources)).provider).toBe("antigravity");
 });
 
-test("renewing, unknown, expired and distant Codex subscriptions have no expiry priority", async () => {
+test("Codex prioritizes a known billing date even when the renewal flag is missing", async () => {
+  const result = await selectRecommendedAccount({ providers: [{ provider: "codex" }] }, baseSources({
+    codex: async id => ({
+      quota: codexQuota(90, id === "c1" ? 60 : 120),
+      ...(id === "c2" ? { subscription: { status: "available" as const, activeUntil: new Date(early).toISOString() } } : {}),
+      models: ["gpt"],
+    }),
+  }));
+  expect(result.accountId).toBe("c2");
+});
+
+test("invalid, expired and distant Codex billing dates have no priority", async () => {
   const activeUntil = new Date(now + 60_000).toISOString();
   const available = { status: "available" as const, activeUntil, willRenew: false };
   for (const subscription of [
-    { ...available, willRenew: true },
-    { status: "available" as const, activeUntil },
     { ...available, activeUntil: "invalid" },
     { ...available, activeUntil: new Date(now).toISOString() },
     { ...available, activeUntil: new Date(now + 7 * 86_400_000 + 1).toISOString() },

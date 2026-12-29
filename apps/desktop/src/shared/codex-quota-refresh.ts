@@ -1,10 +1,15 @@
 import type { OpenAIAccountImageQuota, OpenAIAccountQuota, OpenAIAccountSubscription } from "./openai-account";
 
-/** A billing period boundary is not an end date unless renewal is explicitly off. */
-export function codexSubscriptionEndAt(subscription?: OpenAIAccountSubscription): number | undefined {
-  if (subscription?.status !== "available" || subscription.willRenew !== false) return undefined;
+export function codexBillingPeriodEndAt(subscription?: OpenAIAccountSubscription): number | undefined {
+  if (subscription?.status !== "available") return undefined;
   const end = Date.parse(subscription.activeUntil);
   return Number.isFinite(end) ? end : undefined;
+}
+
+/** Only a confirmed non-renewal invalidates the quota snapshot at the billing boundary. */
+export function codexSubscriptionEndAt(subscription?: OpenAIAccountSubscription): number | undefined {
+  if (subscription?.status !== "available" || subscription.willRenew !== false) return undefined;
+  return codexBillingPeriodEndAt(subscription);
 }
 
 export function codexQuotaPredatesSubscriptionEnd(

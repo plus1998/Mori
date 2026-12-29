@@ -1,7 +1,7 @@
 import { antigravityQuotaGroups, classifyAcpModelVendor, type AcpModelOption } from "./acp-model-vendor";
 import { codexQuotaPeriod, codexQuotaResetAt } from "./codex-quota-window";
 import type { AntigravityAccountQuota, GrokAccountQuota } from "./ipc";
-import { codexSubscriptionEndAt } from "./codex-quota-refresh";
+import { codexBillingPeriodEndAt } from "./codex-quota-refresh";
 import type { OpenAIAccountQuota, OpenAIAccountSubscription } from "./openai-account";
 
 export type DispatchQuotaSnapshot = OpenAIAccountQuota | AntigravityAccountQuota | GrokAccountQuota;
@@ -34,17 +34,18 @@ export interface DispatchQuota {
   remainingCount?: number;
   resetAt?: number;
   fiveHourResetAt?: number;
+  /** End of the current billing period, including auto-renewing subscriptions. */
   subscriptionEndsAt?: number;
   blocked?: string;
 }
 
-// Only compare balances after weekly deadlines and confirmed subscription ends.
+// Compare balances after upcoming billing dates and weekly resets.
 function remainingPercent(quota: DispatchQuota): number | undefined {
   const value = Math.min(quota.weekly ?? Infinity, quota.fiveHour ?? Infinity, quota.other ?? Infinity);
   return Number.isFinite(value) ? value : undefined;
 }
 
-// Give a confirmed non-renewing subscription priority in its final weekly quota cycle.
+// Prioritize the final week of each billing period, regardless of renewal.
 const CODEX_EXPIRY_PRIORITY_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function prioritySubscriptionEnd(endsAt: number | undefined, now: number): number | undefined {
@@ -52,13 +53,13 @@ export function prioritySubscriptionEnd(endsAt: number | undefined, now: number)
 }
 
 export function compareDispatchQuota(a: DispatchQuota, b: DispatchQuota, now: number): number {
+  const leftEnd = prioritySubscriptionEnd(a.subscriptionEndsAt, now) ?? Infinity;
+  const rightEnd = prioritySubscriptionEnd(b.subscriptionEndsAt, now) ?? Infinity;
+  if (leftEnd !== rightEnd) return leftEnd - rightEnd;
   const reset = (q: DispatchQuota) => (q.resetAt && q.resetAt > now ? q.resetAt : Infinity);
   const leftWeek = a.weekly === undefined ? Infinity : reset(a);
   const rightWeek = b.weekly === undefined ? Infinity : reset(b);
   if (leftWeek !== rightWeek) return leftWeek - rightWeek;
-  const leftEnd = prioritySubscriptionEnd(a.subscriptionEndsAt, now) ?? Infinity;
-  const rightEnd = prioritySubscriptionEnd(b.subscriptionEndsAt, now) ?? Infinity;
-  if (leftEnd !== rightEnd) return leftEnd - rightEnd;
   const left = remainingPercent(a);
   const right = remainingPercent(b);
   if (left !== right) {
@@ -121,7 +122,7 @@ export function codexDispatchQuota(
     ),
     purpose,
   );
-  const end = codexSubscriptionEndAt(subscription);
+  const end = codexBillingPeriodEndAt(subscription);
   if (end !== undefined && end > quota.fetchedAt) result.subscriptionEndsAt = end;
   if (!limit.allowed || limit.limitReached) result.blocked = result.blocked ?? "账号已限额";
   return result;
