@@ -1289,6 +1289,10 @@ test("点击桌面提醒时个人助理会话优先在悬浮窗展示，工作�
     const stamp=new Date().toISOString();
     for(const [id,title,assistant] of [["thr_personal_a","日常提醒",personal],["thr_personal_b","当前对话",personal],["thr_work_1","工作提醒",workInst]] as const){
       conversations.saveThread({id,title,prompt:"",workspacePath:assistant.service.workspacePath,status:"idle",message:"",createdAt:stamp,updatedAt:stamp,coreKind:"codex"});
+      const input="mori-user-"+crypto.randomUUID();
+      conversations.conversationV2().appendRuntime({conversationId:id,eventId:crypto.randomUUID(),turnId:"mori-run-"+crypto.randomUUID(),
+        messageId:input,occurredAt:stamp,type:"message.created",payload:{role:"user",channel:"answer",body:title,status:"final"}});
+      assistant.service.store.state.sourceByMessage[input]="desktop";
     }
 
     let selectCount = 0;
@@ -1422,6 +1426,11 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
       const first="thr_"+crypto.randomUUID(),now=new Date().toISOString();
       service["deps"].conversations.saveThread({id:first,title:title+" 原对话",prompt:"",workspacePath:dataDir,status:"idle",message:"",createdAt:now,updatedAt:now,coreKind:"codex"});
       service.store.state.sessions.unshift({threadId:first,title:title+" 原对话",createdAt:now});
+      const input="mori-user-"+crypto.randomUUID();
+      service["deps"].conversations.conversationV2().appendRuntime({conversationId:first,eventId:crypto.randomUUID(),
+        turnId:"mori-run-"+crypto.randomUUID(),messageId:input,type:"message.created",occurredAt:now,
+        payload:{role:"user",channel:"answer",body:title,status:"final"}});
+      service.store.state.sourceByMessage[input]="desktop";
       const auth=service.resolveDesktopTopicAuthorityForMigration(first)!;
       const topic=store.createTopic({scopeId:auth.scopeId,title,auth});
       store.bindSession({topicId:topic.id,threadId:first,auth});
@@ -1736,6 +1745,12 @@ test("owner work group message feed projects only live-authorized original group
     expect(longView.some(r=>r.text===prefix&&r.previewOnly&&r.previewLength===1200)).toBe(true);
     expect(JSON.stringify(longView)).not.toMatch(/PRIVATE OUTBOX|PRIVATE LOCAL BASENAME/);
     expect(longView.some(r=>r.text==="[已发送图片]")).toBe(true);
+    make("fixture-a","u-alice","msg-quiet","群内普通消息");
+    const ambient=store.findInboundEventByPlatformMessageId(channelId,"msg-quiet")!;
+    store.inbox.classifySource(ambient.id,"ambient_pending");
+    const quiet=(await view()).messages.find(m=>m.text==="群内普通消息");
+    expect(quiet).toMatchObject({status:"quiet",replies:[]});
+    expect(renderLocalized(createElement(WorkAssistantGroupFeed,{view:await view()}),"zh-CN")).toContain("未触发回复");
     // A recalled original is a placeholder even when the previous text remains on disk.
     store.inbox.recall({platform:"feishu",channelId,targetId:entry.id,sourceId:"msg-b"},"fixture-b",[b.auth.scopeId]);
     const afterRecall=(await view()).messages.find(m=>m.group==="运营群")!;
@@ -1954,4 +1969,61 @@ test("owner follow-up IPC lists only persisted original-scope work, updates futu
     expect(schedules.hasUnresolvedAssistantSchedules([follow.threadId])).toBe(false);
     expect(service.store.state.currentThreadId).toBe(ambient.threadId);
   }finally{await manager.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test("migration keeps task-only legacy records in read-only history instead of the primary desktop entry or unfinished topics",async()=>{
+  const dataDir=makeTempDir("mori-primary-origin-proof-");
+  const handlers=new Map<string,(e:unknown,...args:unknown[])=>unknown>(),owner={owner:true};
+  const {manager,conversations}=createTestManager(dataDir,new Map(),{},false,{
+    isOwnerDesktopFrame:e=>e===owner,ipcMain:{handle:(k,cb)=>handlers.set(k,cb),removeHandler:k=>handlers.delete(k)}
+  });
+  try {
+    await manager.initialize();
+    const assistant=await manager.createWorkAssistant({name:"主入口测试",roleTitle:"工作"});
+    const inst=manager.requireInstance(assistant.id),service=inst.service,store=inst.operator.store.topics,s=service.store.state;
+    manager.registry.setActiveAssistantId(assistant.id);Object.assign(service.settings,{enabled:true});
+    const add=(id:string,title:string,source:"task"|"desktop"|"wechat"|"unknown",introduced=false)=>{
+      const at="2026-12-13T01:00:00Z",turn="mori-run-"+id,user="mori-user-"+id;
+      conversations.saveThread({id,title,prompt:"",workspacePath:service.workspacePath,status:"completed",message:"",createdAt:at,updatedAt:at,coreKind:"codex"});
+      s.sessions.unshift({threadId:id,title,createdAt:at,...(introduced?{introducedChannels:["wechat" as const]}:{})});
+      const v2=conversations.conversationV2();
+      v2.appendRuntime({conversationId:id,eventId:crypto.randomUUID(),turnId:turn,messageId:user,type:"message.created",occurredAt:at,
+        payload:{role:"user",channel:"answer",body:"隐藏内部提示-"+id,status:"final"}});
+      v2.appendRuntime({conversationId:id,eventId:crypto.randomUUID(),turnId:turn,messageId:"answer-"+id,type:"message.created",occurredAt:at,
+        payload:{role:"assistant",channel:"answer",body:"历史助理答复-"+id,status:"final"}});
+      if(source!=="unknown")s.sourceByMessage[user]=source;
+    };
+    add("old-task","旧任务回投","task");add("mixed","混合外部会话","desktop",true);add("unsourced","来源未知","unknown");
+    s.primaryDesktopThreadId="old-task";s.currentThreadId="old-task";s.draft="原草稿必须保留";
+    store.applyLegacyMetadata({sessions:s.sessions}, "owner",id=>service.resolveDesktopTopicAuthorityForMigration(id));
+    await service.store.save();
+    const {MORI_ASSISTANT_CHANNELS:M}=await import("../src/shared/mori-assistant");
+    const snapshot=await handlers.get(M.snapshot)!(owner,undefined,true,assistant.id) as import("../src/shared/mori-assistant").MoriAssistantSnapshot;
+    expect(snapshot.currentThreadId).toBeUndefined();
+    expect(snapshot.primaryDesktopThreadId).toBeUndefined();
+    expect(snapshot.messages).toEqual([]);
+    expect(snapshot.draft).toBe("原草稿必须保留");
+    expect(s.sessions.map(x=>x.threadId)).toContain("old-task");
+    const view=service.desktopTopicSidebar();
+    const old=view.topics.find(t=>t.title==="旧任务回投")!;
+    expect(old).toMatchObject({historyOnly:true,unfinished:false,items:[],open:false});
+    expect(old.sessions).toMatchObject([{threadId:"old-task",kind:"conversation",state:"interrupted"}]);
+    expect(JSON.stringify(view)).not.toContain("混合外部会话");
+    const history=await handlers.get(M.readTopicSidebarHistory)!(owner,assistant.id,"old-task","conversation") as import("../src/shared/assistant-topic-activity").TopicSidebarHistory;
+    expect(history.messages.map(m=>[m.role,m.body,m.source])).toEqual([["assistant","历史助理答复-old-task","历史任务回报"]]);
+    expect(s.currentThreadId).toBeUndefined();expect(s.draft).toBe("原草稿必须保留");
+    await expect(Promise.resolve(handlers.get(M.readTopicSidebarHistory)!(owner,assistant.id,"mixed","conversation"))).rejects.toThrow("不可查看");
+    await expect(Promise.resolve(handlers.get(M.readTopicSidebarHistory)!(owner,assistant.id,"unsourced","conversation"))).rejects.toThrow("不可查看");
+    // A genuine original desktop input, even in an older legacy session,
+    // remains available as the actual primary without synthesizing a new grant.
+    add("real-desktop","真的桌面对话","desktop");
+    store.applyLegacyMetadata({sessions:s.sessions},"owner",id=>service.resolveDesktopTopicAuthorityForMigration(id));
+    await service.openMainDesktopConversation();
+    const restored=await service.snapshot(undefined,true);
+    expect(restored.primaryDesktopThreadId).toBe("real-desktop");
+    expect(restored.currentThreadId).toBe("real-desktop");
+    expect(restored.messages.map(m=>m.body)).toContain("历史助理答复-real-desktop");
+    expect(restored.messages.map(m=>m.body)).not.toContain("历史助理答复-old-task");
+    expect(restored.draft).toBe("原草稿必须保留");
+  }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });

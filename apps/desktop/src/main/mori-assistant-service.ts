@@ -966,33 +966,61 @@ export class MoriAssistantService {
     return Boolean(session && isDesktopMoriSession(session, this.store.state.imSessionByKey));
   }
 
+  /** A legacy record can be local by label yet contain another IM audience.
+   * Check the immutable source metadata before offering read-only history. */
+  private isPureDesktopConversation(id:string):boolean {
+    if(!this.isDesktopThread(id))return false;
+    const state=this.store.state,session=state.sessions.find(s=>s.threadId===id);
+    if(session?.introducedChannels?.length)return false;
+    const v2=this.deps.conversations.conversationV2();
+    return !v2.hasConversation(id)||!v2.listUserMessageIdentities(id).some(u=>u.remote||
+      state.sourceByMessage[u.messageId]==="wechat"||state.sourceByMessage[u.messageId]==="feishu"||
+      Boolean(state.imMessageMetaByMessage?.[u.messageId]));
+  }
+
+  private hasVerifiedLegacyLocalMessages(id:string):boolean {
+    if(!this.isPureDesktopConversation(id))return false;
+    const v2=this.deps.conversations.conversationV2();
+    if(!v2.hasConversation(id))return false;
+    const users=v2.listUserMessageIdentities(id);
+    return users.length>0&&users.every(u=>["desktop","task","schedule"].includes(this.store.state.sourceByMessage[u.messageId]??""));
+  }
+
   /** Resolve the one local user-entry conversation; never derive a new grant
    * from an IM selection, retired Topic context or private project session.
    * A previously established primary stays stable across Topic allocations. */
   primaryDesktopThreadId(): string | undefined {
     const state=this.store.state;
-    if(state.primaryDesktopThreadId&&this.isDesktopThread(state.primaryDesktopThreadId))return state.primaryDesktopThreadId;
     const eligible=(id:string)=>{
-      if(!this.isDesktopThread(id))return false;
+      if(!this.isPureDesktopConversation(id))return false;
       const binding=this.topicStore?.topicSessionByThread(id);
       const scope=binding?this.topicStore?.getTopicScopeForThread(id):undefined;
-      // An allocator-created physical Topic context is not a new user entry.
-      // Existing original root threads remain valid anchors after rotation.
-      return !binding || scope?.platform==="desktop"&&scope.channelId===this.assistantId&&scope.threadKey===id;
+      // A worker/allocator physical Topic context or mixed legacy IM history
+      // is never a user entry, even if an earlier build stored its id.
+      if(binding&&(scope?.platform!=="desktop"||scope.channelId!==this.assistantId||scope.threadKey!==id))return false;
+      if(!this.topicStore)return true;
+      const v2=this.deps.conversations.conversationV2();
+      const users=v2.hasConversation(id)?v2.listUserMessageIdentities(id):[];
+      // A real owner desktop input proves this was their own conversation.
+      // Internal task/schedule prompts and unknown legacy source do not.
+      if(users.some(u=>state.sourceByMessage[u.messageId]==="desktop"))return true;
+      // The explicit new-entry marker also covers the brief interval between
+      // creating the empty root and accepting its first user message.
+      return users.length===0&&id===state.primaryDesktopThreadId&&state.primaryDesktopEntryVersion===1;
     };
+    if(state.primaryDesktopThreadId&&eligible(state.primaryDesktopThreadId))return state.primaryDesktopThreadId;
     if(state.currentThreadId){
       if(eligible(state.currentThreadId))return state.currentThreadId;
       const original=this.topicStore?.getTopicScopeForThread(state.currentThreadId);
       if(original?.platform==="desktop"&&original.channelId===this.assistantId&&eligible(original.threadKey))return original.threadKey;
     }
     return this.desktopSessions().find(s=>eligible(s.threadId))?.threadId;
-
   }
 
   async openMainDesktopConversation(): Promise<void> {
     const state=this.store.state,primary=this.primaryDesktopThreadId();
-    if(primary){state.primaryDesktopThreadId=primary;state.currentThreadId=primary;}
-    else{delete state.primaryDesktopThreadId;delete state.currentThreadId;}
+    if(primary){state.primaryDesktopThreadId=primary;state.primaryDesktopEntryVersion=1;state.currentThreadId=primary;}
+    else{delete state.primaryDesktopThreadId;delete state.primaryDesktopEntryVersion;delete state.currentThreadId;}
     await this.store.save();
     this.error=undefined;
     this.emit();
@@ -1299,7 +1327,8 @@ export class MoriAssistantService {
     // restart, without creating a thread or changing historical messages.
     if(this.topicStore){
       const primary=this.primaryDesktopThreadId();
-      if(primary!==this.store.state.primaryDesktopThreadId||primary!==this.store.state.currentThreadId)
+      if(primary!==this.store.state.primaryDesktopThreadId||primary!==this.store.state.currentThreadId||
+         (primary&&this.store.state.primaryDesktopEntryVersion!==1))
         await this.openMainDesktopConversation();
     }
     this.recoverDirectWorkReceipts();
@@ -1795,7 +1824,7 @@ export class MoriAssistantService {
     if (!this.store.state.sessions.some((item) => item.threadId === id)) throw new Error("助手对话不存在。");
     if(this.topicStore&&!this.store.state.primaryDesktopThreadId){
       const primary=this.primaryDesktopThreadId();
-      if(primary)this.store.state.primaryDesktopThreadId=primary;
+      if(primary){this.store.state.primaryDesktopThreadId=primary;this.store.state.primaryDesktopEntryVersion=1;}
     }
     this.store.state.currentThreadId = id;
     if (!this.isRunning) this.liveMessages.clear();
@@ -2071,7 +2100,7 @@ export class MoriAssistantService {
         const primary=this.primaryDesktopThreadId();
         if(threadId!==undefined&&threadId!==primary)throw Error("这是历史会话，请返回助理对话后发送。");
         if(primary){
-          if(this.store.state.primaryDesktopThreadId!==primary){this.store.state.primaryDesktopThreadId=primary;await this.store.save();}
+          if(this.store.state.primaryDesktopThreadId!==primary||this.store.state.primaryDesktopEntryVersion!==1){this.store.state.primaryDesktopThreadId=primary;this.store.state.primaryDesktopEntryVersion=1;await this.store.save();}
           return primary;
         }
       }else{
@@ -2100,7 +2129,7 @@ export class MoriAssistantService {
         coreLockedAt: now,
       });
       this.store.state.sessions.unshift({ threadId: newThreadId, title, createdAt: now });
-      if(this.topicStore)this.store.state.primaryDesktopThreadId=newThreadId;
+      if(this.topicStore){this.store.state.primaryDesktopThreadId=newThreadId;this.store.state.primaryDesktopEntryVersion=1;}
       await this.store.save();
       this.emit();
       return newThreadId;
@@ -4565,7 +4594,7 @@ export class MoriAssistantService {
     const store=this.topicStore, result:TopicSidebarView={topics:[],unassigned:[]};
     if(!store)return result;
     const scopes=new Map<string,TopicAuthority>();
-    const local=this.desktopSessions().filter(s=>this.isDesktopThread(s.threadId));
+    const local=this.desktopSessions().filter(s=>this.isPureDesktopConversation(s.threadId));
     const all=this.store.state.sessions.filter(s=>!!this.deps.conversations.getThread(s.threadId));
     const title=(value:string,fallback:string)=>value.trim().replace(/\b(?:W-\d{3,}|S-[a-f\d]{12}|(?:thr|topic|wi|scope|smsg)_[a-f\d-]{12,})\b/gi,"").trim()||fallback;
     const session=(s:MoriAssistantSession):TopicSidebarSession=>({threadId:s.threadId,title:title(s.title,"对话"),kind:"conversation",
@@ -4584,9 +4613,17 @@ export class MoriAssistantService {
         const scope=store.getScope(auth.scopeId);
         const sessions:TopicSidebarSession[]=all.flatMap(s=>{
           const b=store.topicSessionByThread(s.threadId);
-          return b?.topicId===topic.id && b.principalId===auth.principalId && b.authorityVersion===auth.authorityVersion &&
-            b.contextFingerprint===auth.contextFingerprint &&
-            (scope?.platform==="desktop" ? local.some(l=>l.threadId===s.threadId) : !!this.externalOwnerSidebarAuthority(s.threadId,pairedWechat))
+          const sameBinding=b?.topicId===topic.id&&b.principalId===auth.principalId&&b.authorityVersion===auth.authorityVersion;
+          // The migration intentionally does NOT authorize the old native
+          // runtime. A positively identified pure local historical record may
+          // nevertheless be read by the current desktop owner in Activity.
+          const legacyReadOnly=Boolean(sameBinding&&topic.needsClassification&&topic.legacyThreadId===s.threadId&&
+            b?.state==="interrupted"&&b.contextFingerprint==="legacy-native-unverified:"+auth.contextFingerprint&&
+            scope?.platform==="desktop"&&scope.threadKey===s.threadId&&local.some(l=>l.threadId===s.threadId)&&
+            this.hasVerifiedLegacyLocalMessages(s.threadId));
+          const exactCurrent=Boolean(sameBinding&&b?.contextFingerprint===auth.contextFingerprint&&
+            (scope?.platform==="desktop"?local.some(l=>l.threadId===s.threadId)&&!s.introducedChannels?.length:!!this.externalOwnerSidebarAuthority(s.threadId,pairedWechat)));
+          return b&&(exactCurrent||legacyReadOnly)
             ? [{...session(s),state:b.state,...(scope?.platform==="feishu"||scope?.platform==="wechat"?{platform:scope.platform}:{})}] : [];
         });
         sessions.sort((a,b)=>Number(b.state==="current")-Number(a.state==="current"));
@@ -4610,7 +4647,11 @@ export class MoriAssistantService {
         // remain history with their own natural status, not fabricated acceptance.
         let updatedAt=topic.updatedAt;
         let completedAt:string|undefined;
-        let unfinished=visible.length===0&&topic.lifecycle==="open";
+        // A migration placeholder without a real WorkItem/current execution is
+        // archived-looking history, not an unfinished business commitment.
+        const historyOnly=topic.needsClassification&&visible.length===0&&
+          !sessions.some(s=>s.kind==="project"||s.state==="current");
+        let unfinished=visible.length===0&&topic.lifecycle==="open"&&!historyOnly;
         const projected=visible.map(item=>{
           const facts=store.readExecutionFacts(item.id,topic.id,auth).filter(f=>f.specRevision===item.specRevision&&!f.superseded).map(f=>f.state);
           const runtime=this.readDesktopWorkItemRuntime(auth,topic.id,item.id),dates=store.readWorkActivityDates(item.id,topic.id,auth);
@@ -4626,7 +4667,7 @@ export class MoriAssistantService {
           return {id:item.id,title:title(item.title,"事项"),stage};
         });
         result.topics.push({id:topic.id,title:title(topic.title,"主题"),updatedAt,unfinished,
-          ...(!unfinished?{completedAt:completedAt??topic.updatedAt}:{}),open:topic.lifecycle==="open",sessions,items:projected});
+          ...(!unfinished&&!historyOnly?{completedAt:completedAt??topic.updatedAt}:{}),...(historyOnly?{historyOnly:true}:{}),open:topic.lifecycle==="open"&&!historyOnly,sessions,items:projected});
       }
     }
     // Old project work with an explicit desktop-owner requester remains
@@ -4662,6 +4703,7 @@ export class MoriAssistantService {
     const scope=this.topicStore?.getTopicScopeForThread(threadId);
     const external=kind==="conversation"&&(session.platform==="wechat"||session.platform==="feishu");
     const sources=this.store.state.sourceByMessage,metadata=this.store.state.imMessageMetaByMessage;
+    const userSourceByTurn=new Map(v2.listUserMessageIdentities(threadId).map(input=>[input.turnId,sources[input.messageId]]));
     const ownerInput=(id:string)=>{
       const meta=metadata?.[id];
       if(session.platform==="wechat")return sources[id]==="wechat"&&scope?.platform==="wechat";
@@ -4680,7 +4722,8 @@ export class MoriAssistantService {
         if(m.role==="assistant"&&v2.getMessage(threadId,id)?.turnId!==m.turnId)return [];
       }
       const meta=m.role==="user"?metadata?.[m.messageId]:undefined;
-      const label=external?(meta?.chatName?[meta.chatName,meta.senderDisplayName].filter(Boolean).join(" · "):meta?.senderDisplayName):undefined;
+      const label=external?(meta?.chatName?[meta.chatName,meta.senderDisplayName].filter(Boolean).join(" · "):meta?.senderDisplayName):
+        m.role==="assistant"&&userSourceByTurn.get(m.turnId)==="task"?"历史任务回报":undefined;
       return [{key:m.messageId,role:m.role as "user"|"assistant",body:m.body,
         ...(m.occurredAt?{at:m.occurredAt}:{}),...(label?{source:label}:{}),...(m.attachments?.length?{attachmentCount:m.attachments.length}:{})}];
     });

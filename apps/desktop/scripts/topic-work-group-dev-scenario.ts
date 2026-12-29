@@ -33,25 +33,44 @@ export async function seedWorkGroupFixture(profile:string,home:string):Promise<W
   const entry=registry.createWorkAssistant({name:NAME,roleTitle:"工作助理",description:"仅离线合成验收"});
   const paths=registry.resolvePaths(entry.id);
   const threadId="fixture-desktop-"+randomUUID();
+  const oldTaskThreadId="fixture-old-task-"+randomUUID();
   const draft="仅发给助理的固定桌面草稿";
   const now=new Date().toISOString();
   const state=new MoriAssistantStore(paths.stateFilePath);
   state.state.settings={...createDefaultWorkAssistantSettings({name:NAME,roleTitle:"工作助理",roleDescription:"仅离线合成验收"}),
     enabled:true,backgroundEnabled:false,computerUseEnabled:false,builtInBrowserEnabled:false,wechatEnabled:false,floatingEnabled:false,projectScopeMode:"allowlist"};
-  state.state.sessions=[{threadId,title:"桌面主对话",createdAt:now}];
-  state.state.currentThreadId=threadId;
+  state.state.sessions=[{threadId:oldTaskThreadId,title:"旧任务回投",createdAt:"2026-12-13T02:50:00Z"},
+    {threadId,title:"桌面主对话",createdAt:"2026-12-13T01:50:00Z"}];
+  state.state.currentThreadId=oldTaskThreadId;
   state.state.draft=draft;
   // A newer branch recognizes the primary anchor. Old branches simply retain
   // the same selected desktop thread; no external thread is bound to composer.
-  Object.assign(state.state,{primaryDesktopThreadId:threadId});
-  await state.save();
+  Object.assign(state.state,{primaryDesktopThreadId:oldTaskThreadId});
   const conversationDb=new DatabaseSync(path.join(realProfile,"eco-coding.sqlite"));
   try {
     const conversations=new ConversationStore(conversationDb,{freshStorageMode:"v2_only"});
     conversations.initialize();
-    conversations.saveThread({id:threadId,title:"桌面主对话",prompt:"",workspacePath:paths.workspaceDir,status:"idle",message:"",
-      coreKind:"codex",createdAt:now,updatedAt:now});
+    for(const [id,title] of [[threadId,"桌面主对话"],[oldTaskThreadId,"旧任务回投"]] as const)
+      conversations.saveThread({id,title,prompt:"",workspacePath:paths.workspaceDir,status:"completed",message:"",
+        coreKind:"codex",createdAt:"2026-12-13T02:00:00Z",updatedAt:"2026-12-13T03:00:00Z"});
+    const v2=conversations.conversationV2();
+    // Real legacy storage semantics: internal task source yields an orphan
+    // assistant answer if the task user prompt is hidden. It cannot be primary.
+    const write=(id:string,index:number,source:"task"|"desktop",user:string,answer:string)=>{
+      const messageId="mori-user-"+randomUUID(),turnId="mori-run-"+randomUUID();
+      const at=new Date(Date.now()-24*3600*1000+index*1000).toISOString();
+      v2.appendRuntime({conversationId:id,eventId:randomUUID(),turnId,messageId,type:"message.created",occurredAt:at,
+        payload:{role:"user",channel:"answer",body:user,status:"final"}});
+      v2.appendRuntime({conversationId:id,eventId:randomUUID(),turnId,messageId:"answer-"+randomUUID(),type:"message.created",occurredAt:at,
+        payload:{role:"assistant",channel:"answer",body:answer,status:"final"}});
+      state.state.sourceByMessage[messageId]=source;
+    };
+    write(oldTaskThreadId,1,"task","PRIVATE INTERNAL WAKEUP FIXTURE","LEGACY TASK RESULT MUST NOT FILL PRIMARY");
+    for(let index=0;index<14;index++)write(threadId,index,"desktop","较早的桌面用户记录 "+index,
+      ("这是较早的独立桌面对话，不能遮挡后续实际飞书收发。").repeat(5));
+
   }finally{conversationDb.close();}
+  await state.save();
   const channelId=defaultFeishuChannelIdForAssistant(entry.id);
   const operator=new OperatorHost({assistantId:entry.id,assistantKind:"work",defaultFeishuChannelId:channelId,dataDir:realProfile,
     dbPath:paths.storeDbPath,knowledgeDir:paths.knowledgeDir,projectScopeMode:"allowlist",desktopProjects:()=>[],
@@ -101,6 +120,15 @@ export async function runWorkGroupScenario(page:Page,root:string,fixture:WorkGro
   const feed=page.getByRole("region",{name:"飞书群消息",exact:true});
   await expect(feed).toBeVisible({timeout:30000});
   await expect(feed.locator(".work-group-feed-card")).toHaveCount(2);
+  // Visibility means actually in viewport, not merely a mounted DOM node.
+  // Before the bug fix, old long desktop ActivityLog covered the bottom view.
+  await expect.poll(async()=>page.locator(".work-group-feed-card").last().evaluate(el=>{
+    const feed=el.closest(".activity-messages")!;const a=el.getBoundingClientRect(),b=feed.getBoundingClientRect();
+    return a.bottom<=b.bottom+10&&a.bottom>b.top+30;
+  }),{timeout:30000}).toBe(true);
+  await expect(page.locator(".activity-feed-content")).not.toContainText("LEGACY TASK RESULT MUST NOT FILL PRIMARY");
+  await expect(page.locator(".activity-feed-content")).not.toContainText("PRIVATE INTERNAL WAKEUP FIXTURE");
+
   for(const g of GROUPS){
     const card=feed.getByRole("article",{name:g.name,exact:true});
     await expect(card).toBeVisible();

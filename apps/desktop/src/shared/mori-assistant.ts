@@ -153,6 +153,8 @@ export interface MoriAssistantState {
   currentThreadId?: string;
   /** The single persistent owner desktop composer target; history selection is independent. */
   primaryDesktopThreadId?: string;
+  /** Set only when an actual desktop entry is created or revalidated, never from legacy selection. */
+  primaryDesktopEntryVersion?: 1;
   draft: string;
   taskIds: string[];
   /** Requesters are independent of taskOrigins, which only controls notification delivery. */

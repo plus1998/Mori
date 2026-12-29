@@ -2379,16 +2379,32 @@ export function MoriAssistantPanel({
     : undefined;
   const workGroupFeed=useWorkAssistantGroupFeed(isPersonalAssistant?undefined:activeAssistantId);
   const hasWorkGroupMessages=Boolean(workGroupFeed.view?.messages.length);
+  // Keep the newest actual communication nearest the single desktop input.
+  // Groups are a separate read projection; neither aggregate group history nor
+  // its replies are inserted into the native desktop conversation/model context.
+  const workGroupLast=workGroupFeed.view?.messages.at(-1);
+  const lastGroupAt=workGroupLast?.replies.reduce((at,r)=>r.at>at?r.at:at,workGroupLast.at)??"";
+  const lastDesktopAt=(snapshot?.messages??[]).reduce((at,m)=>m.occurredAt&&m.occurredAt>at?m.occurredAt:at,"");
+  const groupAfterDesktop=hasWorkGroupMessages&&(!lastDesktopAt||lastGroupAt>=lastDesktopAt);
+  const latestGroupSignature=workGroupLast&&JSON.stringify([workGroupLast.key,workGroupLast.status,workGroupLast.text,
+    workGroupLast.replies.map(r=>[r.key,r.at,r.text,r.recalled])]);
+  useLayoutEffect(()=>{
+    if(!groupAfterDesktop||!latestGroupSignature||!followEnd.current)return;
+    // A group arrival is independent from latestMessageBody. This runs after
+    // the new cards mount, even when the native feed's own end anchor is above them.
+    const frame=requestAnimationFrame(()=>{if(followEnd.current)end.current?.scrollIntoView({block:"end"});});
+    return ()=>cancelAnimationFrame(frame);
+  },[groupAfterDesktop,latestGroupSignature,activeAssistantId]);
+  const groupSection=workGroupFeed.view&&hasWorkGroupMessages?
+    <WorkAssistantGroupFeed view={workGroupFeed.view} canShowMore={workGroupFeed.canShowMore} showMore={workGroupFeed.showMore} />:null;
   const conversationFeedContent = (
     <div className="activity-feed">
       <div className="activity-messages-shell">
         <div className="activity-messages mori-messages" ref={setFeedRef} tabIndex={0}>
           <div className="activity-feed-content" data-markdown-workspace={workspacePath}>
             {!snapshot && !error ? <p role="status">{t("moriUi.moriAssistant.loading")}</p> : null}
-            {workGroupFeed.view && hasWorkGroupMessages && <>
-              <WorkAssistantGroupFeed view={workGroupFeed.view} canShowMore={workGroupFeed.canShowMore} showMore={workGroupFeed.showMore} />
-              {hasFeedContent&&<div className="work-group-feed-desktop-divider">{moriOperatorUiText("桌面对话")}</div>}
-            </>}
+            {!groupAfterDesktop&&groupSection}
+            {hasFeedContent&&hasWorkGroupMessages&&<div className="work-group-feed-desktop-divider">{moriOperatorUiText("你与助理的桌面对话")}</div>}
             {snapshot && !snapshot.settings.enabled && !hasFeedContent && !hasWorkGroupMessages ? (
               <div className="mori-empty">
                 <span className="mori-mark large">
@@ -2566,6 +2582,7 @@ export function MoriAssistantPanel({
                 </KnowledgeAssistant.Provider>
               </Suspense>
             ) : null}
+            {groupAfterDesktop&&groupSection}
             {error || snapshot?.error ? (
               <p className="mori-error mori-chat-error" role="alert">
                 {error || snapshot?.error}

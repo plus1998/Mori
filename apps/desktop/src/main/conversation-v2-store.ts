@@ -4153,6 +4153,17 @@ export class ConversationV2Store {
     ).get(conversationId, excludeMessageId ?? "", source));
   }
 
+  /** Identity-only read for assistant desktop anchoring. No prompt or answer
+   * body is needed to distinguish genuine desktop entry from task wakeups. */
+  listUserMessageIdentities(conversationId: string): Array<{messageId:string;turnId:string;remote:boolean}> {
+    this.ensureInitialized();
+    const rows=this.db.prepare(`SELECT message_id,turn_id,
+      CASE WHEN json_extract(origin_json,'$.kind')='remote_message' THEN 1 ELSE 0 END AS remote
+      FROM conversation_messages_v2 WHERE conversation_id=? AND role='user' AND is_deleted=0
+      ORDER BY created_seq,message_id`).all(conversationId) as unknown as {message_id:string;turn_id:string;remote:number}[];
+    return rows.map(r=>({messageId:r.message_id,turnId:r.turn_id,remote:r.remote===1}));
+  }
+
   /** Read the durable user-message projection without consulting the legacy tables. */
   listUserMessages(conversationId: string): ConversationMessage[] {
     return this.readTransaction(() => {

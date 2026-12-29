@@ -83,10 +83,13 @@ export function readWorkGroupFeed(inst:ManagedAssistantInstance, requestedLimit=
     const actor=principal.identities.find(p=>p.channelId===event.channelId&&p.platformUserId===event.senderPlatformId);
     if(!actor)return;
     const recalled=receipt.recalledAt!==undefined;
+    const batchStatus=event.batchId?store.workGroupBatchStatus(event.batchId):undefined;
+    const quiet=batchStatus==="ignored"||receipt.classification==="ambient_quiet"||
+      receipt.classification==="ambient_pending";
     const status:WorkGroupMessage["status"]=recalled?"withdrawn":
-      receipt.state==="unknown"?"unknown":receipt.state==="consumed"?"processed":
-      receipt.state==="claimed"||receipt.state==="accepted"?"working":
-      receipt.state==="cancelled"?"cancelled":"received";
+      receipt.state==="unknown"?"unknown":receipt.state==="cancelled"?"cancelled":quiet?"quiet":
+      receipt.state==="consumed"?"processed":
+      receipt.state==="claimed"||receipt.state==="accepted"?"working":"received";
     const message:WorkGroupMessage={
       key:identity,group:label(names[event.channelId+":"+event.chatId]??cfg.allowedChatNames?.[event.chatId],"飞书群（群名未同步）"),
       sender:label(actor.rawName?.trim()|| (principal.displayName!==event.senderPlatformId ? principal.displayName : ""),"群成员（姓名未同步）"),

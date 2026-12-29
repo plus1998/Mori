@@ -16,7 +16,7 @@ export interface WorkGroupMessage {
   at: string;
   text: string;
   recalled: boolean;
-  status: "received" | "working" | "processed" | "unknown" | "withdrawn" | "cancelled" | "replied";
+  status: "received" | "working" | "quiet" | "processed" | "unknown" | "withdrawn" | "cancelled" | "replied";
   replies: WorkGroupReply[];
 }
 export interface WorkGroupFeed {

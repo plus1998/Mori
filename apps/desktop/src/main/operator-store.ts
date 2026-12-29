@@ -2170,6 +2170,11 @@ export class OperatorStore {
     };
   }
 
+  /** Status only: the owner group projection never opens batch prompt/body. */
+  workGroupBatchStatus(batchId:string):MessageBatchStatus|undefined {
+    return (this.db.prepare("SELECT status FROM im_message_batches WHERE id=?").get(batchId) as {status:MessageBatchStatus}|undefined)?.status;
+  }
+
   /** Bounded, read-only group transport rows for the owner's main message view.
    * Join Inbox by original source row so rejected/duplicate unrelated traffic
    * cannot displace legitimate requests. Caller must revalidate live authority. */

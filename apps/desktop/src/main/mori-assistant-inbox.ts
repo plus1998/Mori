@@ -41,6 +41,7 @@ export interface InboxReceipt {
   reason?: string;
   receipt?: string;
   recalledAt?: number;
+  classification?: "ambient_quiet"|"ambient_pending"|"related"|"urgent";
 }
 
 type Row = Record<string, string | number | null>;
@@ -73,6 +74,8 @@ function map(row: Row): InboxReceipt {
     ...(row.reason ? { reason: opt("reason")! } : {}),
     ...(row.receipt ? { receipt: opt("receipt")! } : {}),
     ...(row.recalled_at !== null ? { recalledAt: Number(row.recalled_at) } : {}),
+    ...(["ambient_quiet","ambient_pending","related","urgent"].includes(String(row.classification)) ?
+      {classification:row.classification as NonNullable<InboxReceipt["classification"]>} : {}),
   };
 }
 

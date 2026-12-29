@@ -100,6 +100,8 @@ export interface TopicSidebarView {
     /** Only explicitly settled work gets a historical bucket. Never infer completion from a native success. */
     completedAt?: string;
     unfinished: boolean;
+    /** Migration metadata with no current execution/real work, presented read-only. */
+    historyOnly?: boolean;
     open: boolean;
     sessions: TopicSidebarSession[];
     items: Array<{ id: string; title: string; stage: TopicActivityStage }>;

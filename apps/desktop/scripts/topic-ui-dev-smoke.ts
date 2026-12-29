@@ -67,6 +67,8 @@ async function seedCards() {
     {threadId:otherHistoryId,title:"采购最初记录",createdAt:now},
   ];
   state.state.currentThreadId = threadId;
+  state.state.primaryDesktopThreadId=threadId;
+  state.state.primaryDesktopEntryVersion=1;
   await state.save();
   const convDb = new DatabaseSync(path.join(profile, "eco-coding.sqlite"));
   const conv = new ConversationStore(convDb, { freshStorageMode: "v2_only" });

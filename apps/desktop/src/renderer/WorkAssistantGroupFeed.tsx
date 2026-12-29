@@ -49,7 +49,7 @@ export function useWorkAssistantGroupFeed(assistantId:string|undefined) {
 }
 
 const STATUS:Record<WorkGroupMessage["status"],string>={
-  received:"已收到",working:"处理中",processed:"已处理 · 暂无发送回执",
+  received:"已收到",working:"处理中",quiet:"群消息 · 未触发回复",processed:"已处理 · 暂无发送回执",
   unknown:"处理状态待核对",withdrawn:"已撤回",cancelled:"已取消",replied:"已回复",
 };
 function timeLabel(at:string) {

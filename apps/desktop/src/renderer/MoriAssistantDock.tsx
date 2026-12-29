@@ -329,7 +329,7 @@ export function TopicSidebarList({assistantId,view,currentSessionId,sessionBusy,
       <span className="mori-sidebar-session-title">{s.title}</span>
       {s.kind==="project"?<span className="mori-topic-sidebar-state">{i18n.t("moriSidebar.projectSession")}</span>:
         s.threadId===currentSessionId?<Check size={13} aria-hidden/>:
-        s.state==="retired"?<span className="mori-topic-sidebar-state">{i18n.t("moriSidebar.historySession")}</span>:null}
+        (s.state==="retired"||s.state==="interrupted")?<span className="mori-topic-sidebar-state">{i18n.t("moriSidebar.historySession")}</span>:null}
     </button></li>
   );
   const topicRow=(topic:TopicSidebarView["topics"][number])=>{
@@ -340,7 +340,7 @@ export function TopicSidebarList({assistantId,view,currentSessionId,sessionBusy,
           <ChevronRight size={15} className={open?"is-open":""} aria-hidden/>
           <span className="mori-sidebar-feed-copy"><strong>{topic.title}</strong>
             <span>{i18n.t("moriSidebar.topicCount",{sessions:topic.sessions.length,items:topic.items.length})}
-              {!topic.open?" · "+i18n.t("moriSidebar.archived"):""}</span>
+              {topic.historyOnly?" · "+moriOperatorUiText("历史记录 · 待分类"):!topic.open?" · "+i18n.t("moriSidebar.archived"):""}</span>
           </span>
         </button>
         {open?<div className="mori-topic-sidebar-detail">

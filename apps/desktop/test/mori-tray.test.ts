@@ -137,6 +137,10 @@ async function addDesktopSession(
     id: threadId, title, prompt: title, workspacePath: inst.service.workspacePath,
     status: "idle", message: "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   } as never);
+  const input="mori-user-"+crypto.randomUUID();
+  conv.conversationV2().appendRuntime({conversationId:threadId,eventId:crypto.randomUUID(),turnId:"mori-run-"+crypto.randomUUID(),
+    messageId:input,type:"message.created",occurredAt:new Date().toISOString(),payload:{role:"user",channel:"answer",body:title,status:"final"}});
+  inst.service.store.state.sourceByMessage[input]="desktop";
   await inst.service.store.save();
   return inst;
 }
