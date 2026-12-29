@@ -154,6 +154,7 @@ export class MoriTopicStore {
           UNIQUE(source_scope_id,action_key)
         );
         CREATE INDEX IF NOT EXISTS assistant_shared_summary_target ON assistant_topic_share_grants(target_scope_id,target_topic_id,state);
+        CREATE UNIQUE INDEX IF NOT EXISTS assistant_shared_summary_approvals ON assistant_topic_share_grants(source_scope_id,source_approval_ref,target_scope_id,target_approval_ref);
         CREATE TABLE IF NOT EXISTS assistant_topic_migration_runs (
           version INTEGER PRIMARY KEY, receipt_json TEXT NOT NULL, created_at TEXT NOT NULL
         );
