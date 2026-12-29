@@ -1809,6 +1809,20 @@ test("owner activity pending IPC opens and processes an exact non-selected deskt
     expect(otherInst.operator.store.getMemoryProposal("same-proposal-id")?.status).toBe("pending_owner");
     expect(service.store.state.currentThreadId).toBe(b.threadId);
 
+    // Recent resolved history must never bury an older actual desktop
+    // approval. Original IM-only authorization is not a desktop action.
+    const commonCard={batchId:"fixture-card-batch",channelId:"feishu:fixture",originAddress:{platform:"feishu" as const,
+      channelId:"feishu:fixture",chatType:"group" as const,chatId:"fixture-group",threadKey:"main"},
+      requesterPrincipalId:"fixture-requester",requesterName:"合成同事",projectPath:"",mode:"readonly" as const,
+      summary:"原请求",rawMessage:"原请求",createdAt:"2026-01-01T00:00:00.000Z",updatedAt:"2026-01-01T00:00:00.000Z"};
+    inst.operator.store.saveRequestCard({...commonCard,id:"RC-001",title:"久待确认的真实旧请求",status:"pending_owner"},1);
+    inst.operator.store.createImApproval({...commonCard,id:"RC-002",title:"仅原飞书批准",status:"pending_owner"},2,"fixture-owner","仅本次","project");
+    for(let n=3;n<=57;n++)inst.operator.store.saveRequestCard({...commonCard,id:"RC-"+String(n).padStart(3,"0"),
+      title:"已处理历史",status:"rejected",createdAt:"2026-12-28T00:00:00.000Z",updatedAt:"2026-12-28T00:00:00.000Z"},n);
+    expect(inst.operator.getSnapshot().requestCards).not.toContainEqual(expect.objectContaining({id:"RC-001"}));
+    const prioritized=await pending(owner,inst.id) as typeof approvals;
+    expect(prioritized.approvals.filter(x=>x.kind==="request").map(x=>x.record.title)).toEqual(["久待确认的真实旧请求"]);
+
     const external=await service.resolveOrCreateImSession("feishu:fixture-external","原飞书对话","feishu");
     const channelId=inst.operator.defaultFeishuChannelId;
     const principal=await configureVerifiedTestOwner(inst.operator,"fixture-external","fixture-owner");

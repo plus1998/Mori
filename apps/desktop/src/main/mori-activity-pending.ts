@@ -14,7 +14,8 @@ const pendingDraftActionable=(job:OperatorSnapshot["pendingDraftJobs"][number])=
 
 /** Narrow local-owner projection: don't return the complete operator snapshot
  * to an activity list, only actual unresolved approvals and factual states. */
-export function projectActivityApprovals(assistantId:string,snapshot:OperatorSnapshot,shares:TopicShareCandidate[]):PendingActivityApprovalSnapshot{
+type ApprovalSource=Pick<OperatorSnapshot,"requestCards"|"pendingDraftJobs"|"memoryProposals"|"pendingDocWriteRequests"|"projects"|"chatNames"|"channels"|"members">;
+export function projectActivityApprovals(assistantId:string,snapshot:ApprovalSource,shares:TopicShareCandidate[]):PendingActivityApprovalSnapshot{
   const approvals:PendingActivityApproval[]=[
     ...snapshot.requestCards.filter(r=>r.status==="pending_owner").map(record=>({
       kind:"request" as const,record,ref:record.id,token:token(assistantId,"request",record),actionable:true as const})),
@@ -33,7 +34,18 @@ export function projectActivityApprovals(assistantId:string,snapshot:OperatorSna
     memberNames:Object.fromEntries(snapshot.members.map(m=>[m.id,m.displayName]))};
 }
 export function loadActivityApprovals(operator:OperatorHost,assistantId:string):PendingActivityApprovalSnapshot {
-  return projectActivityApprovals(assistantId,operator.getSnapshot(),operator.listTopicShareApprovals());
+  const store=operator.store;
+  // Query pending rows directly. A recent-history snapshot (50 request
+  // cards) can otherwise hide a still pending older request behind 50
+  // already processed entries; don't read unrelated private memories/docs.
+  const source:ApprovalSource={
+    requestCards:store.listRequestCards(1000,"pending_owner").filter(card=>!store.imApproval(card.id)),
+    pendingDraftJobs:store.listDispatchJobsByStatus(["awaiting_reply_review"]),
+    memoryProposals:store.listMemoryProposals({status:"pending_owner",limit:200}),
+    pendingDocWriteRequests:store.listDocWriteRequests("pending_owner",200),
+    projects:operator.listProjects(),chatNames:store.listChatNames(),channels:store.listChannelsPublic(),members:store.listPrincipals(),
+  };
+  return projectActivityApprovals(assistantId,source,operator.listTopicShareApprovals());
 }
 function validString(value:unknown,max:number):value is string{return typeof value==="string"&&value.length<=max;}
 function validate(value:unknown):PendingActivityApprovalCommand{
