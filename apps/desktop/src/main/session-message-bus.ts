@@ -1540,8 +1540,11 @@ export class SessionMessageBus {
       return previous;
     }
     if (!["unknown","accepted"].includes(previous.state)) throw new Error("动作尚未进入原生投递。");
-    if (previous.state==="accepted" && ack.state==="unknown") return previous;
+    // A provider can accept a queue and later report a lost consumption receipt.
+    // Record that fact explicitly; neither state is a license to resubmit.
     const merged={...previous,...ack};
+    if(!ack.detail && (ack.state==="accepted"||ack.state==="stopped"||ack.state==="consumed"))delete merged.detail;
+    if(!ack.detail && ack.state==="unknown")merged.detail="原生消费状态待核对，不自动重投。";
     if (ack.state==="not_delivered") {
       // Known non-delivery, including a steer race: preserve the same message and its text
       // for a later native turn; unknown dispatch must never fall through to this branch.

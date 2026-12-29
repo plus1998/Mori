@@ -102,6 +102,8 @@ describe("real SessionMessageBus restricted endpoints", () => {
       generation++;
       h = open(path, a);
       expect((await h.bus.dispatchEndpoint(cmds[0]!)).state).toBe("accepted");
+      expect(h.bus.recordEndpointReceipt("bud",id,{state:"unknown",nativeId:"native-codex",turnId:"1"}).state).toBe("unknown");
+      expect((await h.bus.dispatchEndpoint(cmds[0]!)).state).toBe("unknown");
       expect(() => h.bus.recordEndpointReceipt("bud", id, { state: "consumed", turnId: "bad" })).toThrow(
         "不符",
       );
@@ -110,6 +112,7 @@ describe("real SessionMessageBus restricted endpoints", () => {
           .state,
       ).toBe("consumed");
       expect((await h.bus.dispatchEndpoint(cmds[0]!)).state).toBe("consumed");
+      expect((await h.bus.dispatchEndpoint(cmds[0]!)).detail).toBeUndefined();
       expect(()=>h.bus.recordEndpointReceipt("bud",id,{state:"consumed",turnId:"unrelated"})).toThrow("标识不符");
       expect(()=>h.bus.recordEndpointReceipt("bud",id,{state:"not_delivered"})).toThrow("终态回执冲突");
       expect(seen.length).toBe(3);
@@ -377,3 +380,28 @@ test("cross-assistant collaboration shares the transport but cannot forge anothe
     drop2();
     h.close();
   }));
+
+
+test("100 pending recipient commands survive reopen and two competing drainers, each consumed exactly once",()=>fixture(async path=>{
+  let now=200,blocked=true;
+  const seen=new Map<string,number>();
+  const a=endpoint({probe:()=>({busy:blocked,awaitingUser:false,canSteer:false}),
+    deliver:async c=>{await Promise.resolve();seen.set(c.actionKey,(seen.get(c.actionKey)??0)+1);return {state:"consumed",nativeId:c.to.id};}});
+  const commands=Array.from({length:100},(_,i)=>command("append","worker:"+i,"fan:"+i));
+  let h=open(path,a,()=>now);
+  const receipts=await Promise.all(commands.map(c=>h.bus.dispatchEndpoint(c)));
+  expect(receipts.every(r=>r.state==="queued")).toBe(true);
+  expect(new Set(receipts.map(r=>r.busMessageId)).size).toBe(100);
+  expect(seen.size).toBe(0);h.close();
+  now+=3000;blocked=false;
+  h=open(path,a,()=>now);const other=open(path,a,()=>now);
+  try{
+    await Promise.all([h.bus.drainEndpoints("bud"),other.bus.drainEndpoints("bud")]);
+    await Promise.all([h.bus.drainEndpoints("bud"),other.bus.drainEndpoints("bud")]);
+    const restored=await Promise.all(commands.map(c=>other.bus.dispatchEndpoint(c)));
+    expect(restored.map(r=>r.busMessageId)).toEqual(receipts.map(r=>r.busMessageId));
+    expect(restored.every(r=>r.state==="consumed")).toBe(true);
+    expect(seen.size).toBe(100);expect([...seen.values()].every(n=>n===1)).toBe(true);
+    expect(h.db.prepare("SELECT count(*) n FROM session_messages").get()?.n).toBe(100);
+  }finally{other.close();h.close();}
+}));

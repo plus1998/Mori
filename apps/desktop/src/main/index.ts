@@ -711,6 +711,7 @@ import { ActiveRunBillingStateStore } from "./active-run-billing-state";
 import { type ActiveRunRuntimeStateInput, ActiveRunRuntimeStateStore } from "./active-run-runtime-state";
 import { AgentLifecycleService } from "./agent-lifecycle-service";
 import { type AgentOrchestrationStore, createAgentOrchestrationStore } from "./agent-orchestration-store";
+import { nativeProjectStopEvidence, nativeProjectOutputRef } from "./multi-agents-native-receipts";
 import {
   MultiAgentsService,
   resolveMultiAgentsSourceNotificationDelivery,
@@ -5666,18 +5667,9 @@ app
           return {state:"confirmed",evidence:"completed:"+attempt.attemptId};
         return {state:"requested"};
       },
-      stopEvidence:(id,attemptId)=>{
-        if (!attemptId || !conversationStore.getThread(id)) return {state:"unknown"};
-        // Only a native terminal observation on the precise main attempt, not Mori's local
-        // finally/abort state or an event from one of its subagents. Query no conversation body.
-        if(!sessionMessageDb.prepare("SELECT 1 FROM sqlite_master WHERE name='thread_run_events'").get())return {state:"unknown"};
-        const row=sessionMessageDb.prepare(`SELECT id FROM thread_run_events WHERE thread_id=? AND run_attempt_id=?
-          AND scope IN ('main','both') AND event_type IN ('run.attempt.completed','run.attempt.failed','run.attempt.cancelled')
-          AND json_extract(metadata_json,'$.codexMethod')='turn/completed'
-          AND json_extract(metadata_json,'$.status') IN ('interrupted','completed','failed')
-          AND coalesce(json_extract(metadata_json,'$.subagentChildTurn'),0)=0 LIMIT 1`).get(id,attemptId);
-        return row ? {state:"confirmed",evidence:String(row.id)}:{state:"unknown"};
-      },
+      memberOutput:(id,attempt)=>nativeProjectOutputRef(sessionMessageDb,id,attempt),
+      stopEvidence:(id,attemptId)=> conversationStore.getThread(id)
+        ? nativeProjectStopEvidence(sessionMessageDb,id,attemptId):{state:"unknown"},
       cancelNotifications: (threadId, runId) => {
         if (!conversationStore.getThread(threadId)) return;
         const queued = conversationStore.listThreadFollowUps(threadId, { statuses: ["queued"] });

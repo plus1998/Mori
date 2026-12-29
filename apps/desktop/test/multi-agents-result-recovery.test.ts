@@ -3,6 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { nativeProjectStopEvidence, nativeProjectOutputRef } from "../src/main/multi-agents-native-receipts";
+import { ConversationV2Store } from "../src/main/conversation-v2-store";
 import { MultiAgentsService } from "../src/main/multi-agents-service";
 import { SessionMessageStore } from "../src/main/session-message-store";
 import { SessionMessageBus } from "../src/main/session-message-bus";
@@ -144,6 +146,9 @@ test("legacy running restart never succeeds, result can be deferred on mute and 
     await h.service.tick();
     expect(h.service.runs()[0]?.tasks[0]).toMatchObject({ status: "blocked", executionState: "unknown" });
     expect(delivered).toBe(0);
+    threads.set("member",thread("member","completed"));
+    await h.service.tick();
+    expect(h.service.runs()[0]!.tasks[0]!.executionState).toBe("unknown");
     expect(()=>h.service.assertCanStartAttempt("member")).toThrow("停止尚未核实");
     await expect(h.service.tool("main","multi_agents_update",{runId:"r",tasks:[{taskId:"m",status:"cancelled"}]})).rejects.toThrow("原生停止");
     h.bus.setMuted("main", true);
@@ -298,3 +303,28 @@ test("a restored project Bus accepts only the exact native input target and atte
   expect(store.recordNativeInput(m.busMessageId,"member","a","consumed","different")).toBe(false);
   db.close();
 }));
+
+
+test("a V2-only project release requires the provider's exact original main turn, not local cancellation, another attempt, or a child",()=>{
+  const db=new DatabaseSync(":memory:");
+  new ConversationV2Store(db).initialize();
+  expect(db.prepare("SELECT name FROM sqlite_master WHERE name='thread_run_events'").get()).toBeUndefined();
+  const stmt=db.prepare("INSERT INTO conversation_provider_inputs_v2(conversation_id,input_id,first_seq,version_seq,source_json) VALUES(?,?,1,1,?)");
+  const put=(id:string,attempt:string,scope:string,metadata:unknown)=>stmt.run("thread",id,JSON.stringify({
+    id,threadId:"thread",eventType:"request.cancelled",scope,runAttemptId:attempt,metadata}));
+  const terminal={codexMethod:"turn/completed",turnId:"turn-1",status:"interrupted"};
+  put("local","a","main",{status:"interrupted",origin:"local_abort"});
+  put("child","a","agent",terminal);
+  put("child-tagged","a","both",{...terminal,subagentChildTurn:true});
+  put("late","other","main",terminal);
+  expect(nativeProjectStopEvidence(db,"thread","a").state).toBe("unknown");
+  put("native","a","main",terminal);
+  expect(nativeProjectStopEvidence(db,"thread","a")).toEqual({state:"confirmed",evidence:"native"});
+  expect(nativeProjectStopEvidence(db,"other-thread","a").state).toBe("unknown");
+  const m=db.prepare(`INSERT INTO conversation_messages_v2(message_id,conversation_id,turn_id,run_id,role,channel,created_seq,version_seq,status,agent_id) VALUES(?,'thread','turn-1',?,'assistant','answer',?,?,?,?)`);
+  m.run("own","a",1,1,"final",null);m.run("child","a",2,2,"final","sub");m.run("other","b",3,3,"final",null);
+  m.run("stream","a",4,4,"streaming",null);
+  expect(nativeProjectOutputRef(db,"thread","a")).toEqual({messageId:"own",turnId:"turn-1"});
+  expect(nativeProjectOutputRef(db,"other-thread","a")).toBeUndefined();
+  db.close();
+});

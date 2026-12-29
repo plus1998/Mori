@@ -26,6 +26,7 @@ interface Host {
   busy(id: string): boolean;
   latestAttempt(id: string): { attemptId: string; status: string } | undefined;
   cancel(threadId: string,expectedAttemptId?: string): Promise<void | {state:"confirmed"|"requested"|"unknown"; evidence?:string}>;
+  memberOutput?(threadId:string,attemptId:string):{messageId:string;turnId:string}|undefined;
   /** Read-only reconciliation of the precise old turn; local abort/idle is not proof. */
   stopEvidence?(threadId:string, attemptId?:string): {state:"confirmed"|"unknown";evidence?:string};
   sendRevision?(input:{runId:string;sourceThreadId:string;memberThreadId:string;taskId:string;revision:number;objective:string;commandId:string}):
@@ -1435,7 +1436,9 @@ export class MultiAgentsService {
       const fact = active ? "running" : (thread.status==="blocked" ? "blocked" :
         (thread.status==="failed" || attempt?.status==="failed") ? "failed" :
         attempt?.status==="cancelled" ? "unknown" :
-        (attempt?.status==="completed" || thread.status==="completed") ? "completed" : "unknown");
+        // A prior turn can leave a completed thread shell while this linked attempt
+        // has no matching terminal. A thread-level badge cannot discharge its work.
+        attempt?.status==="completed" ? "completed" : "unknown");
       if (task.executionState!==fact) {task.executionState=fact;changed=true;}
       if (active) {
         if (task.status !== "running" || task.error) {
@@ -1613,6 +1616,10 @@ export class MultiAgentsService {
       const memberThreadId=observed.memberThreadId??task.threadId;
       if (!memberThreadId) continue;
       const {attemptKey,key:terminalKey,outcome,quotaExhausted}=observed;
+      if(!observed.nativeOutput && !attemptKey.startsWith("attempt:")){
+        const output=this.host.memberOutput?.(memberThreadId,attemptKey);
+        if(output){observed.nativeOutput=output;modified=true;}
+      }
       if (observed.review!=="pending" || observed.wake==="consumed") continue;
       if (observed.wake==="accepted" || observed.wake==="unknown") {
         if (!observed.busMessageId) {

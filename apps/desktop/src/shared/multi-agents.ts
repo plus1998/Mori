@@ -45,6 +45,7 @@ export interface MultiAgentsResult {
   content: string;
   observedAt: string;
   memberThreadId?:string;
+  nativeOutput?:{messageId:string;turnId:string};
   quotaExhausted?:boolean;
   review: "pending" | "accepted" | "changes_requested";
   decision?: string;
