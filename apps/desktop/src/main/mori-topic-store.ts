@@ -362,6 +362,29 @@ export class MoriTopicStore {
           }
           continue;
         }
+        const existingSession = this.topicSessionByThread(session.threadId);
+        if (existingSession) {
+          // This may be a new Topic session created by an earlier staged/dev build before the
+          // one-time marker existed. Preserve the authoritative linkage; never mint a placeholder.
+          this.recordLegacyMapping("session", session.threadId, existingSession.topicId, "existing");
+          if (
+            !session.imPlatform &&
+            !session.introducedChannels?.length &&
+            !keys.length &&
+            resolveDesktopAuthority
+          ) {
+            const live = resolveDesktopAuthority(session.threadId);
+            const current = live ? this.currentSession(existingSession.topicId, live) : undefined;
+            if (
+              live &&
+              current?.threadId === session.threadId &&
+              live.isOwner &&
+              live.principalId === ownerPrincipalId
+            )
+              mapped.set(session.threadId, { topicId: current.topicId, auth: live });
+          }
+          continue;
+        }
         if (session.imPlatform || session.introducedChannels?.length || keys.length) {
           this.recordLegacyMapping("session", session.threadId, undefined, "quarantined");
           quarantined++;

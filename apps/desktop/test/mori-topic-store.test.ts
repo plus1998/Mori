@@ -441,4 +441,20 @@ describe("persistent Topic catalog", () => {
     });
     expect(o.getWorkItem(item.id)?.topicBusinessState).toBe("accepted");
   });
+  test("startup migration never creates a placeholder for an existing scoped session", () => {
+    const { s, scope } = fixture();
+    const { sc, auth } = scope({ platform: "desktop", chatType: "local", principalId: "owner" });
+    const owner = { ...auth, isOwner: true };
+    const topic = s.createTopic({ scopeId: sc.id, title: "Existing", auth: owner });
+    s.bindSession({ topicId: topic.id, threadId: "existing", auth: owner });
+    const old = { sessions: [{ threadId: "existing", title: "Do not duplicate" }] };
+    expect(s.migrateLegacyOnce(old, "owner", () => owner)).toEqual({ topics: 0, items: 0, quarantined: 0 });
+    expect(s.listTopics(sc.id, owner)).toHaveLength(1);
+    expect(s.legacyMapping("session", "existing")?.disposition).toBe("existing");
+    expect(
+      s.migrateLegacyOnce({ sessions: [{ threadId: "later-new", title: "Not old" }] }, "owner", () => owner)
+        .topics,
+    ).toBe(0);
+    expect(s.listTopics(sc.id, owner)).toHaveLength(1);
+  });
 });
