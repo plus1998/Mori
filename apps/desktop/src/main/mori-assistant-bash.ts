@@ -9,10 +9,23 @@ const outputLimit = 32_768;
 export type BashTerminalEvidence = { pid: number; exitCode: number; scope: "managed-process-group" };
 
 function explicitlyDetached(command: string): boolean {
-  // Detect visible background/escape instructions. This is deliberately
-  // conservative, not a security parser or proof that arbitrary scripts cannot
-  // escape their process group (e.g. through an executable or remote service).
-  return /(?<![&<>])&(?![&>\d-])|\b(?:setsid|nohup|disown|daemonize|launchctl|systemd-run|start-stop-daemon)\b|\b(?:start_new_session|detached)\s*[:=]\s*(?:true|True|1)\b|\bdocker\s+(?:run|compose\s+up)\b[^\n]*\s(?:-d|--detach)\b/.test(command);
+  // An '&' inside a literal URL/string or a redirection is not a shell job.
+  // Detect visible background/escape instructions without confusing routine
+  // quoted query strings. This remains a conservative signal, not a complete
+  // shell parser or proof that arbitrary executables cannot escape the group.
+  let quote: "'" | '"' | undefined;
+  let escaped = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (escaped) { escaped = false; continue; }
+    if (ch === "\\" && quote !== "'") { escaped = true; continue; }
+    if (quote) { if (ch === quote) quote = undefined; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === "&" && command[i - 1] !== ">" && command[i - 1] !== "<" &&
+        command[i - 1] !== "&" && command[i + 1] !== "&" && command[i + 1] !== ">") return true;
+  }
+  return /(?:^|[;|&()\n])\s*(?:(?:command|exec|sudo|env)\s+)*(?:[^\s;|&()]*\/)?(?:setsid|nohup|disown|daemonize|systemd-run|start-stop-daemon)\b/.test(command) ||
+    /\blaunchctl\s+(?:start|bootstrap|kickstart|submit|load)\b|\b(?:start_new_session|detached)\s*[:=]\s*(?:true|True|1)\b|\bdocker\s+(?:run|compose\s+up)\b[^\n]*\s(?:-d|--detach)\b/.test(command);
 }
 
 function managedGroupGone(pid: number | undefined): pid is number {
