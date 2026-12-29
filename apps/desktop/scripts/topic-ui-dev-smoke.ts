@@ -224,6 +224,12 @@ async function seedCards() {
   topics.registerExecution({...pendingFact,execution:{key:pendingFact.executionKey,status:"queued"}});
   topics.recordExecution({...pendingFact,state:"running"});
   topics.recordExecution({...pendingFact,state:"succeeded",receipt:{result:"原采购验收证据"}});
+  const oldActive=op.createTopicWorkItem({topicId:other.id,title:"独立采购后续安排",objective:"继续原采购核对",auth:otherAuth,sourceKey:"old-active-item",actionKey:"create"});
+  topics.updateWorkFollowUp({itemId:oldActive.id,topicId:other.id,expectedRevision:oldActive.revision,expectedSpecRevision:oldActive.specRevision,
+    nextFollowUpAt:"2099-12-30T03:00:00.000Z",sourceKey:"old-active-item",actionKey:"schedule",auth:otherAuth});
+  const oldActiveFact={itemId:oldActive.id,topicId:other.id,specRevision:1,attempt:"existing",executionKey:"old-active-fact",auth:otherAuth};
+  topics.registerExecution({...oldActiveFact,execution:{key:oldActiveFact.executionKey,status:"queued"}});
+  topics.recordExecution({...oldActiveFact,state:"running"});
   op.saveMemoryProposal({id:"fixture-memory-pending",type:"fact",visibilityScope:"owner_only",title:"待确认合成记忆",content:"这是一条离线验收提议",importance:.5,pinned:false,proposalKind:"ordinary",reason:"用户尚未决定",status:"pending_owner",createdAt:now,updatedAt:now});
   const unknownTopic=topics.createTopic({scopeId:otherScope.id,title:"仍需核对的活动",auth:otherAuth});
   const unresolved=op.createTopicWorkItem({topicId:unknownTopic.id,title:"核对未确认结果",objective:"不可假装完成",auth:otherAuth,sourceKey:"unknown",actionKey:"create"});
@@ -231,7 +237,7 @@ async function seedCards() {
   topics.registerExecution({...unknownFact,execution:{key:unknownFact.executionKey,status:"queued"}});
   topics.recordExecution({...unknownFact,state:"unknown"});
   db.close();
-  return { selected, target, source, subscription, sqlite,pendingReview };
+  return { selected, target, source, subscription, sqlite,pendingReview,oldActive };
 }
 const cards = nativeRounds ? undefined : await seedCards();
 const groupFixture=workGroupMode?await seedWorkGroupFixture(profile,home):undefined;
@@ -459,7 +465,7 @@ try {
   } else if (nativeRounds) {
     await runNativeTopicScenario(page, root, profile, await allocatePort(), projectOrigin,modelComposer);
   } else {
-    const { selected, target, source, subscription, sqlite,pendingReview } = cards!;
+    const { selected, target, source, subscription, sqlite,pendingReview,oldActive } = cards!;
     const sidebar=page.locator(".mori-codex-sidebar");
     if(!await sidebar.isVisible())await page.getByRole("button",{name:"打开工作区卡片"}).click();
     await expect(sidebar.getByRole("tab",{name:"活动",exact:true})).toBeVisible();
@@ -522,6 +528,22 @@ try {
     await expect(sidebar.getByText("执行中",{exact:true})).toBeVisible();
     await page.screenshot({path:path.join(root,"topic-sidebar-expanded.png")});
     await sidebar.getByRole("button",{name:/独立采购主题/}).click();
+    await sidebar.getByRole("button",{name:/独立采购后续安排.*执行中/}).click();
+    const oldScopeDialog=page.getByRole("dialog",{name:"独立采购后续安排",exact:true});
+    await expect(oldScopeDialog.getByText("执行中",{exact:true})).toBeVisible();
+    await expect(oldScopeDialog.getByRole("button",{name:"取消后续跟进",exact:true})).toBeVisible();
+    await expect(oldScopeDialog.getByRole("button",{name:/更正所属话题|更正所属活动|转移事项/})).toBeEnabled();
+    await oldScopeDialog.getByRole("button",{name:"取消后续跟进",exact:true}).click();
+    await oldScopeDialog.getByRole("button",{name:"确认",exact:true}).click();
+    await expect.poll(()=>{
+      const db=new DatabaseSync(sqlite,{readOnly:true});
+      try{return db.prepare("SELECT next_follow_up_at FROM assistant_work_items WHERE id=?").get(oldActive.id)?.next_follow_up_at;}
+      finally{db.close();}
+    }).toBeNull();
+    await expect(oldScopeDialog.getByText("执行中",{exact:true})).toBeVisible();
+    await page.screenshot({path:path.join(root,"activity-old-scope-item.png")});
+    await oldScopeDialog.getByRole("button",{name:"关闭",exact:true}).click();
+    expect((await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"))).currentThreadId).toBe(threadId);
     await expect(sidebar.getByRole("button",{name:/采购最初记录/})).toBeVisible();
     const beforeHistory=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
     const mainFeed=await page.locator(".mori-messages").elementHandle();
@@ -546,7 +568,7 @@ try {
     expect(afterReturn.currentThreadId).toBe(threadId);expect(afterReturn.primaryDesktopThreadId).toBe(threadId);
     expect(afterReturn.sessions).toEqual(beforeHistory.sessions);
     await expect(page.locator(".mori-conversation-harness")).toBeVisible();
-    await fs.writeFile(path.join(root,"activity-reconciliation.json"),JSON.stringify({activeFirst:true,unconfirmedNotCompleted:true,completedHistoryCount:24,orderByCompletedAt:ordered,scrollProof,samePrimary:true,historyReadOnly:true,olderHistoryLoaded:true,mainFeedAndComposerSameNodes:true,unchangedSessionCatalog:true},null,2));
+    await fs.writeFile(path.join(root,"activity-reconciliation.json"),JSON.stringify({activeFirst:true,unconfirmedNotCompleted:true,completedHistoryCount:24,orderByCompletedAt:ordered,scrollProof,samePrimary:true,historyReadOnly:true,olderHistoryLoaded:true,mainFeedAndComposerSameNodes:true,unchangedSessionCatalog:true,oldScopeFutureCancelledWithoutStopping:true},null,2));
     await sidebar.getByRole("button",{name:/出行预算/}).click();
     await expect(sidebar.getByText("暂无可打开的关联会话",{exact:true})).toBeVisible();
     await page.getByRole("button",{name:"收起工作区卡片"}).click();

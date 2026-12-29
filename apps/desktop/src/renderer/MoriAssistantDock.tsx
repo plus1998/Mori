@@ -32,7 +32,7 @@ import {
 } from "./MoriMascot";
 import { MoriPetSprite } from "./MoriPetSprite";
 import { WorkPortrait } from "./WorkPortrait";
-import { MoriActivityPending } from "./MoriActivityPending";
+import { MoriActivityItemDialog, MoriActivityPending } from "./MoriActivityPending";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import "./mori-assistant-dock.css";
 
@@ -280,11 +280,15 @@ const SIDEBAR_TABS: ReadonlyArray<{ id: MoriSidebarTab; label: string }> = [
   { id: "customize", label: "自定义" },
 ];
 
-export function TopicSidebarList({view,currentSessionId,sessionBusy,onOpenSession}:{
-  view:TopicSidebarView;currentSessionId?:string|undefined;sessionBusy:boolean;onOpenSession:(session:TopicSidebarSession)=>void;
+export function TopicSidebarList({assistantId,view,currentSessionId,sessionBusy,onOpenSession}:{
+  assistantId:string;view:TopicSidebarView;currentSessionId?:string|undefined;sessionBusy:boolean;onOpenSession:(session:TopicSidebarSession)=>void;
 }){
   const [expanded,setExpanded]=useState<Set<string>>(()=>new Set());
   const {topics,unassigned}=view;
+  type TopicRow=TopicSidebarView["topics"][number];
+  const [selectedItem,setSelectedItem]=useState<{topic:TopicRow;item:TopicRow["items"][number]}>();
+  const selectedLocal=selectedItem?.topic.sessions.find(s=>s.kind==="conversation"&&s.state==="current"&&(!s.platform||s.platform==="desktop"));
+  const selectedExternal=selectedItem?.topic.sessions.find(s=>s.kind==="conversation"&&s.state==="current"&&(s.platform==="feishu"||s.platform==="wechat"));
   const sessionRow=(s:TopicSidebarSession)=>(
     <li key={s.threadId}><button type="button"
       className={"mori-sidebar-session-item"+(s.threadId===currentSessionId?" is-active":"")}
@@ -313,8 +317,10 @@ export function TopicSidebarList({view,currentSessionId,sessionBusy,onOpenSessio
           {topic.sessions.length?<><div className="mori-sidebar-group-title">{i18n.t("moriSidebar.relatedSessions")}</div>
             <ul className="mori-sidebar-feed">{topic.sessions.map(sessionRow)}</ul></>:<p className="mori-sidebar-empty">{i18n.t("moriSidebar.noRelatedSession")}</p>}
           {topic.items.length?<><div className="mori-sidebar-group-title">{i18n.t("moriSidebar.itemProgress")}</div>
-            <ul className="mori-sidebar-feed">{topic.items.map(item=><li key={item.id} className="mori-topic-sidebar-progress">
-              <span className="mori-sidebar-session-title">{item.title}</span><span className="mori-topic-sidebar-state">{moriOperatorUiText(stageText[item.stage])}</span>
+            <ul className="mori-sidebar-feed">{topic.items.map(item=><li key={item.id}>
+              <button type="button" className="mori-topic-sidebar-progress" onClick={()=>setSelectedItem({topic,item})}>
+                <span className="mori-sidebar-session-title">{item.title}</span><span className="mori-topic-sidebar-state">{moriOperatorUiText(stageText[item.stage])}</span><ChevronRight size={12} aria-hidden/>
+              </button>
             </li>)}</ul></>:null}
         </div>:null}
       </section>;
@@ -335,6 +341,10 @@ export function TopicSidebarList({view,currentSessionId,sessionBusy,onOpenSessio
       <ul className="mori-sidebar-feed">{unassigned.map(sessionRow)}</ul>
     </section>:null}
     {!topics.length&&!unassigned.length?<p className="mori-sidebar-empty">{i18n.t("moriSidebar.noTopics")}</p>:null}
+    {selectedItem?<MoriActivityItemDialog assistantId={assistantId} topicId={selectedItem.topic.id} itemId={selectedItem.item.id}
+      topicTitle={selectedItem.topic.title} title={selectedItem.item.title} stage={selectedItem.item.stage}
+      {...(selectedLocal?{threadId:selectedLocal.threadId}:selectedExternal?.platform?{platform:selectedExternal.platform}:{})}
+      onClose={()=>setSelectedItem(undefined)}/>:null}
   </div>;
 }
 
@@ -365,7 +375,7 @@ function MoriTopicSidebar({assistantId,currentSessionId,sessionBusy,onOpenSessio
     <MoriActivityPending key={assistantId} assistantId={assistantId}
       {...(pendingInput?{pendingInput}:{})} {...(currentSessionId?{currentThreadId:currentSessionId}:{})}
       {...(view?{view}:{})} onOpenPrimaryPending={onOpenPrimaryPending}/>
-    {view?<TopicSidebarList view={view} currentSessionId={currentSessionId} sessionBusy={sessionBusy} onOpenSession={onOpenSession}/>:
+    {view?<TopicSidebarList assistantId={assistantId} view={view} currentSessionId={currentSessionId} sessionBusy={sessionBusy} onOpenSession={onOpenSession}/>:
       <p role="status" className="mori-sidebar-empty">{i18n.t(error?"moriSidebar.topicUnavailable":"moriSidebar.loading")}</p>}
   </div>;
 }

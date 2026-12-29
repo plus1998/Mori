@@ -474,7 +474,9 @@
 .mori-topic-sidebar-toggle > svg { flex: none; color: var(--text-muted); transition: transform 140ms ease; }
 .mori-topic-sidebar-toggle > svg.is-open { transform: rotate(90deg); }
 .mori-topic-sidebar-detail { margin-left: 11px; padding-left: 7px; border-left: 1px solid color-mix(in srgb,var(--text-primary) 10%,transparent); display:flex; flex-direction:column; gap:5px; }
-.mori-topic-sidebar-progress { display:flex; align-items:center; gap:6px; padding:5px 7px; color:var(--text-primary); font-size:12px; }
+.mori-topic-sidebar-progress { display:flex; align-items:center; width:100%; gap:6px; padding:5px 7px; border:0; border-radius:7px; background:none; text-align:left; cursor:pointer; color:var(--text-primary); font-size:12px; }
+.mori-topic-sidebar-progress:hover {background:var(--nav-hover);}
+.mori-topic-sidebar-progress > svg {flex:none;color:var(--text-muted);}
 .mori-topic-sidebar-state { flex:none; font-size:11px; color:var(--text-muted); }
 
 /* Customizations remain in the assistant sidebar, independent of the main conversation. */
