@@ -502,6 +502,11 @@ describe("persistent Topic catalog", () => {
     });
     expect(s.listWorkItems(t.id, b.auth).map((x) => x.id)).toEqual([own.id]);
     expect(s.grantTopicForGroupReference("verified-original", c.auth)?.id).toBe(t.id);
+    expect(s.revokeTopicGroupReference("verified-original")).toBe(2);
+    expect(s.listTopics(c.sc.id, c.auth)).toHaveLength(0);
+    const late = scope({ principalId: "late" });
+    expect(s.grantTopicForGroupReference("verified-original", late.auth)).toBeUndefined();
+    expect(s.grantTopicForGroupReference("verified-original", b.auth)).toBeUndefined();
     s.revokeScopePrincipal(a.sc.id, a.auth.principalId);
     expect(s.listTopics(c.sc.id, c.auth)).toHaveLength(0);
     expect(s.listWorkItems(t.id, b.auth).map((x) => x.id)).toEqual([own.id]); // own history survives, no A content
@@ -551,8 +556,19 @@ describe("persistent Topic catalog", () => {
     expect(() =>
       s.approveTopicShare({ ...approval, targetAddress: { ...targetAddress, chatId: "private" } }),
     ).toThrow();
+    expect(s.revokeTopicSharesByApprovalRef("recalled-before-grant")).toBe(0);
+    expect(() =>
+      s.approveTopicShare({ ...approval, actionKey: "recalled", sourceApprovalRef: "recalled-before-grant" }),
+    ).toThrow();
     const share = s.approveTopicShare(approval);
     expect(s.approveTopicShare(approval).id).toBe(share.id);
+    expect(() =>
+      s.approveTopicShare({
+        ...approval,
+        actionKey: "replay-other-target",
+        targetApprovalRef: "new-but-old-source",
+      }),
+    ).toThrow();
     expect(() => s.approveTopicShare({ ...approval, approvedSummary: "replace approved content" })).toThrow();
     expect(s.listTopicSharedSummaries(tb.id, b.auth, () => true)).toEqual([
       { shareId: share.id, summary: approval.approvedSummary, state: "approved" },
