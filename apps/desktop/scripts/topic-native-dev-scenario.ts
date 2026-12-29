@@ -1,0 +1,260 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, type Page } from "@playwright/test";
+type Fact = {
+  kind: string;
+  worker?: string;
+  thread?: string;
+  model?: string;
+  provider?: string;
+  modelProvider?: string;
+  effort?: string;
+  text?: string;
+  value?: string;
+  turn?: string;
+  name?: string;
+  reason?: string;
+  answer?: string;
+};
+export async function runNativeTopicScenario(page: Page, root: string, profile: string, port: number) {
+  const readFacts = async (): Promise<Fact[]> => {
+    try {
+      return (await fs.readFile(path.join(root, "native-facts.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((s) => JSON.parse(s));
+    } catch {
+      return [];
+    }
+  };
+  async function awaitFact(check: (f: Fact[]) => boolean, label: string, ms = 35_000) {
+    const end = Date.now() + ms;
+    let rows: Fact[] = [];
+    while (Date.now() < end) {
+      rows = await readFacts();
+      const bad = rows.find((x) => x.kind === "tool_error" || x.kind === "turn_error");
+      if (bad) throw Error(label + ": " + JSON.stringify(bad));
+      if (check(rows)) return rows;
+      await new Promise((r) => setTimeout(r, 170));
+    }
+    const screen = await page
+      .locator("body")
+      .innerText()
+      .catch(() => "");
+    await fs.writeFile(path.join(root, "last-ui.txt"), screen);
+    throw Error(
+      "Timed out " +
+        label +
+        "; synthetic harness facts=" +
+        JSON.stringify(rows.slice(-6)) +
+        "; last UI saved in " +
+        root +
+        "/last-ui.txt",
+    );
+  }
+  await page.evaluate(
+    async ({ port }) => {
+      await window.eco.saveProvider({
+        id: "mori-topic-fixture",
+        name: "离线验收样本",
+        baseUrl: "http://127.0.0.1:" + port + "/v1",
+        enabled: true,
+        defaultModel: "topic-fixture-model",
+        apiCompat: "openai_responses",
+      });
+      await window.eco.saveCandidateModel({
+        id: "topic-fixture-candidate",
+        providerId: "mori-topic-fixture",
+        modelId: "topic-fixture-model",
+        displayName: "离线样本",
+        apiCompat: "openai_responses",
+      });
+      const s = await window.eco.moriAssistantSnapshot(undefined, false, "personal");
+      await window.eco.moriAssistantSaveSettings(
+        {
+          ...s.settings,
+          enabled: true,
+          accountMode: "manual",
+          agent: "codex",
+          modelSource: "custom",
+          providerId: "mori-topic-fixture",
+          model: "topic-fixture-model",
+          reasoningEffort: "high",
+          backgroundEnabled: false,
+          builtInBrowserEnabled: false,
+          computerUseEnabled: false,
+          wechatEnabled: false,
+          projectScopeMode: "allowlist",
+          skillKeys: [],
+          mcpServerIds: [],
+          accountIds: [],
+        },
+        "personal",
+      );
+      await window.eco.moriAssistantNewSession("personal");
+    },
+    { port },
+  );
+  async function send(text: string) {
+    const box = page
+      .locator(
+        '.mori-assistant-chat [contenteditable="true"],.mori-composer [contenteditable="true"],.mori-assistant-panel [contenteditable="true"],[contenteditable="true"][role="textbox"]',
+      )
+      .filter({ visible: true })
+      .last();
+    await box.waitFor({ state: "visible", timeout: 15_000 });
+    await box.fill(text);
+    await box.press("Enter");
+  }
+  await send("一起研究 Codex、Claude 和 Pi 的命令行工具。三个目标分别推进，完成后我再验收。");
+  const initial = await awaitFact(
+    (f) => new Set(f.filter((x) => x.kind === "worker_started").map((x) => x.worker)).size === 3,
+    "three independent native turns",
+    60_000,
+  );
+  const threadId = await page.evaluate(
+    async () => (await window.eco.moriAssistantSnapshot(undefined, false, "personal")).currentThreadId,
+  );
+  expect(threadId).toBeTruthy();
+  const workerFacts = initial.filter((x) => x.kind === "worker_started");
+  expect(new Set(workerFacts.map((x) => x.thread)).size).toBe(3);
+  const bodyTurn = initial.find((x) => x.kind === "turn_start" && x.text?.startsWith("一起研究 Codex"));
+  const bodyBinding = initial.find((x) => x.kind === "thread" && x.thread === bodyTurn?.thread);
+  expect(bodyBinding?.model).toBe("topic-fixture-candidate");
+  expect(bodyBinding?.modelProvider).toBe("eco_mori-topic-fixture");
+  expect(bodyTurn?.effort).toBe("high");
+  for (const worker of workerFacts) {
+    expect(worker.thread).not.toBe(bodyBinding!.thread);
+    expect(worker.model).toBe(bodyBinding!.model);
+    expect(worker.provider).toBe(bodyBinding!.modelProvider);
+    expect(initial.find((x) => x.kind === "turn_start" && x.thread === worker.thread)?.effort).toBe(
+      bodyTurn!.effort,
+    );
+  }
+  const panel = page.locator(".ma-panel"),
+    toggle = panel.getByRole("button", { name: /话题与事项/ });
+  await expect(toggle).toBeVisible();
+  await toggle.click();
+  await expect(
+    panel.getByRole("region", { name: "命令行工具调研" }).locator('article[data-stage="running"]'),
+  ).toHaveCount(3, { timeout: 12_000 });
+  await page.screenshot({ path: path.join(root, "native-three-running.png") });
+  await send("Codex 那项请补充 CLI Dot 的说明，Claude 和 Pi 的目标不变。");
+  const amended = await awaitFact(
+    (f) =>
+      f.some((x) => x.kind === "steer_consumed" && x.worker === "Codex") &&
+      f.some((x) => x.kind === "followup_receipt"),
+    "real Codex steer and native consumption",
+    40_000,
+  );
+  const steer = amended.filter((x) => x.kind === "steer_consumed");
+  expect(steer).toHaveLength(1);
+  expect(steer[0]!.thread).toBe(workerFacts.find((x) => x.worker === "Codex")!.thread);
+  expect(steer[0]!.turn).toBe(workerFacts.find((x) => x.worker === "Codex")!.turn);
+  expect(steer[0]!.text).toContain("CLI Dot");
+  const pi = panel.getByRole("article").filter({ hasText: "Pi 命令行调研" });
+  await pi.getByRole("button", { name: /Pi 命令行调研/ }).click();
+  await pi.getByRole("button", { name: "停止本次工作", exact: true }).click();
+  await pi.getByRole("button", { name: "确认", exact: true }).click();
+  const interrupted = await awaitFact(
+    (f) => f.some((x) => x.kind === "interrupted" && x.worker === "Pi"),
+    "Pi native interrupt",
+    12_000,
+  );
+  const nativePi = interrupted.find((x) => x.kind === "interrupted" && x.worker === "Pi")!;
+  expect(nativePi.thread).toBe(workerFacts.find((x) => x.worker === "Pi")!.thread);
+  expect(nativePi.turn).toBe(workerFacts.find((x) => x.worker === "Pi")!.turn);
+  // This fixture actually confirms the terminal for the exact native turn, not just the RPC acknowledgement.
+  await expect(pi).toHaveAttribute("data-stage", "stopped", { timeout: 15_000 });
+  await fs.writeFile(path.join(root, "release-Claude"), "ok");
+  await fs.writeFile(path.join(root, "release-Codex"), "ok");
+  await awaitFact(
+    (f) =>
+      f.some((x) => x.kind === "completed" && x.worker === "Codex") &&
+      f.some((x) => x.kind === "completed" && x.worker === "Claude"),
+    "both native completions",
+    30_000,
+  );
+  await expect(panel.locator('article[data-stage="review"]')).toHaveCount(2, { timeout: 22_000 });
+  await expect(panel.locator('article[data-stage="done"]')).toHaveCount(0);
+  await page.screenshot({ path: path.join(root, "native-awaiting-review.png") });
+  await send("按刚才的目标验收已提交的结果。");
+  await expect(panel.locator('article[data-stage="done"]')).toHaveCount(2, { timeout: 45_000 });
+  await expect(panel.locator("article")).toHaveCount(3);
+  const labels = await panel.innerText();
+  const chat = await page.locator(".mori-messages").innerText();
+  await fs.writeFile(path.join(root, "native-chat-visible.txt"), chat);
+  // Normal conversation and the cards must not display orchestration prompts, raw tool commands, or IDs.
+  for (const visible of [labels, chat])
+    expect(visible).not.toMatch(
+      /\b[SW]-[a-f\d]{3,}\b|\b(?:wi|topic|scope|lease|smsg)_[a-f\d-]{8,}\b|分身|本体验收|已绑定执行会话的事件|当前授权话题与事项候选|topic-fixture-candidate|mori_(?:topic_|start_subtask)/i,
+    );
+  await page.screenshot({ path: path.join(root, "native-real-reviews.png") });
+  const op = new DatabaseSync(path.join(profile, "mori-personal.sqlite"), { readOnly: true });
+  const items = op
+    .prepare("SELECT title,spec_revision,topic_business_state FROM assistant_work_items ORDER BY title")
+    .all();
+  expect(items).toHaveLength(3);
+  expect(
+    items
+      .filter((i) => i.topic_business_state === "accepted")
+      .map((i) => i.title)
+      .sort(),
+  ).toEqual(["Claude 命令行调研", "Codex 命令行调研"]);
+  for (const i of items) expect(i.spec_revision).toBe(i.title === "Codex 命令行调研" ? 2 : 1);
+  const inbox = op
+    .prepare("SELECT state,COUNT(*) AS count FROM assistant_inbox WHERE platform='desktop' GROUP BY state")
+    .all();
+  expect(inbox.map((x) => [x.state, x.count])).toEqual([["consumed", 3]]);
+  const execution = op
+    .prepare(`SELECT w.title, e.topic_spec_revision AS revision, e.topic_execution_state AS state,
+    CASE WHEN e.topic_spec_revision=w.spec_revision AND NOT EXISTS(SELECT 1 FROM assistant_executions next WHERE next.item_id=e.item_id AND next.topic_supersedes_execution_key=e.execution_key) THEN 1 ELSE 0 END AS current
+    FROM assistant_executions e JOIN assistant_work_items w ON w.id=e.item_id ORDER BY w.title,e.topic_spec_revision`)
+    .all();
+  const current = execution.filter((x) => x.current === 1);
+  expect(current.filter((x) => x.state === "succeeded").map((x) => x.title)).toEqual([
+    "Claude 命令行调研",
+    "Codex 命令行调研",
+  ]);
+  expect(current.filter((x) => x.state === "cancelled").map((x) => x.title)).toEqual(["Pi 命令行调研"]);
+  const subscription = op
+    .prepare("SELECT item_id,address_json FROM assistant_reply_subscriptions WHERE status='active'")
+    .all();
+  expect(new Set(subscription.map((x) => x.item_id)).size).toBe(3);
+  for (const sub of subscription)
+    expect(JSON.parse(String(sub.address_json))).toEqual({
+      platform: "desktop",
+      channelId: "personal",
+      threadKey: threadId,
+      chatId: threadId,
+    });
+  op.close();
+  const db = new DatabaseSync(path.join(profile, "eco-coding.sqlite"), { readOnly: true });
+  const messages = db
+    .prepare(
+      "SELECT meta_kind,status,COUNT(*) AS count FROM session_messages GROUP BY meta_kind,status ORDER BY meta_kind,status",
+    )
+    .all();
+  db.close();
+  const count = (kind: string, ...states: string[]) =>
+    messages
+      .filter((x) => x.meta_kind === "endpoint." + kind && states.includes(String(x.status)))
+      .reduce((sum, x) => sum + Number(x.count), 0);
+  expect(count("start", "accepted", "consumed")).toBe(3);
+  expect(count("append", "consumed")).toBe(1);
+  expect(count("cancel", "stopped")).toBe(1);
+  expect(count("result", "consumed")).toBe(3);
+  await fs.writeFile(
+    path.join(root, "native-reconciliation.json"),
+    JSON.stringify(
+      { items, inbox, execution, messages, stopStage: "stopped", originalSubscriptions: subscription.length },
+      null,
+      2,
+    ),
+  );
+  console.log(
+    "PASS real composer → desktop IPC → assistant inbox + scoped MCP → shared bus → 3 native fixture turns, one revised/consumed, one real native interrupt, two independently reviewed; confirmed terminal UI: stopped.",
+  );
+}

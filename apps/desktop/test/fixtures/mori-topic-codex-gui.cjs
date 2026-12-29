@@ -1,0 +1,286 @@
+#!/usr/bin/env node
+// Test transport only. Reads synthetic inputs from stdin and calls the genuine allowlisted Mori MCP endpoint.
+// It never edits a Mori source, database, receipt or application state. The outer OS sandbox denies WAN/credentials.
+const fs = require("node:fs"),
+  path = require("node:path"),
+  rl = require("node:readline"),
+  { randomUUID } = require("node:crypto");
+const root = __dirname,
+  logFile = path.join(root, "native-facts.jsonl");
+if (!root.includes("/mori-topic-ui-dev-")) throw Error("Run only in a disposable Mori dev fixture");
+const names = ["Codex", "Claude", "Pi"],
+  title = (x) => x + " 命令行调研";
+const send = (v) => process.stdout.write(JSON.stringify(v) + "\n");
+const log = (kind, fields = {}) =>
+  fs.appendFileSync(logFile, JSON.stringify({ kind, ...fields, at: Date.now() }) + "\n");
+const argv = process.argv.slice(2);
+if (argv.includes("--version")) {
+  console.log("codex-cli 0.148.0");
+  process.exit(0);
+}
+if (argv[0] === "debug" && argv[1] === "models") {
+  console.log(JSON.stringify({ models: [] }));
+  process.exit(0);
+}
+const processId = randomUUID();
+let thread = processId,
+  seq = 0,
+  active,
+  tools,
+  binding;
+async function call(name, args) {
+  const u = new URL(tools.url);
+  if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost" && u.hostname !== "[::1]")
+    throw Error("Unexpected MCP host");
+  const headers = {
+    ...tools.http_headers,
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+  };
+  const rpc = async (body) =>
+    fetch(u, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jsonrpc: "2.0", ...body }),
+      signal: AbortSignal.timeout(20_000),
+    });
+  const init = await rpc({
+    id: "init",
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "mori-e2e", version: "1" },
+    },
+  });
+  const session = init.headers.get("mcp-session-id");
+  if (session) headers["Mcp-Session-Id"] = session;
+  await rpc({ method: "notifications/initialized" });
+  const response = await rpc({ id: randomUUID(), method: "tools/call", params: { name, arguments: args } });
+  if (!response.ok) throw Error("MCP " + name + " HTTP " + response.status);
+  const result = await response.json();
+  const payload = result.result,
+    text = payload?.content?.[0]?.text;
+  if (result.error || payload?.isError) {
+    log("tool_error", { name, reason: String(result.error?.message ?? text).slice(0, 255) });
+    throw Error(name + ": " + (result.error?.message ?? text));
+  }
+  let value = payload?.structuredContent;
+  if (value === undefined && typeof text === "string") {
+    try {
+      value = JSON.parse(text);
+    } catch {
+      value = text;
+    }
+  }
+  // This fixture emits only controlled synthetic tool facts, never headers/ports/keys.
+  log("tool", {
+    name,
+    tag: Array.isArray(value) ? "array" : typeof value,
+    fields: Object.keys(value ?? {}).slice(0, 12),
+  });
+  return value;
+}
+const small = (s) => String(s || "").slice(0, 340);
+function finish(turn, answer, failed = false) {
+  if (active !== turn || turn.closed) return;
+  turn.closed = true;
+  if (turn.timer) clearInterval(turn.timer);
+  const id = "answer-" + turn.id;
+  if (!failed) {
+    send({ method: "item/agentMessage/delta", params: { threadId: thread, itemId: id, delta: answer } });
+    send({
+      method: "item/completed",
+      params: { threadId: thread, item: { id, type: "agentMessage", text: answer } },
+    });
+  }
+  send({
+    method: "turn/completed",
+    params: {
+      threadId: thread,
+      turn: {
+        id: turn.id,
+        status: failed ? "failed" : "completed",
+        ...(failed ? { error: { message: answer } } : {}),
+      },
+    },
+  });
+  log(failed ? "turn_error" : "completed", {
+    worker: turn.worker,
+    answer: small(answer),
+    thread,
+    turn: turn.id,
+  });
+}
+async function run(turn, text) {
+  const worker = text.match(/样本调研分支：(Codex|Claude|Pi)/)?.[1];
+  if (worker) {
+    turn.worker = worker;
+    log("worker_started", {
+      worker,
+      thread,
+      turn: turn.id,
+      model: binding?.model,
+      provider: binding?.modelProvider,
+      effort: binding?.effort,
+    });
+    turn.timer = setInterval(() => {
+      if (fs.existsSync(path.join(root, "release-" + worker))) {
+        const answer = worker + " 调研样本已核对。" + (turn.extra ? "已处理补充：" + turn.extra : "");
+        finish(turn, answer);
+      }
+    }, 80);
+    return;
+  }
+  const catalog = async () => {
+    const x = await call("mori_topic_catalog", {});
+    return Array.isArray(x) ? x : (x?.items ?? x?.topics ?? []);
+  };
+  if (text.includes("一起研究 Codex、Claude 和 Pi") && tools) {
+    const t = await call("mori_topic_select", {
+      title: "命令行工具调研",
+      summary: "分别整理三种命令行工具的能力",
+      actionKey: "choose-research",
+    });
+    if (!t?.id) throw Error("No selected topic id: " + small(JSON.stringify(t)));
+    for (const n of names) {
+      let item = await call("mori_topic_create_item", {
+        topicId: t.id,
+        title: title(n),
+        objective: "调查 " + n + " 的命令行能力",
+        actionKey: "item-" + n,
+      });
+      if (!item?.id) throw Error("No WorkItem id: " + small(JSON.stringify(item)));
+      await call("mori_start_subtask", {
+        key: "start-" + n,
+        title: title(n),
+        prompt: "样本调研分支：" + n + "。核对本地合成说明，等待指定的补充或提交时机。",
+        workItemId: item.id,
+      });
+    }
+    finish(turn, "三项调研都已接单，进度可分别查看。");
+    return;
+  }
+  if (text.includes("Codex 那项请补充 CLI Dot") && tools) {
+    const all = await catalog(),
+      chosen = all.find((x) => x.topic.title === "命令行工具调研"),
+      item = chosen?.items.find((x) => x.title === title("Codex"));
+    if (!item) throw Error("Original work item not available in this scope");
+    await call("mori_topic_select", { topicId: chosen.topic.id, actionKey: "choose-original" });
+    await call("mori_topic_revise_item", {
+      topicId: chosen.topic.id,
+      itemId: item.id,
+      expectedSpecRevision: item.specRevision,
+      objective: "调查 Codex 命令行并核对 CLI Dot 的说明",
+      actionKey: "revise-codex",
+    });
+    const rows = await call("mori_list_subtasks", {}),
+      task = (Array.isArray(rows) ? rows : (rows.tasks ?? [])).find((x) => x.title === title("Codex"));
+    if (!task)
+      throw Error("No original native work in the selected authorized topic: " + small(JSON.stringify(rows)));
+    const r = await call("mori_steer_subtask", {
+      taskId: task.taskId,
+      runId: task.runId,
+      text: "只补充 CLI Dot 的说明",
+    });
+    log("followup_receipt", { value: small(JSON.stringify(r)) });
+    finish(turn, "已为 Codex 调研补充 CLI Dot 要求，其他两项不变。");
+    return;
+  }
+  if (text.includes("按刚才的目标验收已提交的结果") && tools) {
+    const all = await catalog(),
+      chosen = all.find((x) => x.topic.title === "命令行工具调研");
+    if (!chosen) throw Error("Missing original topic for review");
+    await call("mori_topic_select", { topicId: chosen.topic.id, actionKey: "choose-for-review" });
+    for (const i of chosen.items.filter((x) => x.businessState === "awaiting_review")) {
+      await call("mori_topic_review", {
+        topicId: chosen.topic.id,
+        itemId: i.id,
+        expectedSpecRevision: i.specRevision,
+        decision: "accepted",
+        evidence: i.title + "的本地样本已按目标核对。",
+        actionKey: "accept-" + i.id,
+      });
+    }
+    finish(turn, "已按最新目标验收提交的结果。");
+    return;
+  }
+  log("other_turn", { text: small(text), available: tools?.enabled_tools?.slice(0, 4) });
+  finish(turn, "已收到该事项的更新；等待按最新目标验收。");
+}
+rl.createInterface({ input: process.stdin }).on("line", (line) => {
+  const m = JSON.parse(line);
+  if (!m.method || m.method === "initialized") return;
+  let r = {};
+  if (m.method === "model/list") r = { data: [{ model: "topic-fixture-model" }] };
+  if (m.method === "thread/start" || m.method === "thread/resume") {
+    thread = m.params.threadId || thread;
+    binding = {
+      model: m.params.model,
+      modelProvider: m.params.modelProvider,
+      effort: m.params.config?.model_reasoning_effort,
+    };
+    tools = m.params.config?.mcp_servers?.mori_tasks;
+    if (tools)
+      send({
+        method: "mcpServer/startupStatus/updated",
+        params: { threadId: thread, name: "mori_tasks", status: "ready" },
+      });
+    r = { thread: { id: thread } };
+    log("thread", { thread, ...binding, tools: !!tools });
+  }
+  if (m.method === "thread/read")
+    r = {
+      thread: {
+        id: m.params.threadId,
+        status: { type: "notLoaded" },
+        modelProvider: binding?.modelProvider || "openai",
+      },
+    };
+  if (m.method === "turn/start") {
+    const text = (m.params.input ?? []).map((x) => x.text || "").join("\n");
+    const turn = { id: "turn-" + processId + "-" + ++seq, closed: false };
+    active = turn;
+    send({ id: m.id, result: { turn: { id: turn.id } } });
+    log("turn_start", { thread, text: small(text), effort: m.params.effort });
+    run(turn, text).catch((err) => finish(turn, String(err.message), true));
+    return;
+  }
+  if (m.method === "turn/steer") {
+    const turn = active;
+    if (!turn || turn.closed) {
+      send({ id: m.id, error: { code: -32000, message: "no active turn to steer" } });
+      return;
+    }
+    const text = (m.params.input ?? []).map((x) => x.text || "").join("\n");
+    turn.extra = text;
+    send({ id: m.id, result: { turnId: turn.id } });
+    send({
+      method: "item/completed",
+      params: {
+        threadId: thread,
+        item: {
+          id: "steer-" + randomUUID(),
+          type: "userMessage",
+          clientId: m.params.clientUserMessageId || null,
+          content: [{ type: "text", text }],
+        },
+      },
+    });
+    log("steer_consumed", { worker: turn.worker, text: small(text), thread, turn: turn.id });
+    return;
+  }
+  if (m.method === "turn/interrupt" && active && !active.closed) {
+    const turn = active;
+    turn.closed = true;
+    clearInterval(turn.timer);
+    send({ id: m.id, result: {} });
+    send({
+      method: "turn/completed",
+      params: { threadId: thread, turn: { id: turn.id, status: "interrupted" } },
+    });
+    log("interrupted", { thread, turn: turn.id, worker: turn.worker });
+    return;
+  }
+  if (m.id !== undefined) send({ id: m.id, result: r });
+});
