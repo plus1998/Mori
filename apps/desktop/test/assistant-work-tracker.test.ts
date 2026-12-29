@@ -41,7 +41,7 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
       assistantInstructions({ ...host, ...overrides }, DEFAULT_MORI_ASSISTANT_SETTINGS, "test");
     expect(instructions({})).toContain("周期检查和持续监控优先使用跟进清单");
     expect(instructions({ worker: true })).toContain("mori_work_upsert");
-    for (const variant of [{ reviewer: true }, { worker: true, tools: [] }, { tools: [] }]) {
+    for (const variant of [{ worker: true, tools: [] }, { tools: [] }]) {
       expect(instructions(variant)).not.toContain("mori_work_upsert");
     }
   });

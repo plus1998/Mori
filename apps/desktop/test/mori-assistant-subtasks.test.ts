@@ -48,7 +48,7 @@ test("SDK 和 ACP 本体按实际配置获取派发指令，分身和验收会�
   const personal = assistantInstructions({ ...host, assistantKind: "personal" }, config, "test");
   expect(personal).toContain("你是个人助理");
   expect(personal).toContain("不等待、不轮询");
-  for (const variant of [{ worker: true }, { reviewer: true }, { tools: [] }]) {
+  for (const variant of [{ worker: true }, { tools: [] }]) {
     expect(assistantInstructions({ ...host, ...variant }, config, "test")).not.toContain(
       "mori_start_subtask",
     );

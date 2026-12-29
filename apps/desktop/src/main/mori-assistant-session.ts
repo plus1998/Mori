@@ -8,7 +8,6 @@ import type { MoriAssistantMessageSource, MoriAssistantSettings } from "../share
 import type { AssistantKind } from "../shared/mori-assistants";
 import type { AccountUsageRecord } from "./account-usage-store";
 import { MORI_VAULT_USAGE } from "./mori-vault";
-import { reviewerInstructions } from "./mori-assistant-review";
 
 export interface AssistantTool {
   name: string;
@@ -53,7 +52,6 @@ export class UnsupportedIsolationError extends Error {}
 export interface AssistantSessionHost {
   restricted?: { instructions: string; verify(): void };
   worker?: boolean;
-  reviewer?: boolean;
   assistantKind?: AssistantKind;
   cwd: string;
   tools: AssistantTool[];
@@ -101,7 +99,7 @@ export function assistantImageInstructions(messageId?: string) {
 
 /** Keep the same routing rules in Codex developer instructions and the SDK/ACP system prompt. */
 export function assistantSubtaskInstructions(host: AssistantSessionHost, _settings: MoriAssistantSettings) {
-  if (host.worker || host.reviewer) return "";
+  if (host.worker) return "";
   if (!host.tools.some(t => t.name === "mori_start_subtask")) return "";
   return [
     "你负责理解当前请求、选择或创建话题及其中的事项、协调已有工作和验收结果。用户只看到问题、进展和结论，不要让用户识别内部编号。",
@@ -123,14 +121,6 @@ export function assistantInstructions(
   if (host.restricted)
     return [settings.name, settings.roleTitle, settings.roleDescription, settings.instructions,
       host.restricted.instructions].filter(Boolean).join("\n");
-  if (host.reviewer)
-    return [
-      settings.name,
-      settings.roleTitle,
-      settings.roleDescription,
-      settings.instructions,
-      reviewerInstructions,
-    ].join("\n");
   return [
     settings.name,
     settings.roleTitle,
@@ -141,7 +131,9 @@ export function assistantInstructions(
       : `你是${role}，通过当前会话提供的工具处理主人请求。项目开发用 mori_start_task。`,
     assistantSubtaskInstructions(host, settings),
     host.tools.some(tool => tool.name === "mori_work_list") && MORI_WORK_TRACKER_INSTRUCTIONS,
-    host.tools.some(tool => tool.name === "mori_create_assistant_schedule") && MORI_SCHEDULING_INSTRUCTIONS,
+    host.tools.some(tool=>tool.name==="mori_topic_schedule_item") ?
+      "持续跟进使用当前话题已有事项，必要时 mori_topic_create_item，再用 mori_topic_schedule_item 设置下一次检查时间；到期仅唤醒本体。纯一次提醒使用原有定时提醒工具。不得创建重复事项或直接由提醒器外发。" :
+      host.tools.some(tool => tool.name === "mori_create_assistant_schedule") && MORI_SCHEDULING_INSTRUCTIONS,
     host.tools.some((tool) => tool.name === "mori_run_project_bash")
       ? "本地命令和 Skill 中的 CLI（包括 ego-browser skill）通过当前会话的 mori_run_project_bash 执行，不使用 Agent 自带终端。省略 projectPath 使用助理工作区，指定项目先查 mori_list_projects。按退出码和实际输出报告结果。"
       : "不要在工作区自行执行命令。",

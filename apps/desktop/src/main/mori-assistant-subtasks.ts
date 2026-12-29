@@ -87,10 +87,6 @@ interface Host {
   isQuotaError?(error:string):boolean;
   busy(): boolean;
   release?(key: string): void;
-  review?(
-    tasks: ReadonlyArray<Readonly<Task>>,
-    signal: AbortSignal,
-  ): Promise<{ decision: "accept" | "rework"; text: string; taskId?: string }>;
   track(task: Readonly<Task>): void;
   question(task: Readonly<Task>): Promise<void>;
   report(task: Readonly<Task>): Promise<void>;
@@ -159,7 +155,6 @@ export class AssistantSubtasks {
   private active = new Map<string, Active>();
   private closed = false;
   private sequence = 0;
-  private reviewAbort = new AbortController();
   private reporting: Promise<void> | undefined;
 
   constructor(private host: Host) {}
@@ -250,22 +245,15 @@ export class AssistantSubtasks {
     await Promise.all(changes);
   }
 
-  invalidateReview() {
-    this.reviewAbort.abort(new Error("验收账号已变更，请重新验收。"));
-    this.reviewAbort = new AbortController();
-  }
-
   get hasRunning() {
-    return this.active.size > 0 || [...this.tasks.values()].some((t) => t.review === "reviewing");
+    return this.active.size > 0;
   }
 
   get hasPending() {
     return [...this.tasks.values()].some(
       (task) =>
         task.status === "question" ||
-        task.status === "waiting" ||
-        task.review === "failed" ||
-        task.review === "pending",
+        task.status === "waiting",
     );
   }
 
@@ -354,93 +342,8 @@ export class AssistantSubtasks {
     return view(task);
   }
 
-  private reviewGroup(task: Task) {
-    if (!this.host.review || task.review !== "pending" || this.active.has(task.taskId)) return [];
-    if (!task.batch) return [task];
-    const group = [...this.tasks.values()].filter((t) => t.batch === task.batch && inScope(t, task.origin));
-    if (group.some((t) => unfinished.has(t.status) || t.status === "waiting" || this.active.has(t.taskId)))
-      return [];
-    return group.filter((t) => t.review === "pending");
-  }
-
   private hasReports() {
-    return [...this.tasks.values()].some((t) => t.report === "pending" || this.reviewGroup(t).length > 0);
-  }
-
-  private async evaluate(group: Task[]) {
-    const lead = group[0]!;
-    for (const item of group) {
-      item.review = "reviewing";
-      item.progress = "本体验收中";
-      this.save(item);
-    }
-    try {
-      const incomplete = lead.batch
-        ? [...this.tasks.values()].filter(
-            (t) => t.batch === lead.batch && inScope(t, lead.origin) && t.status !== "completed",
-          )
-        : [];
-      const notice = incomplete.length
-        ? "仅汇报已完成的部分。以下同组任务未完成：" +
-          incomplete.map((t) => t.taskId + " " + t.title).join("、") +
-          "。\n\n"
-        : "";
-      const signal = this.reviewAbort.signal;
-      const verdict = await this.host.review!(group, signal);
-      signal.throwIfAborted();
-      if (this.closed) throw new Error("应用退出，等待重新验收。");
-      if (verdict.decision === "rework") {
-        const target = group.find((t) => t.taskId === verdict.taskId);
-        if (!target) throw new Error("验收返回的返工编号不属于本组。");
-        if (target.revision) throw new Error("返工后仍未通过验收，请人工核对。" + verdict.text);
-        const prompt = [
-          target.prompt,
-          ...target.inputs
-            .filter((i) => i.status === "consumed" || i.status === "accepted")
-            .map((i) => i.text),
-          "以下是前次结果，仅供参考。",
-          target.result,
-          "本体验收意见，仅补充缺漏，不得重复对外操作。",
-          verdict.text,
-        ].join("\n");
-        // Rework cannot repeat desktop, MCP or file writes without a new user request.
-        const { assistantTools: _tools, ...reworkBinding } = target.binding;
-        const next = this.start(
-          target.origin,
-          "revise:" + target.runId,
-          target.title,
-          prompt,
-          { ...reworkBinding, resources: target.binding.resources?.filter((r) => r === "browser") ?? [] },
-          target.taskId,
-          target.workItemId,
-          target.batch,
-          1,
-        );
-        for (const item of group) {
-          item.review = item === target ? "rework" : "pending";
-          item.progress = item === target ? "已返工 · " + next.taskId : "等待同组返工";
-          if (item === target) item.reviewText = verdict.text;
-          this.save(item);
-        }
-        return;
-      }
-      lead.summaryFor = group.map((t) => t.taskId);
-      for (const item of group) {
-        item.review = "accepted";
-        item.reviewText = notice + verdict.text;
-        item.progress = "已验收";
-        if (item === lead) item.report = "pending";
-        else item.progress = "已验收 · 合并至 " + lead.taskId;
-        this.save(item);
-      }
-    } catch (error) {
-      for (const item of group) {
-        item.review = this.closed ? "pending" : "failed";
-        item.progress = this.closed ? "等待重新验收" : "验收未通过";
-        item.reviewText = reason(error);
-        this.save(item);
-      }
-    }
+    return [...this.tasks.values()].some(t=>t.report==="pending");
   }
 
   pump() {
@@ -480,9 +383,6 @@ export class AssistantSubtasks {
 
   private async flush() {
     for (const task of this.tasks.values()) {
-      if (this.closed || this.host.busy() || !this.host.settings().enabled) break;
-      const group = this.reviewGroup(task);
-      if (group.length) await this.evaluate(group);
       if (this.closed || this.host.busy() || !this.host.settings().enabled) break;
       if (task.report !== "pending") continue;
       if(this.host.canRun&&!this.host.canRun(task)){task.report="failed";task.reportError="原授权需核对，未回投。";this.save(task);continue;}
@@ -682,10 +582,7 @@ export class AssistantSubtasks {
       delete task.question;
       delete task.questionId;
       delete task.approvalDetail;
-      if (task.status === "completed" && this.host.review) {
-        task.review = "pending";
-        task.progress = "等待本体验收";
-      } else if (task.status === "completed" || task.status === "failed" || task.status === "interrupted" || task.status==="cancelled"&&task.stopReceipt) task.report = "pending";
+      if (task.status === "completed" || task.status === "failed" || task.status === "interrupted" || task.status==="cancelled"&&task.stopReceipt) task.report = "pending";
       try {
         this.save(task);
         await active.chain;
@@ -745,25 +642,7 @@ export class AssistantSubtasks {
       }
       return view(task);
     }
-    if (input.action === "review") {
-      if (origin || task.review !== "failed" || !this.host.review) throw new Error("当前任务不可重试验收。");
-      for (const item of this.tasks.values()) {
-        if (
-          item !== task &&
-          (!task.batch ||
-            item.batch !== task.batch ||
-            !inScope(item, task.origin) ||
-            item.review !== "failed")
-        )
-          continue;
-        item.review = "pending";
-        delete item.reviewText;
-        item.progress = "等待本体验收";
-        this.save(item);
-      }
-      this.pump();
-      return view(task);
-    }
+    if(input.action==="review")throw new Error("历史独立验收入口已退役，请通过原话题当前事项验收。");
     if (input.action === "approve" || input.action === "reject") {
       if (
         origin ||
@@ -878,7 +757,6 @@ export class AssistantSubtasks {
 
   async close() {
     this.closed = true;
-    this.reviewAbort.abort();
     await Promise.all(
       [...this.active.values()].map(async (active) => {
         active.abort.abort();

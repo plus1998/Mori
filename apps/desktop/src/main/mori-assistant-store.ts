@@ -76,55 +76,34 @@ export function parseAssistantSettings(
       ? recommendedValidation.value
       : cloneRecommendedAccountPolicy(DEFAULT_RECOMMENDED_ACCOUNT_POLICY);
   }
-  if(!Array.isArray(result.subtaskProfiles) || typeof result.defaultSubtaskProfile!=="string") throw new Error("分身配置格式无效。");
-  const names=new Set<string>();
-  result.subtaskProfiles=result.subtaskProfiles.map(profile=>{
-    if(!profile || !assistantAgents.includes(profile.agent) || typeof profile.name!=="string" ||
-      !/^[\p{L}\p{N} _-]{1,48}$/u.test(profile.name) || !profile.name.trim() || names.has(profile.name.trim()))
-      throw new Error("分身配置需提供唯一名称、Agent 和模型。");
-    const isRecommended = profile.accountMode === "recommended" || profile.modelSource === "recommended";
-    if (isRecommended) {
-      const checked = validateRecommendedAccountPolicy(
-        profile.recommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
-        `subtaskProfiles[${profile.name}].recommendedAccounts`,
-      );
-      if (!checked.ok) throw new Error(checked.error);
-      const firstProvider = checked.value.providers[0]!.provider;
-      names.add(profile.name.trim());
-      return {
-        name: profile.name.trim(),
-        agent: firstProvider,
-        model: typeof profile.model === "string" ? profile.model.trim() : "",
-        modelSource: "recommended" as const,
-        accountMode: "recommended" as const,
-        recommendedAccounts: checked.value,
-      };
-    }
-    if (typeof profile.model!=="string" || !profile.model.trim() || profile.model.length>160)
-      throw new Error("分身配置需提供唯一名称、Agent 和模型。");
-    const base={name:profile.name.trim(),agent:profile.agent,model:profile.model.trim(),accountMode:"manual" as const};
-    names.add(base.name);
-    const nonempty=(s:unknown):s is string=>typeof s==="string" && !!s.trim() && s.length<=256;
-    if(profile.agent==="grok" || profile.agent==="antigravity"){
-      if(profile.modelSource!=="acp" || !nonempty(profile.accountId) || !nonempty(profile.generation))
-        throw new Error("请选择分身的 ACP 账号。");
-      return {...base,modelSource:"acp" as const,accountId:profile.accountId,generation:profile.generation};
-    }
-    if(profile.agent==="codex" && profile.modelSource==="chatgpt" && nonempty(profile.accountId))
-      return {...base,modelSource:"chatgpt" as const,accountId:profile.accountId};
-    if(profile.modelSource!=="custom" || !nonempty(profile.providerId))throw new Error("请选择分身的模型来源。");
-    return {...base,modelSource:"custom" as const,providerId:profile.providerId};
+  // Historical profile data is never consulted by the scoped runtime. Keep
+  // valid-looking metadata for old records, but do not make a stale/removed
+  // model or account a prerequisite for starting the assistant body.
+  if(!Array.isArray(result.subtaskProfiles))result.subtaskProfiles=[];
+  const legacyNames=new Set<string>();
+  result.subtaskProfiles=result.subtaskProfiles.flatMap(profile=>{
+    if(!profile||typeof profile.name!=="string"||!profile.name.trim()||legacyNames.has(profile.name.trim())||!assistantAgents.includes(profile.agent))return [];
+    legacyNames.add(profile.name.trim());
+    const policy=profile.modelSource==="recommended"?validateRecommendedAccountPolicy(profile.recommendedAccounts??DEFAULT_RECOMMENDED_ACCOUNT_POLICY):undefined;
+    // Whitelist metadata; credentials or unknown legacy properties are never persisted.
+    return [{name:profile.name.trim().slice(0,48),agent:profile.agent,model:typeof profile.model==="string"?profile.model.slice(0,160):"",
+      modelSource:(["chatgpt","custom","acp","recommended"] as const).includes(profile.modelSource)?profile.modelSource:"custom" as const,
+      ...(profile.accountMode==="recommended"||profile.accountMode==="manual"?{accountMode:profile.accountMode}:{}),
+      ...(typeof profile.accountId==="string"?{accountId:profile.accountId}:{}),
+      ...(typeof profile.generation==="string"?{generation:profile.generation}:{}),
+      ...(typeof profile.providerId==="string"?{providerId:profile.providerId}:{}),
+      ...(policy?.ok?{recommendedAccounts:policy.value}:{})}];
   });
-  if(result.defaultSubtaskProfile && !names.has(result.defaultSubtaskProfile))throw new Error("默认分身配置已不存在。");
-  if (!Number.isInteger(result.subtaskLimit) || result.subtaskLimit < 1 || result.subtaskLimit > 8)
-    throw new Error("并行分身数量应为 1 到 8 的整数。");
-  if (!assistantAgents.includes(result.agent) || (result.subtaskAgent !== "inherit" && !assistantAgents.includes(result.subtaskAgent)))
+  if(typeof result.defaultSubtaskProfile!=="string"||!result.subtaskProfiles.some(p=>p.name===result.defaultSubtaskProfile))result.defaultSubtaskProfile="";
+  if(result.subtaskAgent!=="inherit"&&!assistantAgents.includes(result.subtaskAgent))result.subtaskAgent="inherit";
+  if (!Number.isInteger(result.subtaskLimit) || result.subtaskLimit < 1 || result.subtaskLimit > 8)result.subtaskLimit=3;
+  if (!assistantAgents.includes(result.agent))
     throw new Error("该 Agent 尚未完成助理运行时验证。");
   if (result.accountMode === "manual") {
-    if ((result.agent === "antigravity" || result.subtaskAgent === "antigravity") &&
+    if (result.agent === "antigravity" &&
         (!result.agyAccountId || !result.agyGeneration || !result.agyModel))
       throw new Error("请选择 Antigravity 账号与模型。");
-    if ((result.agent === "grok" || result.subtaskAgent === "grok") &&
+    if (result.agent === "grok" &&
         (!result.grokAccountId || !result.grokVersion || !result.grokModel))
       throw new Error("请选择 Grok 账号与模型。");
   }

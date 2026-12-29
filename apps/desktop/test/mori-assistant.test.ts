@@ -379,6 +379,22 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      text='已请求停止 Pi，已补充 Codex 的 Dot 调查，并另外安排安全更新调查。';complete();
    })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.startsWith('记录直接完成的检查')){
+   (async()=>{
+     const topic=await callMcp(tasks,'mori_topic_select',{title:'直接检查',actionKey:'direct-topic'},false,true);
+     const item=await callMcp(tasks,'mori_topic_create_item',{topicId:topic.id,title:'直接核对',objective:'确认当前问题',actionKey:'direct-item'},false,true);
+     await callMcp(tasks,'mori_topic_complete_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,evidence:'已在本体核对并给出实际答复',actionKey:'direct-receipt'},false,true);
+     await callMcp(tasks,'mori_topic_review',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,decision:'accepted',evidence:'确认结果与请求一致',actionKey:'direct-review'},false,true);
+     text='直接核对已经完成，实际结果已给出。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
+  else if(text.includes('[飞书回复待完成]')){
+   (async()=>{
+     const target=JSON.parse(text.trim().split('\\n').at(-1));
+     await callMcp(tasks,'mori_im_send_message',{...target,text:'已处理当前请求并核对结果。'},false,true);
+     text='已把结果回复原话题。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
   else if(text.startsWith('v3-quota-tool:')){
    const request=JSON.parse(text.slice('v3-quota-tool:'.length).split('\\n')[0]);
    callMcp(tasks,request.name,request.args,true).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
@@ -4212,272 +4228,7 @@ test("飞书原图作为本地图片交给 Mori，后续可以将原图转交新
   }
 });
 
-test("工作助理默认向 Codex 说明派发时机，关闭后恢复会话仅保留在途管理", async () => {
-  const f = await fixture({ assistantKind: "work" });
-  try {
-    await f.service.send("你好");
-    await f.service.saveSettings({ ...f.service.settings, subtasksEnabled: false });
-    await f.service.send("继续聊天");
-    const [first, resumed] = (await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8"))
-      .trim().split("\n").map(line => JSON.parse(line));
-    for (const params of [first, resumed]) {
-      expect(params).toMatchObject({ approvalPolicy: "never", sandbox: "danger-full-access" });
-    }
-    expect(first.taskTools).toContain("mori_start_subtask");
-    expect(first.developerInstructions).toContain("主动调用 mori_start_subtask");
-    expect(first.developerInstructions).toContain("不等待、不轮询");
-    expect(resumed.method).toBe("thread/resume");
-    expect(resumed.taskTools).not.toContain("mori_start_subtask");
-    expect(resumed.developerInstructions).not.toContain("mori_start_subtask");
-    expect(resumed.taskTools).toContain("mori_steer_subtask");
-  } finally {
-    await f.service.close();
-    f.db.close();
-  }
-});
-
-test("桌面工作总结直接调用分身一次，保留工具回执、验收结果和关闭开关", async () => {
-  const f = await fixture();
-  const { service } = f;
-  try {
-    const prompt = "总结一下今天的工作";
-    await service.saveSettings({ ...service.settings, subtasksEnabled: true });
-    await service.send("普通对话", "desktop", "before");
-    await service.send(prompt, "desktop", "daily");
-    await service.send(prompt, "desktop", "daily");
-    const threadId = service.store.state.currentThreadId!;
-    const tools = f.conversations.conversationV2().toolsPage(threadId, "mori-run-daily").tools;
-    expect(tools.map(t => t.name)).toEqual(["mori_start_subtask"]);
-    const task = async () => (await service.snapshot()).subtasks?.[0];
-    const id = (await task())!.taskId;
-    expect(tools[0]?.output).toMatchObject({ taskId: id });
-    expect(service.getRunAnswerText("daily")).toContain(id);
-    for (let i = 0; i < 300 && !(await task())?.report; i++) await Bun.sleep(10);
-    expect(await task()).toMatchObject({ review: "accepted", report: "sent" });
-    expect((await task())?.result).toContain("mori_run_project_bash");
-    await service.send("你亲自总结今天的工作", "desktop", "personal");
-    expect(service.getRunAnswerText("personal")).toContain("你亲自总结今天的工作");
-    await service.saveSettings({ ...service.settings, subtasksEnabled: false });
-    await service.send(prompt, "desktop", "off");
-    expect(service.getRunAnswerText("off")).toContain(prompt);
-    expect((await service.snapshot()).subtasks).toHaveLength(1);
-  } finally {
-    await service.close();
-    f.db.close();
-  }
-});
-
-test("仅飞书主人私聊的独立文本自动派发，回执和结果回原私聊", async () => {
-  const f = await fixture({ assistantKind: "work" });
-  const { service } = f;
-  const replies: string[] = [];
-  service.sendSubtaskReport = async (target, text) => { replies.push(target.chatId + ":" + text); };
-  try {
-    const targetThreadId = await service.resolveOrCreateImSession("feishu:test::owner-dm", "owner-dm", "feishu");
-    const imMeta = { platform: "feishu", channelId: "feishu:test", chatId: "owner-dm", chatType: "direct" as const, standaloneFeishuText: true as const,
-      senderIsOwner: true, senderPlatformId: "owner", platformMessageId: "msg", requireFeishuReply: true };
-    await service.send("会话历史不发给分身", "feishu", "daily-private", [], {
-      targetThreadId, imMeta, displayBody: "总结一下今天的工作",
-    });
-    for (let i = 0; i < 300 && replies.length < 2; i++) await Bun.sleep(10);
-    expect(replies).toHaveLength(2);
-    expect(replies[0]).toMatch(/^owner-dm:.*S-[a-f0-9]{12}/);
-    expect(replies[1]).toContain("owner-dm:工作汇总");
-    expect(replies[1]).not.toContain("会话历史不发给分身");
-  } finally {
-    await service.close();
-    f.db.close();
-  }
-});
-
-
-test("飞书群和带上下文的私聊不走只读原文自动派发", async () => {
-  const f = await fixture({ assistantKind: "work" });
-  const { service } = f;
-  const replies: string[] = [];
-  service.sendSubtaskReport = async (_target, text) => { replies.push(text); };
-  try {
-    for (const chatType of ["group", "direct"] as const) {
-      const targetThreadId = await service.resolveOrCreateImSession(`feishu:test::${chatType}`, chatType, "feishu");
-      const imMeta = { platform: "feishu", channelId: "feishu:test", chatId: chatType, chatType,
-        senderIsOwner: true, senderPlatformId: "owner", platformMessageId: chatType, requireFeishuReply: true };
-      // The fake foreground model cannot send a reply. Reaching that path
-      // proves the message was not consumed by the standalone dispatcher.
-      await expect(service.send("必须保留正文之外的上下文", "feishu", chatType, [], {
-        targetThreadId, imMeta, displayBody: "总结一下今天的工作",
-      })).rejects.toThrow("未调用飞书发送工具");
-    }
-    expect(replies).toEqual([]);
-    expect((await service.snapshot()).subtasks).toEqual([]);
-  } finally {
-    await service.close();
-    f.db.close();
-  }
-});
-test("微信自动派发回传验收结果并使用原消息标识", async () => {
-  const f = await fixture();
-  const { service } = f;
-  const replies: string[] = [];
-  service.onWechatReply = async (text, id) => { replies.push(id + ":" + text); };
-  try {
-    await service.saveSettings({ ...service.settings, subtasksEnabled: true });
-    const result = await service.sendWechat("总结今天的工作", "wechat-daily");
-    expect(result.reply).toMatch(/S-[a-f0-9]{12}/);
-    for (let i = 0; i < 300 && !replies.length; i++) await Bun.sleep(10);
-    expect(replies).toHaveLength(1);
-    expect(replies[0]).toContain("wechat-daily:工作汇总");
-  } finally {
-    await service.close();
-    f.db.close();
-  }
-});
-
-test("后台分身默认继承工作助理的工具，在授权项目执行 Bash，不能递归派发或访问未导入目录", async () => {
-  const f = await fixture({ assistantKind: "work" });
-  const { service } = f;
-  try {
-    const projectPath = await fs.realpath(await temp());
-    service["deps"].desktopProjects = () => [{ path: projectPath, name: "项目" }];
-    service.onKnowledgeToolCall = async () => ({ docs: [] });
-    service.onWorkToolCall = async () => ({ items: [] });
-    for (const [index, dir] of [projectPath, path.dirname(projectPath)].entries()) {
-      const request = { name: "mori_run_project_bash", args: { projectPath: dir, command: "pwd" } };
-      await assistantTool(f, "mori_start_subtask", {
-        key: "project" + index, title: "核对项目", prompt: "mcp-tool:" + JSON.stringify(request),
-      });
-      const task = async () => (await service.snapshot()).subtasks?.[index];
-      for (let i = 0; i < 300 && !(await task())?.report; i++) await Bun.sleep(10);
-      expect((await task())?.status).toBe("completed");
-    }
-    const logs = async (file: string) => (await fs.readFile(path.join(f.root, file), "utf8"))
-      .trim().split("\n").map(line => JSON.parse(line));
-    const [parent, worker] = await logs("runtime-workspaces.jsonl");
-    expect(worker.taskTools).toEqual(expect.arrayContaining(
-      parent.taskTools.filter((name: string) => !name.includes("_subtask")),
-    ));
-    expect(worker.taskTools).toEqual(expect.arrayContaining([
-      "mori_run_project_bash", "mori_list_ssh_bookmarks", "mori_knowledge_save_local",
-      "mori_work_list", "mori_start_task", "mori_list_skills", "mori_vault_list",
-    ]));
-    expect(worker.taskTools).not.toContain("mori_start_subtask");
-    expect(worker.taskTools).not.toContain("mori_send_wechat");
-    expect(worker.schedulingTools).toEqual(parent.schedulingTools);
-    const results = (await logs("runtime-tool-results.jsonl")).filter(t => t.name === "mori_run_project_bash");
-    expect(results).toHaveLength(2);
-    expect(results[0].result.content[0].text).toContain(projectPath);
-    expect(results[1].result.isError).toBe(true);
-    expect(results[1].result.content[0].text).toContain("项目列表");
-  } finally {
-    await service.close();
-    f.db.close();
-  }
-});
-
-test("分身执行项目命令时按密码箱权限独立审批，工具返回值脱敏", async () => {
-  const f = await fixture({ assistantKind: "work" });
-  const { service } = f;
-  try {
-    const secret = "worker-test-secret-1234";
-    await service.saveVaultEntry({ key: "demo", name: "测试", value: secret, approvalMode: "always_ask" });
-    await assistantTool(f, "mori_start_subtask", {
-      key: "vault", title: "测试密码箱",
-      prompt: "mcp-tool:" + JSON.stringify({
-        name: "mori_run_project_bash", args: { command: 'printf "%s" "$MORI_VAULT_DEMO"', vaultKeys: ["demo"] },
-      }),
-    });
-    const task = async () => (await service.snapshot()).subtasks?.[0];
-    for (let i = 0; i < 200 && !(await task())?.approvalDetail; i++) await Bun.sleep(10);
-    const current = (await task())!;
-    expect(current.approvalDetail).toContain("MORI_VAULT_DEMO");
-    expect(current.approvalDetail).not.toContain(secret);
-    expect((await service.snapshot()).pendingInput).toBeUndefined();
-    await service.controlSubtask({
-      taskId: current.taskId, runId: current.runId, questionId: current.questionId!,
-      commandId: "approve", action: "approve",
-    });
-    for (let i = 0; i < 200 && !(await task())?.report; i++) await Bun.sleep(10);
-    const logs = await fs.readFile(path.join(f.root, "runtime-tool-results.jsonl"), "utf8");
-    expect(logs).toContain("[已隐藏:vault:demo]");
-    expect(logs).not.toContain(secret);
-  } finally {
-    await service.close();
-    f.db.close();
-  }
-});
-
-test("飞书派发的分身在本体回到桌面后仍以原发起人身份查询记忆", async () => {
-  const f = await fixture({ assistantKind: "work" });
-  const { service } = f;
-  const callers: unknown[] = [];
-  service.onMemoryToolCall = async caller => {
-    callers.push(caller);
-    return { count: 0, memories: [] };
-  };
-  service.sendSubtaskReport = async () => {};
-  try {
-    const channelId = "feishu:test";
-    const chatId = "chat";
-    const senderPlatformId = "ou_owner";
-    const targetThreadId = await service.resolveOrCreateImSession(channelId + "::" + chatId, chatId, "feishu");
-    const prompt = "mcp-tool:" + JSON.stringify({ name: "mori_memory_search", args: { query: "规范" } });
-    await service.send("mcp-tool:" + JSON.stringify({
-      name: "mori_start_subtask", args: { key: "memory", title: "查询规范", prompt },
-    }), "feishu", "memory", [], {
-      targetThreadId,
-      imMeta: { channelId, chatId, senderPlatformId, senderIsOwner: true, platform: "feishu", chatType: "group" },
-    });
-    await service.send("桌面消息", "desktop", "foreground");
-    for (let i = 0; i < 200 && !callers.length; i++) await Bun.sleep(10);
-    expect(callers).toEqual([{ channelId, senderPlatformId, expectedPrincipalId: "owner", group: true }]);
-  } finally {
-    await service.close();
-    f.db.close();
-  }
-});
-
-test("工作助理后台分身独立运行，桌面本体先答复，插话只送到目标轮次", async () => {
-  const f = await fixture({ assistantKind: "work" });
-  const service = f.service;
-  try {
-    expect(service.settings.subtasksEnabled).toBe(true);
-    const start = await assistantTool(f, "mori_start_subtask", {
-      key: "research",
-      title: "调研",
-      prompt: "wait-stream-steer",
-    });
-    expect(start.status).not.toBe("failed");
-    const task = async () => (await service.snapshot()).subtasks?.[0];
-    for (let i = 0; i < 200 && (await task())?.status !== "running"; i++) await Bun.sleep(10);
-    expect((await task())?.status).toBe("running");
-    await service.send("查日程", "desktop", "parallel-primary");
-    expect(service.getRunAnswerText("parallel-primary")).toContain("查日程");
-    const active = (await task())!;
-    expect(active.status).toBe("running");
-    const input = {
-      action: "steer" as const,
-      taskId: active.taskId,
-      runId: active.runId,
-      commandId: "additional",
-      text: "加上国内",
-    };
-    await expect(service.controlSubtask({ ...input, runId: "stale" })).rejects.toThrow("轮次");
-    await service.controlSubtask(input);
-    for (let i = 0; i < 200 && (await task())?.report !== "sent"; i++) await Bun.sleep(10);
-    expect(await task()).toMatchObject({
-      status: "completed",
-      result: "已吸收中途消息：加上国内",
-      report: "sent",
-    });
-    expect((await task())!.inputs[0]?.status).toBe("consumed");
-    expect((await service.snapshot()).pendingFollowUps).toEqual([]);
-    expect((await service.snapshot()).messages.some((m) => m.body.includes("加上国内"))).toBe(true);
-  } finally {
-    await service.close();
-    f.db.close();
-  }
-});
-
-test.each(["personal", "work"] as const)("%s 助理在 Codex 和 Antigravity 之间交接，分身独立绑定另一种 Agent", async (assistantKind) => {
+test.each(["personal", "work"] as const)("%s 助理在 Codex 和 Antigravity 之间真实交接，保留原生工具与回复能力", async (assistantKind) => {
   const dir = await temp();
   const cli = path.join(dir, "fake-agy.cjs");
   await fs.writeFile(
@@ -4509,7 +4260,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
       await fetch(server.url,{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:3,method:"tools/call",
         params:{name:"mori_im_send_message",arguments:{...target,text:"我在，请问需要什么帮助？"}}})});
     }
-    if(prompt.split("\\n").includes("start codex")) {
+    if(prompt.split("\\n").includes("verify agy-host")) {
       const {server,headers,tools}=global.mcp;
       if(!tools.some(t=>t.name==="mori_start_subtask")) throw Error("dispatch tool missing");
       if(!tools.some(t=>t.name==="mori_run_project_bash") || !prompt.includes("egoBrowserNodejs=true")) throw Error("Bash tool or instructions missing");
@@ -4517,9 +4268,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
         body:JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"mori_run_project_bash",arguments:{command:"printf agy-host-ok"}}})});
       const output = (await bash.json()).result;
       if(output.isError || JSON.parse(output.content[0].text).stdout!=="agy-host-ok") throw Error("host command failed");
-      const r = await fetch(server.url,{method:"POST",headers,
-        body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"mori_start_subtask",arguments:{key:"cross",title:"Codex 分身",prompt:"cross-worker"}}})});
-      if(!(await r.text()).includes("taskId")) throw Error("dispatch failed");
+
     }
     send({method:"session/update",params:{sessionId:params.sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:prompt.includes("MORI_REVIEW")?JSON.stringify({decision:"accept",text:"AGY 验收通过"}):"AGY 答复"}}}});
     result={stopReason:"end_turn"};
@@ -4553,39 +4302,20 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
       agyModel: "test",
     };
     await service.saveSettings(settings);
-    await assistantTool(f, "mori_start_subtask", {
-      key: "requires-steer",
-      title: "需插话",
-      prompt: "test",
-      requireSteer: true,
-    });
-    expect((await service.snapshot()).subtasks).toEqual([]);
-    await assistantTool(f, "mori_start_subtask", { key: "agy", title: "AGY 分身", prompt: "test" });
-    const task = async (index: number) => (await service.snapshot()).subtasks?.[index];
-    for (let i = 0; i < 200 && !(await task(0))?.report; i++) await Bun.sleep(10);
-    expect(await task(0)).toMatchObject({ agent: "antigravity", result: "AGY 答复" });
+    await service.send("初始 Codex 对话","desktop","initial-codex");
     const thread = service.store.state.currentThreadId!;
     await expect(
       service.saveSettings({ ...settings, agent: "antigravity", agyGeneration: "wrong" }),
     ).rejects.toThrow("账号失效");
     expect(service.settings.agent).toBe("codex");
     await service.saveSettings({ ...settings, agent: "antigravity", subtaskAgent: "codex" });
-    await service.send("start codex", "desktop", "agy");
+    await service.send("verify agy-host", "desktop", "agy");
     expect(service.getRunAnswerText("agy")).toBe("AGY 答复");
     const agyTools = f.conversations.conversationV2().toolsPage(thread, "mori-run-agy").tools;
     expect(agyTools.find((tool) => tool.name === "mori_run_project_bash")?.output).toMatchObject({
       exitCode: 0, stdout: "agy-host-ok", stderr: "",
     });
     expect(f.conversations.getThreadCoreSession(thread)?.coreKind).toBe("acp");
-    for (let i = 0; i < 200 && !(await task(1))?.report; i++) await Bun.sleep(10);
-    expect(await task(1)).toMatchObject({ agent: "codex", status: "completed", review:"accepted",reviewText:"AGY 验收通过" });
-    await service.saveSettings({ ...settings, agent: "antigravity", subtaskAgent: "inherit" });
-    await service.send("总结一下今天的工作", "desktop", "agy-summary");
-    for (let i = 0; i < 200 && !(await task(2))?.report; i++) await Bun.sleep(10);
-    expect(await task(2)).toMatchObject({
-      agent: "antigravity", title: "工作汇总", status: "completed", review: "accepted", report: "sent",
-    });
-    expect(service.getRunAnswerText("agy-summary")).toContain((await task(2))!.taskId);
     await service.saveSettings(settings);
     await service.send("回到 Codex", "desktop", "switch-back");
     expect(f.conversations.getThreadCoreSession(thread)?.coreKind).toBe("codex");
@@ -4619,331 +4349,6 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
     f.db.close();
   }
 }, 15000);
-
-test("飞书主人派发后可立即继续对话，另一聊天不能给分身插话，结果只送回原聊天", async () => {
-  const f = await fixture({ assistantKind: "work" });
-  const { service } = f;
-  try {
-    await service.saveSettings({ ...service.settings, subtasksEnabled: true });
-    const reports: string[] = [];
-    service.sendSubtaskReport = async (target, body) => {
-      reports.push(target.chatId + ":" + body);
-    };
-    const origin = async (chatId: string) => ({
-      targetThreadId: await service.resolveOrCreateImSession("feishu:test::" + chatId, chatId, "feishu"),
-      imMeta: {
-        platform: "feishu",
-        channelId: "feishu:test",
-        senderIsOwner: true,
-        chatId,
-        senderPlatformId: "owner",
-        chatType: "group" as const,
-      },
-    });
-    const a = await origin("A");
-    const b = await origin("B");
-    await service.send(
-      'mcp-tool:{"name":"mori_start_subtask","args":{"key":"one","title":"调研","prompt":"wait-stream-steer"}}',
-      "feishu",
-      "one",
-      [],
-      a,
-    );
-    const task = async () => (await service.snapshot()).subtasks?.[0];
-    for (let i = 0; i < 200 && (await task())?.status !== "running"; i++) await Bun.sleep(10);
-    const id = (await task())!.taskId;
-    await service.send("日程", "feishu", "two", [], a);
-    expect(service.getRunAnswerText("two")).toContain("日程");
-    expect((await task())?.status).toBe("running");
-    await service.directFeishuSubtask(b.targetThreadId, b.imMeta, id + " 追加 错误", "three");
-    expect(reports).toEqual(["B:当前会话无此分身。"]);
-    expect((await task())?.inputs).toEqual([]);
-    await expect(
-      service.directFeishuSubtask(a.targetThreadId, a.imMeta, "停止", "ambiguous", id + " S-0123456789ab"),
-    ).resolves.toContain("多个分身");
-    expect(
-      await service.directFeishuSubtask(
-        a.targetThreadId,
-        { ...a.imMeta, senderIsOwner: false },
-        "停止",
-        "other",
-        id,
-      ),
-    ).toBeUndefined();
-    await service.directFeishuSubtask(a.targetThreadId, a.imMeta, "追加 国内", "four", "已接单 · " + id);
-    for (let i = 0; i < 200 && (await task())?.report !== "sent"; i++) await Bun.sleep(10);
-    expect(reports.filter((text) => text.includes("已吸收"))).toEqual([
-      "A:调研 · " + id + "\n\n已吸收中途消息：国内",
-    ]);
-  } finally {
-    await service.close();
-    f.db.close();
-  }
-});
-
-test("分身等待用户时保持本体响应，问题 ID 与并行上限生效", async () => {
-  const f = await fixture({ assistantKind: "work" });
-  const { service } = f;
-  try {
-    await service.saveSettings({ ...service.settings, subtasksEnabled: true, subtaskLimit: 1 });
-    await assistantTool(f, "mori_start_subtask", {
-      key: "one",
-      title: "等待预算",
-      prompt: 'mcp-tool:{"name":"mori_ask_subtask","args":{"question":"预算？"}}',
-    });
-    await assistantTool(f, "mori_start_subtask", { key: "two", title: "排队", prompt: "second" });
-    const tasks = async () => (await service.snapshot()).subtasks!;
-    for (let i = 0; i < 200 && (await tasks())[0]?.status !== "question"; i++) await Bun.sleep(10);
-    const [a, b] = await tasks();
-    expect(a?.question).toBe("预算？");
-    expect(b?.status).toBe("waiting");
-    const control = {
-      taskId: a!.taskId,
-      runId: a!.runId,
-      commandId: "reply",
-      action: "answer" as const,
-      text: "1000",
-    };
-    await expect(service.controlSubtask({ ...control, questionId: "old" })).rejects.toThrow("失效");
-    await service.controlSubtask({ ...control, questionId: a!.questionId! });
-    for (let i = 0; i < 200 && (await tasks())[1]?.status !== "completed"; i++) await Bun.sleep(10);
-    expect((await tasks()).map((task) => task.status)).toEqual(["completed", "completed"]);
-  } finally {
-    await service.close();
-    f.db.close();
-  }
-});
-
-test("工作助理独立分身配置走自定义供应商，本体验收仍用原账号，产物只落在助理目录", async () => {
-  const f = await fixture({ assistantKind: "work" });
-  const { service } = f;
-  try {
-    await service.saveSettings({
-      ...service.settings,
-      subtaskProfiles: [
-        {
-          name: "写作",
-          agent: "codex",
-          modelSource: "custom",
-          providerId: "custom",
-          model: "custom-model",
-        },
-      ],
-      defaultSubtaskProfile: "写作",
-    });
-    await assistantTool(f, "mori_start_subtask", {
-      title: "完成周报",
-      key: "report",
-      resources: ["files"],
-      prompt: 'mcp-tool:{"name":"mori_write_subtask_file","args":{"name":"周报.md","content":"进展记录"}}',
-    });
-    const task = async () => (await service.snapshot()).subtasks?.[0];
-    for (let i = 0; i < 300 && (await task())?.report !== "sent"; i++) await Bun.sleep(10);
-    const result = await task();
-    expect(result).toMatchObject({
-      model: "custom-model",
-      profile: "写作",
-      review: "accepted",
-      report: "sent",
-    });
-    expect(await fs.readFile(result!.files![0]!, "utf8")).toBe("进展记录");
-    expect(service.settings.modelSource).toBe("chatgpt");
-    expect(f.preparedProviders).toContain("custom");
-    const requests = (await fs.readFile(path.join(f.root, "runtime-workspaces.jsonl"), "utf8"))
-      .trim()
-      .split("\n")
-      .map((l) => JSON.parse(l));
-    expect(requests[1].modelProvider).not.toBe(requests[0].modelProvider);
-    expect(requests.at(-1).modelProvider).toBe(requests[0].modelProvider);
-    expect(requests.at(-1).taskTools).toBeUndefined();
-  } finally {
-    await service.close();
-    f.db.close();
-  }
-});
-
-test("分身电脑审批只接受匹配的桌面决定，等待审批时本体可继续问答，拒绝后没有副作用", async () => {
-  const f = await fixture({ assistantKind: "work" });
-  const { service } = f;
-  try {
-    await service.saveSettings({ ...service.settings, computerUseEnabled: true });
-    for (const [index, action] of (["reject", "approve"] as const).entries()) {
-      await assistantTool(f, "mori_start_subtask", {
-        title: "桌面测试",
-        key: "click" + index,
-        resources: ["computer"],
-        prompt: "computer-click",
-      });
-      const task = async () => (await service.snapshot()).subtasks?.[index];
-      for (let i = 0; i < 200 && !(await task())?.approvalDetail; i++) await Bun.sleep(10);
-      const current = (await task())!;
-      expect(current.approvalDetail).toContain("click");
-      expect((await service.snapshot()).pendingInput).toBeUndefined();
-      await service.send("询问安排", "desktop", "ask" + index);
-      expect(service.getRunAnswerText("ask" + index)).toContain("询问安排");
-      const request = {
-        taskId: current.taskId,
-        runId: current.runId,
-        commandId: "approve" + index,
-        action,
-        questionId: current.questionId!,
-      };
-      await expect(service.controlSubtask({ ...request, questionId: "old" })).rejects.toThrow("审批已失效");
-      await expect(service.controlSubtask({ ...request, action: "answer", text: "允许" })).rejects.toThrow(
-        "失效",
-      );
-      expect(f.computerCalls).toEqual([]);
-      await service.controlSubtask(request);
-      for (let i = 0; i < 200 && !(await task())?.report; i++) await Bun.sleep(10);
-      expect(f.computerCalls).toEqual(index === 0 ? [] : ["click"]);
-    }
-  } finally {
-    await service.close();
-    f.db.close();
-  }
-});
-
-test("飞书派发及追加任务把本轮结果和失败原因直接回复到原话题", async () => {
-  const { service, conversations, db } = await fixture({ assistantKind: "work", realTaskMessages: true });
-  const store = new OperatorStore(":memory:", {
-    isAvailable: () => true, encrypt: (v) => v, decrypt: (v) => v,
-  }, true);
-  try {
-    service.workTracking = {
-      validate: (id) => store.requireDispatchItem(id).id,
-      autoReview: () => store.workRules().completed === "auto",
-      pending: (...args) => store.pendingFeishuWork(...args),
-      apply: (updates, ref) => store.applyWorkUpdates(updates, ref),
-      sync: (execution, start) => store.syncExecution(execution, start),
-      recordNotification: (workItemId, summary) => { store.appendWorkItemLog({ workItemId, summary }); },
-    };
-    const sent: Array<{ target: unknown; body: string }> = [];
-    service.sendSubtaskReport = async (target, body) => { sent.push({ target, body }); };
-    const channelId = "feishu:work_default";
-    const chatId = "oc_original";
-    const targetThreadId = await service.resolveOrCreateImSession(channelId + "::" + chatId, "原群", "feishu");
-    const dispatch = (name: string, args: Record<string, unknown>, platformMessageId: string) =>
-      service.send(`mcp-tool:${JSON.stringify({ name, args })}`, "feishu", platformMessageId, [], {
-        targetThreadId,
-        imMeta: { platform: "feishu", channelId, chatId, chatType: "group", platformMessageId,
-          inThread: true, senderPlatformId: "ou_owner", senderIsOwner: true },
-      });
-    await dispatch("mori_start_task", { projectPath: "/test/project", prompt: "排查问题", useWorktree: false }, "om_first");
-    const id = service.store.state.taskIds[0]!;
-    expect(id).toBeDefined();
-    expect(store.requireDispatchItem("W-001")).toMatchObject({
-      notifyChannel: "feishu", notifyTarget: { feishu: { chatId, replyToMessageId: "om_first" } },
-    });
-    const v2 = conversations.conversationV2();
-    const run = async (runId: string, result = "已验证修复。", failure?: string) => {
-      const event = { conversationId: id, runId, turnId: runId, occurredAt: new Date().toISOString() };
-      v2.appendRuntime({ ...event, type: "run.started", eventId: randomUUID(), payload: { status: "running" } });
-      conversations.updateThread(id, { status: "running", message: "" });
-      await service.taskChanged(id);
-      if (!failure) v2.appendRuntime({
-        ...event, type: "message.created", eventId: randomUUID(), messageId: "result-" + runId,
-        payload: { role: "assistant", channel: "answer", status: "final", body: result },
-      });
-      const status = failure ? "failed" : "completed";
-      v2.appendRuntime({ ...event, type: failure ? "run.failed" : "run.completed", eventId: randomUUID(), payload: { status } });
-      conversations.updateThread(id, { status, message: failure ?? "" });
-      await Promise.all([service.taskChanged(id), service.taskChanged(id)]);
-    };
-    await run("first", "旧域名已停用，尚未切换。");
-    expect(sent[0]?.body).toBe("旧域名已停用，尚未切换。");
-    expect(store.getWorkItem("W-001")).toMatchObject({ status: "waiting_owner", nextAction: "确认是否切换域名" });
-    expect(sent).toHaveLength(1);
-    expect(sent[0]?.target).toMatchObject({ replyToMessageId: "om_first" });
-    const pending = store.getWorkItem("W-001")!;
-    const ownerReply = { channelId, chatId, replyToMessageId: "om_accept" };
-    const outbound: unknown[] = [];
-    service.onImToolCall = async (_name, input) => {
-      outbound.push(input);
-      return { ...ownerReply, sent: true, messageId: "om_receipt" };
-    };
-    const replyArgs = { ...ownerReply, text: "收到，继续核对。" };
-    await service.send("mcp-tool:" + JSON.stringify({
-      name: "mori_im_send_message", args: { ...replyArgs, workUpdates: [{
-        code: pending.code, revision: pending.revision, summary: "主人已同意切换，等待执行",
-        status: "active", nextAction: "助理核对切换结果",
-      }] },
-    }), "feishu", "owner-accept", [], {
-      targetThreadId, displayBody: "同意切换",
-      imMeta: { platform: "feishu", channelId, chatId, chatType: "group", platformMessageId: "om_accept",
-        inThread: true, senderPlatformId: "ou_owner", senderIsOwner: true, requireFeishuReply: true },
-    });
-    expect(outbound).toEqual([replyArgs]);
-    expect(store.getWorkItem("W-001")).toMatchObject({ status: "active", nextAction: "助理核对切换结果" });
-    // Older auto-created items have desktop-only due reminders. A new Feishu
-    // follow-up must reply to its own message without rewriting that setting.
-    store.saveWorkItem({ id: "W-001", notifyChannel: "desktop" });
-    await dispatch("mori_send_to_task", { threadId: id, text: "继续修改" }, "om_next");
-    const next = v2.latestUserMessageId(id);
-    expect(service.store.state.taskOrigins?.[id]).toMatchObject({ channel: "feishu", requestId: next });
-    expect(service.store.state.taskRequesters?.[id]).toEqual({
-      channelId,
-      senderPlatformId: "ou_owner",
-      expectedPrincipalId: "owner",
-      group: true,
-    });
-    // A user message is persisted before the old completed thread switches to running.
-    await service.taskChanged(id);
-    expect(v2.getMessage(targetThreadId, "mori-user-task-complete-" + id + "-" + next)).toBeUndefined();
-    await service.resolveOrCreateImSession(channelId + "::oc_other", "另一个群", "feishu");
-    const secondResult = "已切换域名。" + "验证记录。".repeat(800) + "活动页访问返回 200。";
-    await run("second", secondResult);
-    await service.taskChanged(id);
-    expect(sent).toHaveLength(2);
-    expect(store.getWorkItem("W-001")?.notifyChannel).toBe("desktop");
-    expect(sent[1]?.body).toBe("活动页访问返回 200。");
-    expect(sent[1]?.target).toMatchObject({
-      channelId, chatId, chatType: "group", replyToMessageId: "om_next", replyInThread: true, mentionPlatformUserId: "ou_owner",
-    });
-    const trigger = v2.getMessage(targetThreadId, "mori-user-task-complete-" + id + "-" + next);
-    expect(trigger?.body).toContain("继续修改");
-    expect(trigger?.body).not.toContain("旧域名已停用");
-    await dispatch("mori_send_to_task", { threadId: id, text: "检查配置" }, "om_failed");
-    await run("failed", "", "认证失败 token=private");
-    expect(sent[2]?.target).toMatchObject({ replyToMessageId: "om_failed" });
-    expect(sent[2]?.body).toBe("认证失败 token=[REDACTED]");
-    for (const status of ["blocked", "awaiting_plan"] as const) {
-      await dispatch("mori_send_to_task", { threadId: id, text: "确认下一步" }, "om_" + status);
-      conversations.updateThread(id, { status: "running", message: "" });
-      await service.taskChanged(id);
-      if (status === "awaiting_plan") conversations.savePendingPlan({
-        threadId: id, userPrompt: "确认下一步", analysis: "内部分析", plan: "先灰度切换，再验证活动页。",
-        workspacePath: "/test/project", worktreePath: "/test/project", routesJson: "[]",
-      });
-      conversations.updateThread(id, { status, message: status === "blocked" ? "缺少发布权限" : "" });
-      await service.taskChanged(id);
-      expect(sent.at(-1)?.target).toMatchObject({ replyToMessageId: "om_" + status });
-      expect(sent.at(-1)?.body).toBe(status === "blocked"
-        ? "缺少发布权限"
-        : "建议先让少量用户试用，确认正常后再全部切换。可以这样做吗？");
-    }
-    await dispatch("mori_send_to_task", { threadId: id, text: "核对报告" }, "om_empty");
-    await expect(run("empty", " ")).rejects.toThrow("没有生成文字回复");
-    expect(sent).toHaveLength(6);
-    expect(sent[5]?.target).toMatchObject({ replyToMessageId: "om_empty" });
-    expect(sent[5]?.body).toContain("异常中断");
-    expect(sent[5]?.body).toContain("没有生成文字回复");
-    // Repeated taskChanged for the same failed summary commandId must not spam Feishu.
-    await service.taskChanged(id);
-    expect(sent).toHaveLength(6);
-    await dispatch("mori_send_to_task", { threadId: id, text: "再核对一次" }, "om_last");
-    service.sendSubtaskReport = async () => { throw new Error("通道不可用"); };
-    await expect(run("third")).rejects.toThrow("通道不可用");
-    expect(store.getWorkItem("W-001")?.status).toBe("active");
-    expect(store.getWorkItemDetail("W-001")?.logs.some((entry) => entry.summary.includes("通道不可用"))).toBe(true);
-    await dispatch("mori_send_to_task", { threadId: id, text: "重新检查" }, "om_unbound");
-    delete service.store.state.imSessionByKey![channelId + "::" + chatId];
-    await expect(run("unbound")).rejects.toThrow("已解绑");
-  } finally {
-    await service.close();
-    store.close();
-    db.close();
-  }
-});
 
 test("推荐账号模式动态切换 AGY 账号及 Codex/AGY 时自动接管并正确记录来源核心", async () => {
   const dir = await temp();
@@ -5976,4 +5381,228 @@ test("v3 one source can stop Pi with matching native terminal, amend Codex, and 
     expect(f.conversations.getThreadCoreSession(thread)?.externalSessionId).toBe(originalNative);
     expect(f.service.inbox.getBySourceRef("mori-user-v3-multi-second")?.state).toBe("consumed");
   }finally{await f.service.close();bus.dispose();operator.close();f.db.close();}
+},35000);
+
+/** Genuine scoped desktop host; no access to the user's real store or credentials. */
+async function scopedWorkerFixture(options?:Parameters<typeof fixture>[0],setup?:(service:MoriAssistantService)=>void|Promise<void>){
+  const f=await fixture({assistantKind:"work",...options});
+  await setup?.(f.service);
+  const operator=new OperatorStore(":memory:",{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
+  const {MoriAssistantInbox}=await import("../src/main/mori-assistant-inbox");
+  const {SessionMessageStore}=await import("../src/main/session-message-store");
+  const {SessionMessageBus}=await import("../src/main/session-message-bus");
+  const bus=new SessionMessageBus(new SessionMessageStore(f.db),{
+    listThreads:()=>[],getThread:()=>undefined,getThreadLiveState:()=>({busy:false,awaitingUser:false}),
+    spawnThread:async()=>{throw new Error("Unexpected project spawn");},deliverToThread:async()=>{throw new Error("Unexpected project delivery");},notifyChanged:()=>{}
+  });
+  f.service.topicStore=operator.topics;
+  f.service.inbox=new MoriAssistantInbox(f.db);
+  f.service.createTopicWorkItem=input=>operator.createTopicWorkItem(input);
+  f.service.verifyTopicAuthority=()=>true;
+  f.service.attachSessionBus(bus);
+  const threadId=await f.service["resolveTraySendTarget"](undefined,"授权测试");
+  await f.service.selectSession(threadId);
+  const auth=f.service.resolveDesktopTopicAuthorityForMigration(threadId)!;
+  const topic=operator.topics.createTopic({scopeId:auth.scopeId,title:"实际权限测试",auth});
+  operator.topics.bindSession({topicId:topic.id,threadId,auth});
+  const start=async(id:string,prompt:string)=>{
+    const item=operator.createTopicWorkItem({topicId:topic.id,title:id,objective:prompt,sourceKey:id,actionKey:"item",auth});
+    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_subtask",args:{title:id,prompt,key:id,workItemId:item.id}}),"desktop",id,[],{topicAuthority:auth,topicId:topic.id,targetThreadId:threadId});
+    return {item,task:f.service["subtasks"].workersForItem(item.id)[0]!};
+  };
+  return {...f,operator,auth,threadId,topic,bus,start,close:async()=>{await f.service.close();bus.dispose();operator.close();f.db.close();}};
+}
+
+test("v3 scoped worker inherits approved Bash and file capabilities, not recursive task or cross-channel APIs",async()=>{
+  const project=await fs.realpath(await temp());
+  const f=await scopedWorkerFixture(undefined,service=>{service["deps"].desktopProjects=()=>[{path:project,name:"隔离测试项目"}];});
+  try{
+    const valid=await f.start("authorized-bash","mcp-tool:"+JSON.stringify({name:"mori_run_project_bash",args:{projectPath:project,command:"pwd"}}));
+    for(let n=0;n<300&&valid.task.status!=="completed";n++)await Bun.sleep(10);
+    expect(valid.task.status).toBe("completed");
+    const denied=await f.start("outside-bash","mcp-tool:"+JSON.stringify({name:"mori_run_project_bash",args:{projectPath:path.dirname(project),command:"pwd"}}));
+    for(let n=0;n<300&&denied.task.status!=="completed";n++)await Bun.sleep(10);
+    const logs=async(file:string)=>(await fs.readFile(path.join(f.root,file),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
+    const workers=(await logs("runtime-workspaces.jsonl")).filter(row=>row.taskTools?.includes("mori_ask_subtask"));
+    expect(workers.length).toBeGreaterThanOrEqual(2);
+    for(const worker of workers){
+      expect(worker.taskTools).toContain("mori_run_project_bash");
+      expect(worker.taskTools).not.toContain("mori_start_subtask");
+      expect(worker.taskTools).not.toContain("mori_start_task");
+      expect(worker.taskTools).not.toContain("mori_im_send_message");
+      expect(worker.taskTools).not.toContain("mori_topic_create_item");
+    }
+    const results=(await logs("runtime-tool-results.jsonl")).filter(x=>x.name==="mori_run_project_bash");
+    expect(results).toHaveLength(2);
+    expect(results[0].result.content[0].text).toContain(project);
+    expect(results[1].result.isError).toBe(true);
+    expect(results[1].result.content[0].text).toContain("项目列表");
+  }finally{await f.close();}
+},35000);
+
+test("v3 scoped worker approval verifies exact decision token, keeps body independent, never exposes Vault secret",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const secret="synthetic-worker-secret-1234";
+    await f.service.saveVaultEntry({key:"demo",name:"测试",value:secret,approvalMode:"always_ask"});
+    const {item,task}=await f.start("vault-worker","mcp-tool:"+JSON.stringify({name:"mori_run_project_bash",args:{command:'printf "%s" "$MORI_VAULT_DEMO"',vaultKeys:["demo"]}}));
+    for(let n=0;n<300&&task.status!=="question";n++)await Bun.sleep(10);
+    expect(task.status).toBe("question");
+    const controls=f.service.getDesktopWorkItemControls(f.threadId,f.topic.id,item.id);
+    expect(controls.decision?.kind).toBe("approval");
+    expect(controls.decision?.detail).toContain("MORI_VAULT_DEMO");
+    expect(JSON.stringify(controls)).not.toContain(secret);
+    await f.service.send("当前其他问题","desktop","independent-while-approved");
+    expect(f.service.getRunAnswerText("independent-while-approved")).toContain("当前其他问题");
+    const current=f.operator.topics.getCurrentWorkItem(item.id,f.auth)!;
+    const command={threadId:f.threadId,topicId:f.topic.id,itemId:item.id,expectedRevision:current.revision,expectedSpecRevision:current.specRevision,commandId:"vault-approve",action:"approve" as const,decisionToken:controls.decision!.token};
+    await expect(f.service.controlWorkItem({...command,decisionToken:"stale"})).rejects.toThrow("改变");
+    await f.service.controlWorkItem(command);
+    for(let n=0;n<300&&task.status!=="completed";n++)await Bun.sleep(10);
+    expect(task.status).toBe("completed");
+    const logs=await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8");
+    expect(logs).toContain("[已隐藏:vault:demo]");
+    expect(logs).not.toContain(secret);
+  }finally{await f.close();}
+},35000);
+
+test("v3 body plain text never triggers retired heuristics or user-visible task numbering",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    await f.service.send("总结一下今天的工作","desktop","plain-natural");
+    expect(f.service["subtasks"].list()).toEqual([]);
+    expect(f.service.getRunAnswerText("plain-natural")).toContain("总结一下今天的工作");
+    expect(f.service.getRunAnswerText("plain-natural")).not.toMatch(/S-[a-f0-9]{12}|W-\d{3}/i);
+  }finally{await f.close();}
+});
+
+test("v3 scoped background computer approval is matched to exact task and only affirmative decision clicks",async()=>{
+  const f=await scopedWorkerFixture(undefined,async service=>{await service.saveSettings({...service.settings,computerUseEnabled:true});});
+  try{
+    for(const [index,action] of (["reject","approve"] as const).entries()){
+      const {item,task}=await f.start("computer-"+index,"computer-click");
+      for(let n=0;n<300&&task.status!=="question";n++)await Bun.sleep(10);
+      expect(task.status).toBe("question");
+      const controls=f.service.getDesktopWorkItemControls(f.threadId,f.topic.id,item.id);
+      expect(controls.decision?.kind).toBe("approval");
+      expect(controls.decision?.detail).toContain("click");
+      const current=f.operator.topics.getCurrentWorkItem(item.id,f.auth)!;
+      const command={threadId:f.threadId,topicId:f.topic.id,itemId:item.id,expectedRevision:current.revision,expectedSpecRevision:current.specRevision,commandId:"computer-choice-"+index,action,decisionToken:controls.decision!.token};
+      await expect(f.service.controlWorkItem({...command,decisionToken:"wrong"})).rejects.toThrow("改变");
+      expect(f.computerCalls).toEqual([]);
+      await f.service.controlWorkItem(command);
+      for(let n=0;n<300&&task.status!=="completed";n++)await Bun.sleep(10);
+      expect(f.computerCalls).toEqual(index===0?[]:["click"]);
+    }
+  }finally{await f.close();}
+},35000);
+
+test("v3 cross-chat worker cannot be steered; original bot scope and requester remain immutable for worker knowledge",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const callerRecords:unknown[]=[];
+    f.service.onMemoryToolCall=async caller=>{callerRecords.push(caller);return {count:0,memories:[]};};
+    const scopeFor=async(chatId:string)=>{
+      const channelId="feishu:test";
+      const targetThreadId=await f.service.resolveOrCreateImSession(channelId+"::"+chatId,chatId,"feishu");
+      const scope=f.operator.topics.resolveScope({platform:"feishu",channelId,chatId,threadKey:chatId,chatType:"group",principalId:"owner",authorityVersion:"fixture-group"});
+      const auth={scopeId:scope.id,principalId:"owner",authorityVersion:"fixture-group",contextFingerprint:"group-"+chatId,isOwner:true};
+      const topic=f.operator.topics.createTopic({scopeId:scope.id,title:"各自调查",auth});
+      f.operator.topics.bindSession({topicId:topic.id,threadId:targetThreadId,auth});
+      const imMeta={channelId,chatId,senderPlatformId:"ou_owner",senderIsOwner:true,platform:"feishu",chatType:"group" as const,platformMessageId:"om_"+chatId};
+      const send=(name:string,args:Record<string,unknown>,id:string)=>f.service.send("mcp-tool:"+JSON.stringify({name,args}),"feishu",id,[],{targetThreadId,topicId:topic.id,topicAuthority:auth,imMeta,sourceKey:id});
+      return {scope,auth,topic,targetThreadId,imMeta,send};
+    };
+    const a=await scopeFor("A"),b=await scopeFor("B");
+    const item=f.operator.createTopicWorkItem({topicId:a.topic.id,title:"A 调查",objective:"保持原范围",sourceKey:"a-item",actionKey:"item",auth:a.auth});
+    await a.send("mori_start_subtask",{key:"a-one",title:"A 调查",prompt:"v3-native-stop",workItemId:item.id},"a-start");
+    const worker=f.service["subtasks"].workersForItem(item.id)[0]!;
+    for(let n=0;n<300&&worker.status!=="running";n++)await Bun.sleep(10);
+    await b.send("mori_steer_subtask",{taskId:worker.taskId,runId:worker.runId,text:"来自错误群的要求",key:"b-forbidden"},"b-try");
+    expect(worker.inputs).toHaveLength(0);
+    expect(worker.status).toBe("running");
+    const subscribed=f.operator.topics.listReplySubscriptions(item.id,a.topic.id,a.auth);
+    expect(subscribed[0]?.address.chatId).toBe("A");
+    expect(f.operator.topics.listWorkItems(b.topic.id,b.auth)).toHaveLength(0);
+    await a.send("mori_cancel_subtask",{taskId:worker.taskId,runId:worker.runId,key:"a-stop"},"a-stop");
+    for(let n=0;n<300&&worker.status!=="cancelled";n++)await Bun.sleep(10);
+    expect(worker.status).toBe("cancelled");
+    const memo=f.operator.createTopicWorkItem({topicId:a.topic.id,title:"读取原来源记忆",objective:"查询原来源授权资料",sourceKey:"memory-item",actionKey:"item",auth:a.auth});
+    await a.send("mori_start_subtask",{key:"memory",title:"读取原来源记忆",prompt:'mcp-tool:{"name":"mori_memory_search","args":{"query":"规范"}}',workItemId:memo.id},"a-memory");
+    await f.service.send("桌面对话仍独立","desktop","desktop-other");
+    for(let n=0;n<300&&!callerRecords.length;n++)await Bun.sleep(10);
+    expect(callerRecords).toEqual([{channelId:"feishu:test",senderPlatformId:"ou_owner",expectedPrincipalId:"owner",group:true}]);
+    expect(f.operator.topics.getCurrentWorkItem(item.id,b.auth)).toBeUndefined();
+  }finally{await f.close();}
+},35000);
+
+test("v3 actual pending worker question uses one decision token and does not block a different body question",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const {item,task}=await f.start("worker-question",'mcp-tool:{"name":"mori_ask_subtask","args":{"question":"预算是多少？"}}');
+    for(let n=0;n<300&&task.status!=="question";n++)await Bun.sleep(10);
+    expect(task.status).toBe("question");
+    const control=f.service.getDesktopWorkItemControls(f.threadId,f.topic.id,item.id);
+    expect(control.decision?.kind).toBe("question");
+    expect(control.decision?.prompt).toContain("预算");
+    await f.service.send("另外一个简单问题","desktop","independent-question");
+    expect(f.service.getRunAnswerText("independent-question")).toContain("另外一个简单问题");
+    const current=f.operator.topics.getCurrentWorkItem(item.id,f.auth)!;
+    const cmd={threadId:f.threadId,topicId:f.topic.id,itemId:item.id,expectedRevision:current.revision,expectedSpecRevision:current.specRevision,commandId:"answer-budget",action:"answer" as const,text:"1000",decisionToken:control.decision!.token};
+    await expect(f.service.controlWorkItem({...cmd,decisionToken:"old"})).rejects.toThrow("改变");
+    await f.service.controlWorkItem(cmd);
+    for(let n=0;n<300&&task.status!=="completed";n++)await Bun.sleep(10);
+    expect(task.status).toBe("completed");
+    expect(task.inputs.some(i=>i.status==="consumed"&&i.text==="1000")).toBe(true);
+  }finally{await f.close();}
+},35000);
+
+test("v3 Main direct tracked work uses actual native final answer for evidence, not invented worker",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    await f.service.send("记录直接完成的检查","desktop","v3-direct");
+    const catalog=f.operator.topics.catalog(f.auth.scopeId,f.auth);
+    const group=catalog.find(x=>x.topic.title==="直接检查");
+    expect(group?.items).toHaveLength(1);
+    const item=group!.items[0]!;
+    expect(item.businessState).toBe("accepted");
+    expect(f.service["subtasks"].list()).toHaveLength(0);
+    const facts=f.operator.topics.readExecutionFacts(item.id,group!.topic.id,f.auth);
+    expect(facts).toHaveLength(1);
+    expect(facts[0]?.executionKey).toContain("direct:");
+    expect(facts[0]?.state).toBe("succeeded");
+    expect(f.service.getRunAnswerText("v3-direct")).toContain("直接核对已经完成");
+  }finally{await f.close();}
+},35000);
+
+test("v3 background result wakes original authorized body and only the body sends to exact original Feishu message",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const channelId="feishu:test",chatId="original-group",platformMessageId="om_original";
+    const thread=await f.service.resolveOrCreateImSession(channelId+"::"+chatId,chatId,"feishu");
+    const scope=f.operator.topics.resolveScope({platform:"feishu",channelId,chatId,threadKey:"thread-key",chatType:"group",principalId:"owner",authorityVersion:"owner-grant"});
+    const auth={scopeId:scope.id,principalId:"owner",authorityVersion:"owner-grant",contextFingerprint:"verified-group",isOwner:true};
+    const topic=f.operator.topics.createTopic({scopeId:scope.id,title:"原群调查",auth});
+    f.operator.topics.bindSession({topicId:topic.id,threadId:thread,auth});
+    const item=f.operator.createTopicWorkItem({topicId:topic.id,title:"原群事项",objective:"在原群汇报",sourceKey:"origin",actionKey:"item",auth});
+    const outbound:Array<{args:Record<string,unknown>;auth:unknown}>=[];
+    let directLegacySends=0;
+    f.service.sendSubtaskReport=async()=>{directLegacySends++;};
+    f.service.onImToolCall=async(name,args,_meta,actualAuth)=>{
+      expect(name).toBe("mori_im_send_message");
+      outbound.push({args,auth:actualAuth});
+      return {sent:true,messageId:"fixture-out-"+outbound.length,...args};
+    };
+    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_subtask",args:{workItemId:item.id,key:"original",title:"原群事项",prompt:"调查原群问题"}}),"feishu","origin-worker",[],
+      {topicId:topic.id,topicAuthority:auth,targetThreadId:thread,sourceKey:"origin",imMeta:{channelId,chatId,chatType:"group",platform:"feishu",senderIsOwner:true,senderPlatformId:"ou_owner",platformMessageId,inThread:true,requireFeishuReply:true}});
+    for(let n=0;n<500&&outbound.length<2;n++)await Bun.sleep(10);
+    expect(outbound).toHaveLength(2);
+    expect(directLegacySends).toBe(0);
+    for(const message of outbound){
+      expect(message.args).toMatchObject({chatId,channelId,replyToMessageId:platformMessageId,replyInThread:true});
+      expect(message.auth).toEqual(auth);
+      expect(String(message.args.text)).not.toMatch(/S-[a-f0-9]{12}|W-\d{3}/i);
+    }
+    expect(f.operator.topics.getCurrentWorkItem(item.id,auth)?.businessState).toBe("awaiting_review");
+  }finally{await f.close();}
 },35000);

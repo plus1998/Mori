@@ -571,7 +571,7 @@ interface AssistantQueuedTurn {
 
 class AssistantQueueCancelledError extends Error {
   constructor() {
-    super("已取消排队消息。");
+    super("已停止或取消排队消息。");
   }
 }
 
@@ -1149,7 +1149,7 @@ export class MoriAssistantService {
         ...(this.store.state.imSessionByKey ? { imSessionByKey: this.store.state.imSessionByKey } : {}),
       }, OWNER_PRINCIPAL_ID, threadId => this.resolveDesktopTopicAuthorityForMigration(threadId));
     }
-    if (this.workTracking) {
+    if (!this.topicStore && this.workTracking) {
       for (const id of this.store.state.taskIds) {
         const thread = this.deps.conversations.getThread(id);
         if (thread) this.workTracking.sync(this.executionFor(thread));
@@ -1507,12 +1507,12 @@ export class MoriAssistantService {
       if (settings.agent === "grok") {
         if (!this.deps.assistantGrok) throw new Error("当前助理不支持 Grok。");
         await this.deps.assistantGrok.env(settings.grokAccountId, settings.grokVersion);
-        if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
+        if (this.isRunning) throw new Error("请等助理完成当前工作后再切换运行方式。");
       }
       if (settings.agent === "antigravity") {
         if (!this.deps.assistantAgy) throw new Error("当前助理不支持 Antigravity。");
         await this.deps.assistantAgy.validate(this.agyBinding(settings));
-        if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
+        if (this.isRunning) throw new Error("请等助理完成当前工作后再切换运行方式。");
       }
       if (settings.agent === "pi" || settings.agent === "claude") {
         if (settings.modelSource !== "custom")
@@ -1520,7 +1520,7 @@ export class MoriAssistantService {
         if (settings.enabled) {
           this.validateCustomProvider(settings);
           await this.deps.prepareCustomProvider(settings.providerId);
-          if (this.isRunning) throw new Error("请等待本体本轮结束后切换 Agent。");
+          if (this.isRunning) throw new Error("请等助理完成当前工作后再切换运行方式。");
         }
       }
       const needsCodex = settings.agent === "codex";
@@ -1533,7 +1533,7 @@ export class MoriAssistantService {
       }
     }
     if (this.isRunning && JSON.stringify(settings) !== JSON.stringify(this.settings))
-      throw new Error("请等待本体本轮结束后修改配置。");
+      throw new Error("请等助理完成当前工作后再修改设置。");
     const previous = this.store.state.settings;
     let gitChanged = false;
     try {
@@ -6481,6 +6481,12 @@ export class MoriAssistantService {
     const trackedByMori = this.store.state.taskIds.includes(id);
     const thread = this.deps.conversations.getThread(id);
     if(thread&&this.store.state.topicProjectExecutions?.[id]){await this.projectChanged(thread);return;}
+    if(this.topicStore&&trackedByMori){
+      // Legacy origin mappings are read-only history until the migration's
+      // authorized Topic/attempt linkage can be proven. Never use the retired
+      // automatic sendSubtaskReport route for an unbound old project.
+      this.emit();return;
+    }
     const followedInThread = thread?.wechatFollowEnabled === true;
     if (!trackedByMori && !followedInThread) return;
     const v2 = this.deps.conversations.conversationV2();
