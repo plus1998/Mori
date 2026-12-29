@@ -144,6 +144,8 @@ test("legacy running restart never succeeds, result can be deferred on mute and 
     await h.service.tick();
     expect(h.service.runs()[0]?.tasks[0]).toMatchObject({ status: "blocked", executionState: "unknown" });
     expect(delivered).toBe(0);
+    expect(()=>h.service.assertCanStartAttempt("member")).toThrow("停止尚未核实");
+    await expect(h.service.tool("main","multi_agents_update",{runId:"r",tasks:[{taskId:"m",status:"cancelled"}]})).rejects.toThrow("原生停止");
     h.bus.setMuted("main", true);
     attempts.set("member", { attemptId: "attempt1", status: "completed" });
     await h.service.tick();

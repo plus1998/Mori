@@ -25,7 +25,7 @@ interface Host {
   thread(id: string): ThreadSummary | undefined;
   busy(id: string): boolean;
   latestAttempt(id: string): { attemptId: string; status: string } | undefined;
-  cancel(threadId: string): Promise<void | {state:"confirmed"|"requested"|"unknown"; evidence?:string}>;
+  cancel(threadId: string,expectedAttemptId?: string): Promise<void | {state:"confirmed"|"requested"|"unknown"; evidence?:string}>;
   /** Read-only reconciliation of the precise old turn; local abort/idle is not proof. */
   stopEvidence?(threadId:string, attemptId?:string): {state:"confirmed"|"unknown";evidence?:string};
   sendRevision?(input:{runId:string;sourceThreadId:string;memberThreadId:string;taskId:string;revision:number;objective:string;commandId:string}):
@@ -486,7 +486,14 @@ export class MultiAgentsService {
   /** All direct project continuations, including an account switch, pass this check.
    * A request to stop only the members never blocks a different Main from receiving feedback. */
   assertCanStartAttempt(threadId:string):void {
-    // Fast path does not parse every stored project run for every ordinary (non-member) turn.
+    // A restart can leave a locally idle worker whose old native attempt is unverified.
+    // A new shell/account/turn must not be allowed to turn local absence into a stop proof.
+    const unknown=this.db.prepare(`SELECT json_extract(t.value,'$.runtimeAttemptId') a FROM multi_agents_runs r, json_each(r.value_json,'$.tasks') t
+      WHERE json_extract(t.value,'$.threadId')=? AND json_extract(t.value,'$.executionState')='unknown'
+      AND json_extract(t.value,'$.runtimeAttemptId') IS NOT NULL AND json_extract(r.value_json,'$.status') NOT IN ('cancelled','completed') LIMIT 1`).get(threadId);
+    if(typeof unknown?.a==="string" && this.host.stopEvidence?.(threadId,unknown.a)?.state!=="confirmed")
+      throw new Error("原工作尝试的停止尚未核实；保留原资源等待核对。");
+    // Do not materialize every stored run just to determine whether a stop covers this thread.
     const rows=this.db.prepare("SELECT value_json FROM multi_agents_runs WHERE json_extract(value_json,'$.status')='stopping'").all();
     for(const row of rows){
       const run:MultiAgentsRun=JSON.parse(String(row.value_json));
@@ -1035,7 +1042,7 @@ export class MultiAgentsService {
           const nextStatus = patch.status as MultiAgentsTaskStatus;
           if (nextStatus==="succeeded" && revision>1 && patch.decision!=="accepted")
             throw new Error("已修订事项需验收对应版本的实际结果。");
-          if (nextStatus==="cancelled" && task.threadId && this.isThreadActive(task.threadId))
+          if (nextStatus==="cancelled" && task.threadId && (this.isThreadActive(task.threadId) || task.executionState==="unknown"))
             throw new Error("不能用业务状态代替原生停止；请先请求并核实停止。");
           task.status = nextStatus;
           if (nextStatus === "running") {
@@ -1111,7 +1118,7 @@ export class MultiAgentsService {
           if (!hasMessage) delete run.message;
         } else if (nextRunStatus === "cancelled") {
           const hasActiveMember = run.tasks.some(
-            (task) => task.threadId && this.isThreadActive(task.threadId),
+            (task) => task.threadId && (this.isThreadActive(task.threadId) || task.executionState==="unknown" || task.status==="running"),
           );
           if (hasActiveMember && run.config.mode === "sessions") {
             shouldStopActiveSessions = true;
@@ -1286,7 +1293,9 @@ export class MultiAgentsService {
       && !already.has(task.threadId)?[task.threadId]:[]);
     if(scope.includeSource && !already.has(run.sourceThreadId)) newTargets.push(run.sourceThreadId);
     const add=(threadId:string)=>{
-      const attemptId=this.host.thread(threadId) ? this.host.latestAttempt(threadId)?.attemptId : run.tasks.find(t=>t.threadId===threadId)?.runtimeAttemptId;
+      const task=run.tasks.find(t=>t.threadId===threadId);
+      const attemptId=(task?.executionState==="unknown" ? task.runtimeAttemptId:undefined)
+        ?? (this.host.thread(threadId) ? this.host.latestAttempt(threadId)?.attemptId:undefined) ?? task?.runtimeAttemptId;
       (stop.targets??=[]).push({threadId,state:"requested",...(attemptId?{attemptId}:{})});
     };
     const fresh=[...new Set(newTargets)];
@@ -1303,7 +1312,7 @@ export class MultiAgentsService {
     const cancel=async(threadId:string)=>{
       const target=stop.targets!.find(t=>t.threadId===threadId)!;
       try{
-        const receipt=await this.host.cancel(threadId);
+        const receipt=await this.host.cancel(threadId,target.attemptId);
         target.state=receipt?.state==="confirmed" && receipt.evidence?"confirmed":receipt?.state==="requested"?"requested":"unknown";
         if(receipt?.evidence)target.evidence=receipt.evidence;
       }catch(error){target.state="unknown";stop.failures.push({threadId,message:message(error)});}
@@ -1341,7 +1350,7 @@ export class MultiAgentsService {
       if (observed?.state==="confirmed" && observed.evidence) {t.state="confirmed";t.evidence=observed.evidence;changed=true;}
     }
     for (const task of run.tasks) {
-      if (task.status!=="running" || !stop.targets.some(t=>t.threadId===task.threadId && t.state==="confirmed")) continue;
+      if ((task.status!=="running" && task.executionState!=="unknown") || !stop.targets.some(t=>t.threadId===task.threadId && t.state==="confirmed")) continue;
       task.status="cancelled";task.executionState="cancelled";changed=true;
     }
     const failures=stop.failures.filter(f=>!stop.targets?.some(t=>t.threadId===f.threadId && t.state==="confirmed"));

@@ -1530,7 +1530,7 @@ export class AcpAgentDriver {
     const watch=c.peer.observePendingResults("session/prompt",result=>{
       const reason=readAcpStopReason(result);
       if (!reason || !["cancelled","end_turn","max_tokens","max_turn_requests","refusal"].includes(reason)) uncertain=true;
-      if (--remaining===0 && !uncertain) confirmed(`acp:${sessionId}:${run}:native-prompt-ended`);
+      if (--remaining===0 && !uncertain && !turn.openToolCallIds.size && !turn.openAnonymousToolCalls && !turn.observedSubagents.size) confirmed(`acp:${sessionId}:${run}:native-prompt-ended`);
     });
     remaining=watch.count;
     return remaining>0;

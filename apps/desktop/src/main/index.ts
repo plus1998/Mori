@@ -5643,10 +5643,11 @@ app
       thread: id => conversationStore.getThread(id),
       busy: id => activeRunRuntimeState.hasRun(id) || threadRunPreparations.has(id),
       latestAttempt: id => (conversationStore.getThread(id) ? conversationStore.listRunAttempts(id).at(-1) : undefined),
-      cancel: async id => {
+      cancel: async (id,expectedAttemptId) => {
         const thread = conversationStore.getThread(id);
         if (!thread) return {state:"unknown",evidence:"找不到原执行会话。"};
         const attempt=conversationStore.listRunAttempts(id).at(-1);
+        if(attempt?.attemptId!==expectedAttemptId) return {state:"unknown",evidence:"原尝试绑定不符；不会停止其他尝试。"};
         const stopPid=thread.coreKind==="pi" ? abortPiThreadWithReceipt(id):undefined;
         if (thread.coreKind==="acp" && attempt)
           observeAcpStopReceipt(id,reference=>multiAgentsService.observedStop(id,attempt.attemptId,reference));
@@ -5669,6 +5670,7 @@ app
         if (!attemptId || !conversationStore.getThread(id)) return {state:"unknown"};
         // Only a native terminal observation on the precise main attempt, not Mori's local
         // finally/abort state or an event from one of its subagents. Query no conversation body.
+        if(!sessionMessageDb.prepare("SELECT 1 FROM sqlite_master WHERE name='thread_run_events'").get())return {state:"unknown"};
         const row=sessionMessageDb.prepare(`SELECT id FROM thread_run_events WHERE thread_id=? AND run_attempt_id=?
           AND scope IN ('main','both') AND event_type IN ('run.attempt.completed','run.attempt.failed','run.attempt.cancelled')
           AND json_extract(metadata_json,'$.codexMethod')='turn/completed'

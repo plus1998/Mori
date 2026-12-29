@@ -41,6 +41,10 @@ const workIdentity = (l: Pick<SessionExecutionLease, "assistantId" | "scopeId" |
  * There is deliberately no TTL unlock. Unknown native writes survive process/account changes.
  * Local-only records go in the existing main database alongside SessionMessageStore/Controls.
  */
+/** Definite pre-dispatch denial. Nothing was sent to a provider; safe to keep
+ * the original durable command queued. Authority/config mismatches are NOT busy. */
+export class SessionResourceBusy extends Error { readonly code="SESSION_RESOURCE_BUSY"; }
+
 export class SessionExecutionResources {
   constructor(private readonly db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS session_execution_claims (
@@ -68,6 +72,17 @@ export class SessionExecutionResources {
       this.db.exec("ROLLBACK");
       throw e;
     }
+  }
+  /** Host-only, no identity disclosure. Advisory only; claim atomically rechecks. */
+  canAcquire(resourceKey:string, owner?:Pick<SessionExecutionLease,"assistantId"|"scopeId"|"workRef"> & {attemptId?:string}):boolean {
+    requireText(resourceKey);
+    const work=owner?workIdentity(owner):undefined;
+    const row=this.one("SELECT state,work_key,attempt_id FROM session_execution_claims WHERE resource_key=? ORDER BY generation DESC LIMIT 1",resourceKey);
+    if(row && row.state!=="stopped"){
+      return row.state==="writing" && typeof owner?.attemptId==="string" && row.attempt_id===owner.attemptId && row.work_key===work;
+    }
+    if(work && this.one("SELECT 1 FROM session_execution_claims WHERE work_key=? AND state!='stopped' AND attempt_id!=? LIMIT 1",work,owner?.attemptId??""))return false;
+    return !this.one("SELECT 1 FROM session_execution_effects WHERE state='unknown' AND (resource_key=? OR work_key=?) LIMIT 1",resourceKey,work??"");
   }
   claim(input: Claim): SessionExecutionLease {
     const { authorizedAccounts, ...fields } = input;
@@ -116,11 +131,11 @@ export class SessionExecutionResources {
           throw new Error("旧尝试已被隔离或绑定冲突。");
         return lease;
       }
-      if (prev && prev.state !== "stopped") throw new Error("原写入者尚未证实停止，不可重用资源。");
+      if (prev && prev.state !== "stopped") throw new SessionResourceBusy("原写入者尚未证实停止，不可重用资源。");
       // Opening another checkout/window (or a different resource name) does not prove
       // that the previous physical worker of the same logical work has stopped.
       if(this.one("SELECT 1 FROM session_execution_claims WHERE work_key=? AND state!='stopped' AND (attempt_id!=? OR json_extract(lease_json,'$.accountId')!=?) LIMIT 1",
-        work,fields.attemptId,fields.accountId)) throw new Error("原工作执行者尚未证实停止，不可改派其他资源。");
+        work,fields.attemptId,fields.accountId)) throw new SessionResourceBusy("原工作执行者尚未证实停止，不可改派其他资源。");
       const orig = this.one(
         "SELECT binding,authority FROM session_execution_claims WHERE work_key=? LIMIT 1",
         work,
@@ -134,7 +149,7 @@ export class SessionExecutionResources {
           work,
         )
       )
-        throw new Error("旧操作的外部效果待核对，不能启动接管。");
+        throw new SessionResourceBusy("旧操作的外部效果待核对，不能启动接管。");
       const lease: SessionExecutionLease = {
         ...fields,
         actual: { ...fields.actual },
