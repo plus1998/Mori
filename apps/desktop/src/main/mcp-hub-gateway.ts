@@ -42,6 +42,8 @@ export type McpHubGatewayServer = {
   server: McpHubServer;
 };
 
+type LiveToolChange = { revision: number; patterns: string[] | null };
+
 type HubServerState = {
   name: string;
   server: McpHubServer;
@@ -62,8 +64,20 @@ type HubServerState = {
  * the already-authenticated HTTP entry for that thread.
  */
 export class McpHubGateway {
-  private readonly hub = new McpHub();
+  private readonly pendingNotices = new Map<string, Set<string>>();
+  private readonly hub: McpHub = new McpHub({
+    takeToolNotice: (token) => {
+      const names = this.pendingNotices.get(token);
+      if (!names) return;
+      const session = this.hub.resolveSession(token);
+      this.pendingNotices.delete(token);
+      const changes = Object.fromEntries([...names].map((name) => [name, session.allowedServers.has(name)]));
+      return `Mori MCP Hub permissions changed. Refresh affected tools with search_tools: ${JSON.stringify(changes)}`;
+    },
+  });
   private readonly servers = new Map<string, HubServerState>();
+  private revision = 0;
+  private readonly liveChanges = new Map<string, Map<string, LiveToolChange>>();
   private readonly threadTokens = new Map<string, string>();
   private readonly threadPromptAppends = new Map<string, string>();
   private readonly threadCodexServers = new Map<
@@ -243,12 +257,51 @@ export class McpHubGateway {
     return { registered, unsupported };
   }
 
+  /** Capture before resolving any asynchronous runtime resources. */
+  get toolRevision(): number {
+    return this.revision;
+  }
+
+  /** Non-steerable runtimes receive the latest state on their next Hub response. */
+  notifyOnNextResponse(threadId: string, servers: Iterable<string>): void {
+    const token = this.threadTokens.get(threadId);
+    if (!token) return;
+    const pending = this.pendingNotices.get(token) ?? new Set<string>();
+    for (const server of servers) pending.add(server);
+    this.pendingNotices.set(token, pending);
+  }
+
+  /** Validate before persisting. Commit synchronously alongside the conversation write. */
+  stageToolChanges(threadId: string, changes: ReadonlyMap<string, boolean>, sdkConfig: McpSdkConfig): () => void {
+    if ([...changes].some(([name, on]) => on && !isBuiltinHubServerName(name))) {
+      this.syncSdkConfig(prepareMcpSdkConfigForRuntime(sdkConfig));
+    }
+    const updates = new Map<string, string[] | null>();
+    for (const [name, enabled] of changes) {
+      const server = normalizeServerName(name);
+      if (enabled && !this.servers.has(server)) throw new Error(`MCP Hub server unavailable: ${server}`);
+      updates.set(server, enabled ? serverToolPatterns(sdkConfig, server).map(convertToolPattern).filter(
+        (pattern): pattern is string => Boolean(pattern),
+      ) : null);
+    }
+    return () => {
+      const token = this.threadTokens.get(threadId);
+      if (token) this.hub.updateServers(token, updates);
+      const current = this.liveChanges.get(threadId) ?? new Map<string, LiveToolChange>();
+      const revision = ++this.revision;
+      for (const [server, patterns] of updates) current.set(server, { revision, patterns });
+      this.liveChanges.set(threadId, current);
+      this.threadPromptAppends.delete(threadId);
+    };
+  }
+
   /** Synchronize an Eco SDK config and mint a thread-scoped wrapper entry. */
   async prepareThreadFromSdkConfig(input: {
     threadId: string;
     config: McpSdkConfig;
     allowedServers: Iterable<string>;
     runtimeName?: string;
+    toolRevision?: number;
   }): Promise<McpHubThreadInjection | undefined> {
     this.threadPromptAppends.delete(input.threadId.trim());
     const allowedServers = [...input.allowedServers].map(normalizeServerName).filter(Boolean);
@@ -266,21 +319,17 @@ export class McpHubGateway {
     if (blocked.length > 0) {
       throw new Error(`MCP Hub 不支持服务器传输类型：${blocked.join(", ")}`);
     }
-    const configuredPatterns = new Set(config.allowedTools.map((pattern) => pattern.trim()).filter(Boolean));
-    const allowedTools: string[] = [];
-    for (const server of allowedServers) {
-      const matches = [...configuredPatterns].filter((pattern) => patternMatchesServer(pattern, server));
-      allowedTools.push(...(matches.length > 0 ? matches : [`mcp__${server}__*`]));
-    }
+    const allowedTools = allowedServers.flatMap((server) => serverToolPatterns(config, server));
     const injection = await this.prepareThread({
       threadId: input.threadId,
       allowedServers,
       allowedTools,
+      ...(input.toolRevision !== undefined ? { toolRevision: input.toolRevision } : {}),
       ...(input.runtimeName ? { runtimeName: input.runtimeName } : {}),
     });
     const directory = await this.hub.listServiceDirectory({
       token: injection.token,
-      servers: allowedServers.filter((name) => !isBuiltinHubServerName(name)),
+      servers: [...this.hub.resolveSession(injection.token).allowedServers].filter((name) => !isBuiltinHubServerName(name)),
     });
     const promptAppend = buildEcoMcpHubDirectoryPrompt(directory);
     if (promptAppend) this.threadPromptAppends.set(input.threadId.trim(), promptAppend);
@@ -294,6 +343,7 @@ export class McpHubGateway {
     /** mcp__server__tool patterns from McpStore. */
     allowedTools?: Iterable<string>;
     runtimeName?: string;
+    toolRevision?: number;
   }): Promise<McpHubThreadInjection> {
     const threadId = input.threadId.trim();
     if (!threadId) throw new Error("MCP Hub thread id is required");
@@ -317,27 +367,34 @@ export class McpHubGateway {
       ...(allowedTools ? { allowedTools } : {}),
     });
     this.threadTokens.set(threadId, token);
-    // The runtime calls the Hub wrapper, so it needs the longest timeout
-    // among its enabled built-in and configured external servers to avoid the SDK's 60-second default.
-    const timeoutCandidates: number[] = [];
-    if (allowedServers.includes(ECO_IMAGE_GENERATION_MCP_SERVER)) {
-      timeoutCandidates.push(IMAGE_GENERATION_MCP_TOOL_TIMEOUT_MS);
-    }
-    if (allowedServers.includes(ECO_TTS_MCP_SERVER)) {
-      timeoutCandidates.push(TTS_MCP_TOOL_TIMEOUT_MS);
-    }
-    if (allowedServers.includes(ECO_ASR_MCP_SERVER)) {
-      timeoutCandidates.push(ASR_MCP_TOOL_TIMEOUT_MS);
-    }
-    if (allowedServers.includes(ECO_IMAGE_VIEW_MCP_SERVER)) {
-      timeoutCandidates.push(IMAGE_VIEW_MCP_TOOL_TIMEOUT_MS);
-    }
-    for (const serverName of allowedServers) {
-      const serverTimeoutMs = this.servers.get(serverName)?.requestTimeoutMs;
-      if (serverTimeoutMs !== undefined) {
-        timeoutCandidates.push(serverTimeoutMs);
+    if (input.toolRevision !== undefined) {
+      // Initialization may have started before a queued/running toggle was saved.
+      const pending = new Map<string, string[] | null>();
+      for (const [server, change] of this.liveChanges.get(threadId) ?? []) {
+        if (change.revision > input.toolRevision) pending.set(server, change.patterns);
+      }
+      this.pendingNotices.delete(token);
+      if (pending.size) {
+        this.hub.updateServers(token, pending);
+        this.notifyOnNextResponse(threadId, pending.keys());
       }
     }
+    // Live turns retain the SDK descriptor. Reserve enough time for any
+    // configured service that might first be enabled after the turn starts.
+    const timeouts = new Map<string, number>([
+      [ECO_IMAGE_GENERATION_MCP_SERVER, IMAGE_GENERATION_MCP_TOOL_TIMEOUT_MS],
+      [ECO_TTS_MCP_SERVER, TTS_MCP_TOOL_TIMEOUT_MS],
+      [ECO_ASR_MCP_SERVER, ASR_MCP_TOOL_TIMEOUT_MS],
+      [ECO_IMAGE_VIEW_MCP_SERVER, IMAGE_VIEW_MCP_TOOL_TIMEOUT_MS],
+    ]);
+    for (const [name, server] of this.servers) {
+      if (server.requestTimeoutMs !== undefined) {
+        timeouts.set(name, Math.max(timeouts.get(name) ?? 0, server.requestTimeoutMs));
+      }
+    }
+    const timeoutCandidates = input.toolRevision !== undefined
+      ? [...timeouts.values()]
+      : allowedServers.map((name) => timeouts.get(name)).filter((ms): ms is number => ms !== undefined);
     const toolTimeoutMs = timeoutCandidates.length > 0 ? Math.max(...timeoutCandidates) : undefined;
     const toolTimeoutSec = toolTimeoutMs === undefined ? undefined : Math.ceil(toolTimeoutMs / 1000);
     const injection = buildEcoHttpInjection({
@@ -392,8 +449,12 @@ export class McpHubGateway {
     for (const proxy of this.threadProxies.values()) proxy.removeThread(normalizedThreadId);
     const token = this.threadTokens.get(normalizedThreadId);
     const hadCodexServer = this.threadCodexServers.has(normalizedThreadId);
-    if (token) this.hub.revokeToken(token);
+    if (token) {
+      this.hub.revokeToken(token);
+      this.pendingNotices.delete(token);
+    }
     this.threadTokens.delete(normalizedThreadId);
+    this.liveChanges.delete(normalizedThreadId);
     this.threadPromptAppends.delete(normalizedThreadId);
     this.threadCodexServers.delete(normalizedThreadId);
     return Boolean(token || hadCodexServer);
@@ -426,6 +487,8 @@ export class McpHubGateway {
     }
     for (const token of this.threadTokens.values()) this.hub.revokeToken(token);
     this.threadTokens.clear();
+    this.liveChanges.clear();
+    this.pendingNotices.clear();
     this.threadPromptAppends.clear();
     this.threadCodexServers.clear();
     const server = this.serverHttp;
@@ -765,6 +828,11 @@ function convertToolPattern(pattern: string): string | undefined {
     }
   }
   return value.includes(":") ? value : undefined;
+}
+
+function serverToolPatterns(config: McpSdkConfig, server: string): string[] {
+  const matches = config.allowedTools.map((pattern) => pattern.trim()).filter((pattern) => patternMatchesServer(pattern, server));
+  return matches.length ? matches : [`mcp__${server}__*`];
 }
 
 function patternMatchesServer(pattern: string, server: string): boolean {

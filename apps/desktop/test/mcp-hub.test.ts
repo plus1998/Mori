@@ -380,3 +380,37 @@ test("MCP service directory respects per-server requestTimeoutMs", async () => {
   expect(directory[0]?.tools).toEqual([]);
   expect(directory[0]?.error).toBeTruthy();
 });
+
+test("live revocation during search and approval blocks pending dispatch but leaves started calls alone", async () => {
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  const hub = new McpHub({ authorizeCall: ({ tool }) => tool === "pending" ? waiting : undefined });
+  hub.registerServer({
+    name: "records",
+    listTools: async () => {
+      await waiting;
+      return { tools: [{ name: "pending" }, { name: "started" }] };
+    },
+    callTool: async () => {
+      calls++;
+      await waiting;
+      return { content: [] };
+    },
+  });
+  hub.bindSession({ sessionId: "t", token: "t", allowedServers: ["records"], allowedTools: ["records:*"] });
+  const started = hub.callTool({ token: "t", toolId: "records:started" });
+  await Promise.resolve();
+  expect(calls).toBe(1);
+  const pending = hub.callTool({ token: "t", toolId: "records:pending" });
+  const search = hub.searchTools({ token: "t" });
+  hub.revokeTool({ token: "t", toolId: "records:pending" });
+  hub.updateServers("t", new Map([["records", null]]));
+  release();
+  await expect(pending).rejects.toThrow("server denied");
+  expect(await started).toEqual({ content: [] });
+  expect((await search).total).toBe(0);
+  hub.updateServers("t", new Map([["records", ["records:*"]]]));
+  await expect(hub.callTool({ token: "t", toolId: "records:pending" })).rejects.toThrow("tool denied");
+  expect(calls).toBe(1);
+});

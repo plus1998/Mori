@@ -1100,6 +1100,7 @@ import {
 import { InteractiveTerminalManager } from "./interactive-terminal-manager";
 import { createLocalSecretCodec } from "./local-secret-codec";
 import { checkMcpServerConnection } from "./mcp-checker";
+import { applyToolToggle, changedThreadTools, integrationServers, parseToolToggle } from "./thread-tool-toggle";
 import { McpHubGateway } from "./mcp-hub-gateway";
 import { prepareMcpSdkConfigForRuntime } from "./mcp-runtime";
 import { createMcpStore, type McpStore } from "./mcp-store";
@@ -2601,21 +2602,29 @@ function setThreadFollowUpMergeHold(threadId: string, principalId: string, activ
   return removed;
 }
 
-async function withThreadFollowUpLock<T>(threadId: string, fn: () => Promise<T> | T): Promise<T> {
-  const previous = threadFollowUpOperationLocks.get(threadId) ?? Promise.resolve();
+const runtimeConfigLocks = new Map<string, Promise<void>>();
+
+function withThreadFollowUpLock<T>(threadId: string, fn: () => Promise<T> | T): Promise<T> {
+  return withThreadOperationLock(threadFollowUpOperationLocks, threadId, fn);
+}
+
+async function withThreadOperationLock<T>(
+  locks: Map<string, Promise<void>>, threadId: string, fn: () => Promise<T> | T,
+): Promise<T> {
+  const previous = locks.get(threadId) ?? Promise.resolve();
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
   const current = previous.then(() => gate);
-  threadFollowUpOperationLocks.set(threadId, current);
+  locks.set(threadId, current);
   await previous;
   try {
     return await fn();
   } finally {
     release();
-    if (threadFollowUpOperationLocks.get(threadId) === current) {
-      threadFollowUpOperationLocks.delete(threadId);
+    if (locks.get(threadId) === current) {
+      locks.delete(threadId);
     }
   }
 }
@@ -3874,6 +3883,7 @@ app
       resolveWorkspacePath: (threadId) => conversationStore.getThread(threadId)?.workspacePath,
       useNativeImages: threadId => conversationStore.getThread(threadId)?.coreKind === "acp",
       authorizeDownloadAccess: input => authorizeBrowserDownloadAccess(input, {
+        isSessionEnabled: threadId => threadBrowserEnabled(conversationStore.getThread(threadId)?.runtimeConfig),
         context: threadId => {
           const thread = conversationStore.getThread(threadId);
           const agentId = agentLifecycle.usagePlannerAgentId(threadId);
@@ -11845,13 +11855,14 @@ async function registerIpcHandlers(): Promise<void> {
         expectedHistoryRevision: request.expectedHistoryRevision,
         request: {
           runtimeConfig: request.runtimeConfig,
+          ...(request.toolToggle ? { toolToggle: request.toolToggle } : {}),
           ...(request.refreshOrchestrationSnapshot ? { refreshOrchestrationSnapshot: true } : {}),
         },
       },
       {
         v2: conversationStore.conversationV2(),
         errorMessage,
-        execute: async () => {
+        execute: () => withThreadOperationLock(runtimeConfigLocks, request.threadId, async () => {
           const thread = conversationStore.getThread(request.threadId);
           if (!thread) {
             throw new Error("Thread was not found.");
@@ -11862,6 +11873,17 @@ async function registerIpcHandlers(): Promise<void> {
           const workflow = workflowDefaultsForThreadHarness(settings, thread.coreKind);
           const isModelAvailable = threadModelReferenceIsAvailable;
           const stored = ensureThreadRuntimeConfig(thread).runtimeConfig;
+          if (request.toolToggle) {
+            if (!stored || request.refreshOrchestrationSnapshot) throw new Error("会话工具开关需要独立更新。");
+            // An older mobile client may not round-trip every harness field.
+            const next = applyToolToggle(stored, request.toolToggle);
+            const commit = await stageThreadToolUpdate(thread, stored, next);
+            conversationStore.saveThreadRuntimeConfig(threadId, next);
+            commit();
+            const updated = ensureThreadRuntimeConfig(conversationStore.getThread(threadId) ?? thread);
+            emitThreadEvent(threadId, "thread.runtime_config_updated", "", "system", false, { runtimeConfig: next });
+            return { thread: updated };
+          }
           const repair = threadReferenceRepairOptions(thread);
           const clean = (config: ThreadRuntimeConfig) => busyThread
             ? config : pruneThreadRuntimeConfigReferences(settings, config, isModelAvailable, workflow, repair);
@@ -11904,8 +11926,7 @@ async function registerIpcHandlers(): Promise<void> {
             isBusyMutableOnlyRuntimeConfigUpdate(existing, incoming) &&
             existing.resolvedOrchestrationSnapshot
           ) {
-            // Only mid-run-safe fields changed (bash review + auxiliary / approval / vision
-            // role selections): keep the locked session snapshot, patch those fields.
+            // Patch live fields while retaining the locked session snapshot.
             runtimeConfig = applyBusyMutableRuntimeConfigFields(existing, incoming);
           } else {
             runtimeConfig = resolveThreadRuntimeConfigEdit(settings, existing, incoming, isModelAvailable, {
@@ -11927,8 +11948,11 @@ async function registerIpcHandlers(): Promise<void> {
               runtimeConfig.skillsEnabled,
             );
           }
+          const commitTools = busyThread && existing
+            ? await stageThreadToolUpdate(thread, existing, runtimeConfig) : undefined;
           if (thread.coreKind === "acp") {
             conversationStore.saveThreadRuntimeConfig(threadId, runtimeConfig);
+            commitTools?.();
             const updatedThread = ensureThreadRuntimeConfig(conversationStore.getThread(threadId) ?? thread);
             const configChanged =
               !existing ||
@@ -12015,6 +12039,7 @@ async function registerIpcHandlers(): Promise<void> {
             return { thread: switchedThread };
           }
           conversationStore.saveThreadRuntimeConfig(threadId, runtimeConfig);
+          commitTools?.();
           if (codexRouteChanged) codexProjectGatewayRoutes.cancelTurn(threadId);
           if (roleRoutes.length > 0 && (!existing || !isBusyMutableOnlyRuntimeConfigUpdate(existing, runtimeConfig))) {
             noteSdkSessionRouteChange(threadId, roleRoutes);
@@ -12052,7 +12077,7 @@ async function registerIpcHandlers(): Promise<void> {
             flushPendingBashApprovalsForAllowAllSwitch(threadId);
           }
           return { thread: updatedThread };
-        },
+        }),
       },
     );
   });
@@ -20754,6 +20779,7 @@ async function startCodexThreadRun(
       activeRunRuntimeState.setWorktreePlan(input.thread.id, worktreePlan);
     }
 
+    const toolRevision = mcpHubGateway.toolRevision;
     const currentThread = ensureThreadRuntimeConfig(conversationStore.getThread(input.thread.id) ?? input.thread);
     // A fresh user send receives the exact current roster, not authority
     // derived from message text. Recovered/unsourced work never borrows it.
@@ -20802,7 +20828,7 @@ async function startCodexThreadRun(
       throw new Error("Codex 无法确认本轮的有效角色，未发送此轮。");
     const threadRuntimeForIntegrations = currentThread.runtimeConfig;
     const sessionVideoEnabled = videoGeneration.available(input.thread.id);
-    const sessionEcoBrowserEnabled = codexBrowserEnabled(threadRuntimeForIntegrations);
+    const sessionEcoBrowserEnabled = threadBrowserEnabled(threadRuntimeForIntegrations);
     const codexSkills = await resolveCodexThreadSkills({
       workspacePath: cwd,
       skillsEnabled: threadRuntimeForIntegrations?.skillsEnabled,
@@ -21032,6 +21058,7 @@ async function startCodexThreadRun(
               registerBuiltin(ECO_HTML_HOST_MCP_SERVER, htmlHostInject.sdkEntry);
             }
             const hubInjection = await mcpHubGateway.prepareThreadFromSdkConfig({
+              toolRevision,
               threadId: input.thread.id,
               config: configuredMcp,
               allowedServers: [...hubMcpKeys, ...builtinHubServers],
@@ -21446,7 +21473,7 @@ function resolveCodexThreadMcpServerKeys(threadId: string): string[] {
   });
 }
 
-function codexBrowserEnabled(runtime: ThreadRuntimeConfig | undefined): boolean {
+function threadBrowserEnabled(runtime: ThreadRuntimeConfig | undefined): boolean {
   return browserSettingsStore.get().agentIntegrationEnabled &&
     integrationEnabled(runtime?.integrationsEnabled, "browser");
 }
@@ -21481,6 +21508,7 @@ async function resolvePiSessionResourcesForThread(
   mcpServers: Record<string, unknown>;
   appendSystemPrompt: string[];
 }> {
+  const toolRevision = mcpHubGateway.toolRevision;
   const thread = conversationStore.getThread(threadId);
   const hydrated = thread ? ensureThreadRuntimeConfig(thread) : undefined;
   const settings = getModelSettingsSnapshot();
@@ -21639,6 +21667,7 @@ async function resolvePiSessionResourcesForThread(
     mcpSession.appendSystemPrompt.push(VIDEO_PROMPT);
   }
   const hubInjection = await mcpHubGateway.prepareThreadFromSdkConfig({
+    toolRevision,
     threadId,
     config: globalMcpConfig,
     allowedServers: [...hubServerKeys, ...hubBuiltinKeys],
@@ -21692,7 +21721,7 @@ async function buildCodexSessionOptions(threadId: string, prompt: string, worksp
   const resolved = await resolveCodexThreadSkills({
     workspacePath,
     skillsEnabled: runtime?.skillsEnabled,
-    browserEnabled: codexBrowserEnabled(runtime),
+    browserEnabled: threadBrowserEnabled(runtime),
   });
   const skillInputs = resolveExplicitCodexSkillInputs(
     prompt,
@@ -23785,6 +23814,7 @@ function parseThreadUpdateRuntimeConfigRequest(payload: unknown): ThreadUpdateRu
     clientCommandId: readRequiredString(payload.clientCommandId, "Client command id is required."),
     threadId: readRequiredString(payload.threadId, "Thread id is required."),
     runtimeConfig: parseThreadRuntimeConfigInput(payload.runtimeConfig),
+    ...(payload.toolToggle !== undefined ? { toolToggle: parseToolToggle(payload.toolToggle) } : {}),
     ...(payload.refreshOrchestrationSnapshot === true ? { refreshOrchestrationSnapshot: true } : {}),
     expectedHistoryRevision: readExpectedHistoryRevision(payload.expectedHistoryRevision),
   };
@@ -28211,6 +28241,72 @@ async function resolveComposerCapabilitiesForThread(threadId: string) {
   });
 }
 
+async function stageThreadToolUpdate(thread: ThreadSummary, before: ThreadRuntimeConfig, after: ThreadRuntimeConfig) {
+  const { changes, integrations } = changedThreadTools(before, after);
+  if (!changes.size) return () => {};
+  const threadId = thread.id;
+  const hints: string[] = [];
+  for (const id of integrations) {
+    const input = { threadId, sessionEnabled: true };
+    if (id === "videoGeneration") {
+      const settings = videoGeneration.settings();
+      if (!settings.enabled || !settings.model) throw new Error(settings.unavailableReason ?? "视频生成未启用或未配置模型。");
+      hints.push(VIDEO_PROMPT);
+      continue;
+    }
+    const injection = await ({
+      browser: () => requireBrowserHost().resolveAgentBrowserMcpInjection(input),
+      computerUse: () => computerUseGateway.resolveInjection(input),
+      imageGeneration: () => imageGenerationGateway.resolveInjection(input),
+      asr: () => asrGateway.resolveInjection(input),
+      tts: () => ttsGateway.resolveInjection(input),
+    })[id]();
+    if (!injection.enabled || !injection.sdkEntry) {
+      throw new Error(injection.unavailableReason ?? `集成 ${id} 未启用或不可用。`);
+    }
+    mcpHubGateway.registerThreadServerEntry({ threadId, name: integrationServers[id], sdkEntry: injection.sdkEntry });
+    if (injection.promptAppend) hints.push(injection.promptAppend);
+  }
+  const needsExternalConfig = [...changes].some(([name, on]) => on && !isBuiltinHubServerName(name));
+  const config = needsExternalConfig ? mcpStore.buildSdkConfig() : { mcpServers: {}, allowedTools: [] };
+  for (const [name, on] of changes) {
+    if (on && !isBuiltinHubServerName(name) && !Object.hasOwn(config.mcpServers, name)) {
+      throw new Error(`MCP 服务未启用或不存在：${name}`);
+    }
+  }
+  const commit = mcpHubGateway.stageToolChanges(threadId, changes, config);
+  return () => {
+    commit();
+    if (conversationStore.getThread(threadId)?.status !== "running") return;
+    const notice = [
+      "Mori MCP Hub permissions changed for this conversation. Refresh affected tools with search_tools before use.",
+      JSON.stringify(Object.fromEntries(changes)),
+      ...hints,
+    ].join("\n");
+    void notifyThreadToolChange(thread, notice).then((sent) => {
+      if (!sent) mcpHubGateway.notifyOnNextResponse(threadId, changes.keys());
+    }).catch((error) => {
+      logUpstream("mcp_hub.notice_failed", { threadId, error: errorMessage(error) });
+      mcpHubGateway.notifyOnNextResponse(threadId, changes.keys());
+    });
+  };
+}
+
+async function notifyThreadToolChange(thread: ThreadSummary, notice: string) {
+  const { id, coreKind, acpAgentId } = thread;
+  if (!coreSupportsMidTurnFollowUp(coreKind, acpAgentId) || contextMonitor.isCompactInFlight(id) ||
+      getPendingPlanApprovalForThread(id) || (coreKind === "acp" && getPendingBashApprovalForThread(id))) {
+    return false;
+  }
+  const result = coreKind === "codex"
+    ? await codexMidTurnPorts.tryPushUserText(id, rewriteEcoMcpHubPromptForCodexServer(notice, codexHubServerName(id))!)
+    : coreKind === "pi" ? await pushPiMidTurnSteer(id, notice)
+    : coreKind === "acp" ? await steerAntigravityAcpMidTurn(id, notice)
+    : await claudeMidTurnPorts.tryPushUserText(id, notice);
+  if (!result.ok) logUpstream("mcp_hub.notice_failed", { threadId: id, reason: result.reason });
+  return result.ok;
+}
+
 async function resolveIntegrationAvailability() {
   const browserSettings = browserSettingsStore.get();
   const browserFeature = requireBrowserHost().isFeatureAvailable();
@@ -28286,6 +28382,7 @@ async function buildSdkSessionOptions(
   options?: { skillsScope?: SdkSessionSkillsScope; wechatAuthorizationPrompt?: string },
 ): Promise<EcoSdkSessionOptions> {
   const mcp = mcpStore.buildSdkConfig();
+  const toolRevision = mcpHubGateway.toolRevision;
   const thread = conversationStore.getThread(threadId);
   const hydrated = thread ? ensureThreadRuntimeConfig(thread) : undefined;
   const settings = getModelSettingsSnapshot();
@@ -28307,33 +28404,25 @@ async function buildSdkSessionOptions(
   const sessionAsrEnabled = integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "asr");
   const sessionTtsEnabled =
     ttsStore.isGenerationAvailable() && integrationEnabled(hydrated?.runtimeConfig?.integrationsEnabled, "tts");
-  const browserInject = await requireBrowserHost().resolveAgentBrowserMcpInjection({
-    threadId,
-    sessionEnabled: sessionEcoBrowserEnabled,
-  });
+  // Start all resolutions against one snapshot. A delayed "disabled" ASR/TTS
+  // resolution would otherwise revoke a credential just enabled by a live toggle.
+  const [browserInject, computerUseInject, imageInject, asrInject, ttsInject] = await Promise.all([
+    requireBrowserHost().resolveAgentBrowserMcpInjection({ threadId, sessionEnabled: sessionEcoBrowserEnabled }),
+    computerUseGateway.resolveInjection({ threadId, sessionEnabled: sessionComputerUseEnabled }),
+    imageGenerationGateway.resolveInjection({ threadId, sessionEnabled: sessionImageGenerationEnabled }),
+    asrGateway.resolveInjection({ threadId, sessionEnabled: sessionAsrEnabled }),
+    ttsGateway.resolveInjection({ threadId, sessionEnabled: sessionTtsEnabled }),
+  ]);
   if (sessionEcoBrowserEnabled && !browserInject.enabled) {
     throw new Error(`本会话已开启内置浏览器，但不可用：${browserInject.unavailableReason ?? "未知原因"}`);
   }
-  const computerUseInject = await computerUseGateway.resolveInjection({
-    threadId,
-    sessionEnabled: sessionComputerUseEnabled,
-  });
   if (sessionComputerUseEnabled && !computerUseInject.enabled) {
     throw new Error(`本会话已开启电脑操控，但不可用：${computerUseInject.unavailableReason ?? "未知原因"}`);
   }
-  const imageInject = await imageGenerationGateway.resolveInjection({
-    threadId,
-    sessionEnabled: sessionImageGenerationEnabled,
-  });
   if (sessionImageGenerationEnabled && !imageInject.enabled) {
     throw new Error(`本会话已开启创意绘画，但不可用：${imageInject.unavailableReason ?? "未知原因"}`);
   }
-  const asrInject = await asrGateway.resolveInjection({ threadId, sessionEnabled: sessionAsrEnabled });
   if (sessionAsrEnabled && !asrInject.enabled) throw new Error(`本会话已开启语音识别，但不可用：${asrInject.unavailableReason}`);
-  const ttsInject = await ttsGateway.resolveInjection({
-    threadId,
-    sessionEnabled: sessionTtsEnabled,
-  });
   if (sessionTtsEnabled && !ttsInject.enabled) {
     throw new Error(`本会话已开启语音生成，但不可用：${ttsInject.unavailableReason ?? "未知原因"}`);
   }
@@ -28415,6 +28504,7 @@ async function buildSdkSessionOptions(
   }
   if (videoGeneration.available(threadId)) hubBuiltinKeys.push(VIDEO_SERVER);
   const hubInjection = await mcpHubGateway.prepareThreadFromSdkConfig({
+    toolRevision,
     threadId,
     config: mcp,
     allowedServers: [...hubServerKeys, ...hubBuiltinKeys],
@@ -30453,6 +30543,13 @@ async function confirmGeneration(approval: BashApprovalRequest, feature: string,
       bashApprovalEventExtras(approval, "bash_approval.requested"));
     const resolution = await pending;
     signal?.throwIfAborted();
+    const integration = approval.kind === "video_generation" ? "videoGeneration" : "imageGeneration";
+    if (resolution.decision === "approved" &&
+        !integrationEnabled(conversationStore.getThread(threadId)?.runtimeConfig?.integrationsEnabled, integration)) {
+      emitThreadEvent(threadId, "bash_approval.rejected", `本会话已关闭${feature}`, "tool", false,
+        bashApprovalEventExtras(approval, "bash_approval.rejected"));
+      throw new Error(`本会话已关闭${feature}，未提交请求。`);
+    }
     if (resolution.decision !== "approved") {
       emitThreadEvent(threadId, "bash_approval.rejected", `已拒绝本次${feature}`, "tool", false,
         bashApprovalEventExtras(approval, "bash_approval.rejected"));

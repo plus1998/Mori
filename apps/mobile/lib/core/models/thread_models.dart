@@ -210,6 +210,8 @@ class VisionModelSelection {
   final String? accountId;
 }
 
+typedef ThreadToolToggle = ({String kind, String key, bool enabled});
+
 class ThreadRuntimeConfig {
   const ThreadRuntimeConfig({
     this.grokModelId,

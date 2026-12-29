@@ -67,6 +67,7 @@ export class McpHub {
         arguments: Record<string, unknown>;
       }) => Promise<void> | void;
       onAudit?: (event: McpHubAuditEvent) => void;
+      takeToolNotice?: (token: string) => string | undefined;
     } = {},
   ) {}
 
@@ -125,11 +126,27 @@ export class McpHub {
       ...(parent ? { parentToken: parent.token } : {}),
       allowedServers,
       allowedTools,
-      deniedTools: new Set(),
+      deniedTools: this.sessions.get(token)?.deniedTools ?? new Set(),
       allowAllTools,
     };
     this.sessions.set(token, session);
     return session;
+  }
+
+  /** Patch only the changed services, preserving tool denials and parent restrictions. */
+  updateServers(token: string, changes: ReadonlyMap<string, readonly string[] | null>): void {
+    const session = this.resolveSession(token);
+    const allowedServers = new Set(session.allowedServers);
+    const allowedTools = new Set(session.allowedTools);
+    for (const [server, patterns] of changes) {
+      for (const tool of allowedTools) if (tool.startsWith(server + ":")) allowedTools.delete(tool);
+      if (patterns === null) allowedServers.delete(server);
+      else {
+        allowedServers.add(server);
+        for (const pattern of patterns) allowedTools.add(pattern);
+      }
+    }
+    this.sessions.set(token, { ...session, allowedServers, allowedTools });
   }
 
   revokeToken(token: string): void {
@@ -237,17 +254,18 @@ export class McpHub {
     const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
     const visible: Array<{ tool: McpToolDefinition; matches: number; nameMatches: number }> = [];
     for (const [serverName, server] of this.servers) {
-      if (!this.effectiveServers(session).has(serverName)) continue;
+      const active = this.resolveSession(input.token);
+      if (!this.effectiveServers(active).has(serverName)) continue;
       if (scopedServers.size > 0 && !scopedServers.has(serverName)) continue;
       const listed = await server.listTools({
         signal: input.signal ?? new AbortController().signal,
-        session,
+        session: active,
       });
+      const policy = this.effectiveToolPolicy(this.resolveSession(input.token));
       for (const tool of listed.tools) {
         const leaf = typeof tool.name === "string" ? tool.name.trim() : "";
         if (!leaf) continue;
         const toolId = `${serverName}:${leaf}`;
-        const policy = this.effectiveToolPolicy(session);
         if (!isToolAuthorized(policy, toolId, leaf)) continue;
         const name = toolId.toLowerCase();
         const description = (tool.description ?? "").toLowerCase();
@@ -266,10 +284,19 @@ export class McpHub {
         visible.push({ tool: { ...tool, name: toolId }, matches, nameMatches });
       }
     }
+    // A toggle can race any listTools await, including a later server in the loop.
+    const current = this.resolveSession(input.token);
+    const servers = this.effectiveServers(current);
+    const currentPolicy = this.effectiveToolPolicy(current);
+    const authorized = visible.filter(({ tool }) => {
+      const separator = tool.name.indexOf(":");
+      return servers.has(tool.name.slice(0, separator)) &&
+        isToolAuthorized(currentPolicy, tool.name, tool.name.slice(separator + 1));
+    });
     // Stable ties preserve server/tool order, including empty and server-only queries.
-    visible.sort((a, b) => b.matches - a.matches || b.nameMatches - a.nameMatches);
+    authorized.sort((a, b) => b.matches - a.matches || b.nameMatches - a.nameMatches);
     this.hooks.onAudit?.({ kind: "search", sessionId: session.sessionId, at: new Date().toISOString() });
-    return { tools: visible.slice(0, limit).map(({ tool }) => tool), total: visible.length, hasMore: visible.length > limit };
+    return { tools: authorized.slice(0, limit).map(({ tool }) => tool), total: authorized.length, hasMore: authorized.length > limit };
   }
 
   async callTool(input: {
@@ -288,27 +315,7 @@ export class McpHub {
     }
     const serverName = toolId.slice(0, separator);
     const toolName = toolId.slice(separator + 1);
-    if (!this.effectiveServers(session).has(serverName)) {
-      this.hooks.onAudit?.({
-        kind: "deny",
-        sessionId: session.sessionId,
-        server: serverName,
-        tool: toolName,
-        at: new Date().toISOString(),
-      });
-      throw new Error(`MCP Hub server denied: ${serverName}`);
-    }
-    const policy = this.effectiveToolPolicy(session);
-    if (policy.denied.has(toolId) || policy.denied.has(toolName) || (!policy.allowAll && !matchesTool(policy.tools, toolId, toolName))) {
-      this.hooks.onAudit?.({
-        kind: "deny",
-        sessionId: session.sessionId,
-        server: serverName,
-        tool: toolName,
-        at: new Date().toISOString(),
-      });
-      throw new Error(`MCP Hub tool denied: ${toolId}`);
-    }
+    this.assertToolAllowed(session, serverName, toolName, toolId);
     const server = this.servers.get(serverName);
     if (!server) throw new Error(`MCP Hub server unavailable: ${serverName}`);
     await this.hooks.authorizeCall?.({
@@ -317,6 +324,9 @@ export class McpHub {
       tool: toolName,
       arguments: input.arguments ?? {},
     });
+    const current = this.resolveSession(input.token);
+    this.assertToolAllowed(current, serverName, toolName, toolId);
+    if (this.servers.get(serverName) !== server) throw new Error("MCP Hub server changed during approval");
     this.hooks.onAudit?.({
       kind: "call",
       sessionId: session.sessionId,
@@ -329,8 +339,32 @@ export class McpHub {
       name: toolName,
       arguments: input.arguments ?? {},
       signal: input.signal ?? new AbortController().signal,
-      session,
+      session: current,
     });
+  }
+
+  private assertToolAllowed(session: McpHubSession, serverName: string, toolName: string, toolId: string): void {
+    if (!this.effectiveServers(session).has(serverName)) {
+      this.hooks.onAudit?.({
+        kind: "deny",
+        sessionId: session.sessionId,
+        server: serverName,
+        tool: toolName,
+        at: new Date().toISOString(),
+      });
+      throw new Error(`MCP Hub server denied: ${serverName}`);
+    }
+    const policy = this.effectiveToolPolicy(session);
+    if (!isToolAuthorized(policy, toolId, toolName)) {
+      this.hooks.onAudit?.({
+        kind: "deny",
+        sessionId: session.sessionId,
+        server: serverName,
+        tool: toolName,
+        at: new Date().toISOString(),
+      });
+      throw new Error(`MCP Hub tool denied: ${toolId}`);
+    }
   }
 
   private effectiveServers(session: McpHubSession): Set<string> {
@@ -417,12 +451,14 @@ export class McpHub {
       callTool: async ({ name, arguments: args, authToken, signal }) => {
         if (!authToken) throw new Error("MCP Hub bearer credential is required");
         if (name === "search_tools") {
-          const result = await this.searchTools({
+          const search = await this.searchTools({
             token: authToken,
             ...(typeof args.query === "string" ? { query: args.query } : {}),
             ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
             signal,
           });
+          const notice = this.hooks.takeToolNotice?.(authToken);
+          const result = notice ? { ...search, notice } : search;
           return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
         }
         if (name === "call_tool") {
@@ -431,7 +467,9 @@ export class McpHub {
           if (nested !== undefined && (!nested || typeof nested !== "object" || Array.isArray(nested))) {
             throw new Error("MCP Hub call_tool arguments must be a JSON object.");
           }
-          return this.callTool({ token: authToken, toolId, arguments: (nested ?? {}) as Record<string, unknown>, signal });
+          const result = await this.callTool({ token: authToken, toolId, arguments: (nested ?? {}) as Record<string, unknown>, signal });
+          const notice = this.hooks.takeToolNotice?.(authToken);
+          return notice ? { ...result, content: [...(result.content ?? []), { type: "text", text: notice }] } : result;
         }
         throw new Error(`MCP Hub exposes only search_tools and call_tool (got ${name})`);
       },

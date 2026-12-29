@@ -334,6 +334,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
         runtimeConfig: widget.runtimeConfig,
         threadId: widget.threadId,
         canEdit: !widget.isRunning && !widget.sendBusy,
+        canEditTools: !widget.sendBusy,
         subagentDraft: widget.subagentDraft,
         canEditStatelessModels: true,
         onChanged: widget.onRuntimeConfigChanged,

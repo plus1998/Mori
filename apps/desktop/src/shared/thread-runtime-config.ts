@@ -757,8 +757,8 @@ export function isBashReviewModeOnlyRuntimeConfigUpdate(
  * - `auxiliaryModel` / `approvalModel` / `visionModel`: every auxiliary, approval and
  *   vision request is a stateless single-shot call; the host re-reads the thread
  *   selection when the request is made, so a switch only affects the next request.
- * Everything else (main agent route, orchestration, session mode, MCP / skills /
- * integrations) is bound to the running session and still requires the run to finish.
+ * - MCP and integration selections are enforced by the thread-bound Hub.
+ * Main agent route, orchestration, session mode and skills remain session-bound.
  *
  * Serialized view of every session-bound field; those busy-mutable fields are neutralized.
  */
@@ -767,6 +767,8 @@ function busyImmutableThreadRuntimeConfigView(config: ThreadRuntimeConfig): stri
     auxiliaryModel: _a,
     approvalModel: _p,
     visionModel: _v,
+    mcpServersEnabled: _mcp,
+    integrationsEnabled: _integrations,
     ...rest
   } = threadRuntimeConfigForBashReviewModeCompare(normalizeThreadRuntimeConfig(config));
   return serializeThreadRuntimeConfigForCompare({ ...rest, bashReviewMode: "auto" });
@@ -784,14 +786,18 @@ export function applyBusyMutableRuntimeConfigFields(
   existing: ThreadRuntimeConfig,
   incoming: ThreadRuntimeConfig,
 ): ThreadRuntimeConfig {
-  const { auxiliaryModel, approvalModel, visionModel, bashReviewMode } = incoming;
+  const { auxiliaryModel, approvalModel, visionModel, bashReviewMode, mcpServersEnabled, integrationsEnabled } = incoming;
   const base = { ...existing };
   delete base.auxiliaryModel;
   delete base.approvalModel;
   delete base.visionModel;
+  delete base.mcpServersEnabled;
+  delete base.integrationsEnabled;
   return {
     ...base,
     bashReviewMode,
+    ...(mcpServersEnabled ? { mcpServersEnabled } : {}),
+    ...(integrationsEnabled ? { integrationsEnabled } : {}),
     ...(auxiliaryModel ? { auxiliaryModel } : {}),
     ...(approvalModel ? { approvalModel } : {}),
     ...(visionModel ? { visionModel } : {}),

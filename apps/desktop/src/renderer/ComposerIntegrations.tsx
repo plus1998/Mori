@@ -71,7 +71,7 @@ function IntegrationRows({ availability, enabledSettings, canEdit, saving, onTog
               size="sm"
               title={label}
               checked={enabled}
-              disabled={!canEdit || saving || !item.available}
+              disabled={!canEdit || saving || (!enabled && !item.available)}
               aria-label={label}
               onCheckedChange={() => onToggle(item.id, !enabled)}
             />

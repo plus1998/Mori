@@ -175,6 +175,7 @@ class ComposerPlusMenuPanel extends ConsumerStatefulWidget {
     required this.runtimeConfig,
     required this.threadId,
     required this.canEdit,
+    this.canEditTools,
     required this.canEditStatelessModels,
     required this.onChanged,
     required this.workspacePath,
@@ -189,6 +190,7 @@ class ComposerPlusMenuPanel extends ConsumerStatefulWidget {
   final ThreadRuntimeConfigInput runtimeConfig;
   final String threadId;
   final bool canEdit;
+  final bool? canEditTools;
   final bool canEditStatelessModels;
   final ValueChanged<ThreadRuntimeConfigInput> onChanged;
   final String workspacePath;
@@ -414,7 +416,12 @@ class _ComposerPlusMenuPanelState extends ConsumerState<ComposerPlusMenuPanel> {
               context: context,
               runtimeConfig: widget.runtimeConfig,
               threadId: widget.threadId,
-              canEdit: widget.canEdit,
+              canEdit: switch (category) {
+                ComposerRouteCategory.integrations ||
+                ComposerRouteCategory.mcp =>
+                  widget.canEditTools ?? widget.canEdit,
+                _ => widget.canEdit,
+              },
               onChanged: widget.onChanged,
               workspacePath: widget.workspacePath,
               category: category,

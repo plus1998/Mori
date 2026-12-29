@@ -208,6 +208,7 @@ Future<bool> persistRuntimeConfig(
   required ValueChanged<ThreadRuntimeConfigInput> onChanged,
   ThreadRuntimeConfigInput? previousConfig,
   bool reportFailure = false,
+  ThreadToolToggle? toolToggle,
 }) async {
   final previous = previousConfig ?? ref.read(runtimeConfigProvider);
   final messenger = reportFailure
@@ -217,9 +218,13 @@ Future<bool> persistRuntimeConfig(
   onChanged(config);
   if (threadId.isEmpty) return true;
   final rpc = ref.read(desktopRpcProvider);
-  if (rpc == null) return true;
   try {
+    if (rpc == null) {
+      if (toolToggle == null) return true;
+      throw StateError('Desktop is disconnected');
+    }
     final thread = await rpc.updateRuntimeConfig(
+      toolToggle: toolToggle,
       threadId: threadId,
       runtimeConfig: config,
     );
@@ -240,12 +245,18 @@ Future<bool> persistRuntimeConfig(
       onChanged(saved);
     }
     return true;
-  } catch (_) {
+  } catch (error) {
     if (previous != null) {
       onChanged(previous);
     }
     if (messenger != null && messenger.mounted) {
-      messenger.showSnackBar(SnackBar(content: Text(failureMessage!)));
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            toolToggle == null ? failureMessage! : '$failureMessage\n$error',
+          ),
+        ),
+      );
     }
     return false;
   }
@@ -741,7 +752,59 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
 
   ThreadRuntimeConfigInput get fallbackConfig => widget.fallbackConfig;
   String get threadId => widget.threadId;
-  bool get canEdit => widget.canEdit;
+  bool _savingTool = false;
+  bool get canEdit => widget.canEdit && !_savingTool;
+
+  Future<void> _toggleTool(
+    ThreadRuntimeConfigInput previous,
+    ThreadRuntimeConfigInput next,
+    ThreadToolToggle toggle,
+  ) async {
+    if (!canEdit) return;
+    setState(() => _savingTool = true);
+    try {
+      var saved = next;
+      final ok = await persistRuntimeConfig(
+        ref,
+        previousConfig: previous,
+        reportFailure: true,
+        threadId: threadId,
+        toolToggle: toggle,
+        config: next,
+        onChanged: (value) {
+          saved = value;
+          onChanged(value);
+        },
+      );
+      if (!ok || !mounted) return;
+      if (toggle.kind == 'mcp') {
+        await persistComposerMcpWorkflowDefaults(
+          ref,
+          mcpServersEnabled: saved.mcpServersEnabled!,
+        );
+      } else if (workspacePath.isNotEmpty) {
+        await ref
+            .read(desktopRpcProvider)
+            ?.saveProjectIntegrationsSettings(
+              ProjectIntegrationsSettingsSnapshot(
+                workspacePath: workspacePath,
+                enabled: saved.integrationsEnabled!,
+              ),
+            );
+        if (mounted) {
+          ref.invalidate(projectIntegrationsSettingsProvider(workspacePath));
+        }
+      }
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${context.l10n.errorRpcFailed}\n$error')),
+      );
+    } finally {
+      if (mounted) setState(() => _savingTool = false);
+    }
+  }
+
   ValueChanged<ThreadRuntimeConfigInput> get onChanged => widget.onChanged;
   String get workspacePath => widget.workspacePath;
 
@@ -777,8 +840,9 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
     final integrationsEnabled =
         draftConfig?.valueOrNull?.integrationsEnabled ??
         runtimeConfig.integrationsEnabled ??
-        projectIntegrations?.enabled ??
-        workflow?.integrationsEnabled ??
+        (threadId.isEmpty
+            ? projectIntegrations?.enabled ?? workflow?.integrationsEnabled
+            : null) ??
         const <String, bool>{};
     final integrationsUnavailable =
         (draftConfig?.hasError == true && draftConfig?.hasValue == false) ||
@@ -803,11 +867,10 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
     final mcpEnabledSettings = resolveComposerMcpSettings(
       servers: mcpServers,
       runtimeConfig: runtimeConfig,
-      snapshot: resolveThreadOrchestrationSnapshot(
-        modelSettings,
-        runtimeConfig,
-      ),
-      remembered: workflow?.mcpServersEnabled,
+      snapshot: threadId.isEmpty
+          ? resolveThreadOrchestrationSnapshot(modelSettings, runtimeConfig)
+          : null,
+      remembered: threadId.isEmpty ? workflow?.mcpServersEnabled : null,
     );
     final skillsResult = widget.workspacePath.isEmpty
         ? null
@@ -1009,39 +1072,28 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
                                       : integration.reason ??
                                             context.l10n.commonDisabled,
                                   value: enabled,
-                                  enabled: canEdit && integration.available,
-                                  onChanged: !canEdit || !integration.available
+                                  enabled:
+                                      canEdit &&
+                                      (enabled || integration.available),
+                                  onChanged:
+                                      !canEdit ||
+                                          (!enabled && !integration.available)
                                       ? null
                                       : (value) async {
                                           final next = Map<String, bool>.from(
                                             integrationsEnabled,
                                           )..[integration.id] = value;
-                                          persistRuntimeConfig(
-                                            ref,
-                                            previousConfig: runtimeConfig,
-                                            reportFailure: true,
-                                            threadId: threadId,
-                                            config: runtimeConfig.copyWith(
+                                          await _toggleTool(
+                                            runtimeConfig,
+                                            runtimeConfig.copyWith(
                                               integrationsEnabled: next,
                                             ),
-                                            onChanged: onChanged,
+                                            (
+                                              kind: 'integration',
+                                              key: integration.id,
+                                              enabled: value,
+                                            ),
                                           );
-                                          if (workspacePath.isNotEmpty) {
-                                            await ref
-                                                .read(desktopRpcProvider)
-                                                ?.saveProjectIntegrationsSettings(
-                                                  ProjectIntegrationsSettingsSnapshot(
-                                                    workspacePath:
-                                                        workspacePath,
-                                                    enabled: next,
-                                                  ),
-                                                );
-                                            ref.invalidate(
-                                              projectIntegrationsSettingsProvider(
-                                                workspacePath,
-                                              ),
-                                            );
-                                          }
                                         },
                                 );
                               },
@@ -1092,19 +1144,16 @@ class _ComposerRouteSheetState extends ConsumerState<ComposerRouteSheet> {
                                               Map<String, bool>.from(
                                                 mcpEnabledSettings,
                                               )..[serverKey] = value;
-                                          persistRuntimeConfig(
-                                            ref,
-                                            previousConfig: runtimeConfig,
-                                            reportFailure: true,
-                                            threadId: threadId,
-                                            config: runtimeConfig.copyWith(
+                                          await _toggleTool(
+                                            runtimeConfig,
+                                            runtimeConfig.copyWith(
                                               mcpServersEnabled: nextSettings,
                                             ),
-                                            onChanged: onChanged,
-                                          );
-                                          await persistComposerMcpWorkflowDefaults(
-                                            ref,
-                                            mcpServersEnabled: nextSettings,
+                                            (
+                                              kind: 'mcp',
+                                              key: serverKey,
+                                              enabled: value,
+                                            ),
                                           );
                                         },
                                 );

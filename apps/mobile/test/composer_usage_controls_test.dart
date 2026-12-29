@@ -13,6 +13,7 @@ import 'package:eco_mobile/core/models/thread_models.dart';
 import 'package:eco_mobile/core/models/thread_subagent_settings.dart';
 import 'package:eco_mobile/core/models/thread_usage_models.dart';
 import 'package:eco_mobile/core/models/integration_models.dart';
+import 'package:eco_mobile/core/models/mcp_models.dart';
 import 'package:eco_mobile/core/providers/app_providers.dart';
 import 'package:eco_mobile/core/providers/desktop_bind_ready.dart';
 import 'package:eco_mobile/core/theme/eco_icons.dart';
@@ -858,8 +859,16 @@ void main() {
     tester,
   ) async {
     final changes = <ThreadRuntimeConfigInput>[];
+    final rpc = _AntigravityModelRpc(
+      ThreadSummary.fromJson({'id': 'thread-1'}),
+    );
     await tester.pumpWidget(
       _TestApp(
+        overrides: [
+          desktopRpcProvider.overrideWithValue(rpc),
+          workflowSettingsProvider.overrideWith((ref) async => null),
+          mcpSettingsProvider.overrideWith((ref) async => null),
+        ],
         integrationAvailability: const IntegrationAvailabilitySnapshot(
           integrations: [
             IntegrationAvailabilityItem(
@@ -921,7 +930,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(changes.single.integrationsEnabled, const {'browser': true});
+    expect(changes.last.integrationsEnabled, const {'browser': true});
+    expect(rpc.lastToolToggle, (
+      kind: 'integration',
+      key: 'browser',
+      enabled: true,
+    ));
   });
 
   testWidgets(
@@ -1034,6 +1048,76 @@ void main() {
         expect(tester.testTextInput.isVisible, shouldFocus);
         expect(controller.selection, caret);
         expect(controller.text, '继续输入');
+      }
+    },
+  );
+
+  testWidgets(
+    'running sessions can toggle MCP and integrations while skills stay locked',
+    (tester) async {
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+      final rpc = _AntigravityModelRpc(
+        ThreadSummary.fromJson({'id': 'thread-1', 'status': 'running'}),
+      );
+      await tester.pumpWidget(
+        _TestApp(
+          overrides: [
+            desktopRpcProvider.overrideWithValue(rpc),
+            workflowSettingsProvider.overrideWith((ref) async => null),
+            mcpSettingsProvider.overrideWith(
+              (ref) async => const McpSettingsSnapshot(
+                servers: [
+                  McpServerConfigView(
+                    id: 'test',
+                    name: 'Test',
+                    transport: 'stdio',
+                    enabled: true,
+                  ),
+                ],
+              ),
+            ),
+          ],
+          integrationAvailability: const IntegrationAvailabilitySnapshot(
+            integrations: [
+              IntegrationAvailabilityItem(
+                id: 'tts',
+                enabled: true,
+                available: true,
+              ),
+            ],
+          ),
+          child: menuComposer(controller, running: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(EcoIcons.add));
+      await tester.pumpAndSettle();
+      for (final label in ['MCP Servers', 'Integrations', 'Skills']) {
+        await tester.ensureVisible(find.text(label));
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        final sheet = tester.widget<ComposerRouteSheet>(
+          find.byType(ComposerRouteSheet),
+        );
+        expect(sheet.canEdit, label != 'Skills');
+        if (label != 'Skills') {
+          await tester.tap(
+            find.descendant(
+              of: find.byType(EcoSheetSwitchTile),
+              matching: find.byType(Switch),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            rpc.lastToolToggle,
+            label == 'MCP Servers'
+                ? (kind: 'mcp', key: 'test', enabled: true)
+                : (kind: 'integration', key: 'tts', enabled: true),
+          );
+        }
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
       }
     },
   );
@@ -2993,6 +3077,7 @@ class _FailingConfigRpc extends DesktopRpc {
 
   @override
   Future<ThreadSummary> updateRuntimeConfig({
+    ThreadToolToggle? toolToggle,
     required String threadId,
     required ThreadRuntimeConfigInput runtimeConfig,
   }) async => throw StateError('Save rejected');
@@ -3041,6 +3126,7 @@ class _AntigravityModelRpc extends DesktopRpc {
   String? refreshedThreadId;
   String? refreshedAccountId;
   String? thinkingModelId;
+  ThreadToolToggle? lastToolToggle;
   Map<String, dynamic>? savedConfig;
   final List<({String accountId, bool force, String? loginGeneration})>
   quotaQueries = [];
@@ -3209,9 +3295,11 @@ class _AntigravityModelRpc extends DesktopRpc {
 
   @override
   Future<ThreadSummary> updateRuntimeConfig({
+    ThreadToolToggle? toolToggle,
     required String threadId,
     required ThreadRuntimeConfigInput runtimeConfig,
   }) async {
+    lastToolToggle = toolToggle;
     savedConfig = runtimeConfig.toJson();
     return thread.copyWith(runtimeConfig: runtimeConfig);
   }

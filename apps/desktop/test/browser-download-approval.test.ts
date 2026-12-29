@@ -20,6 +20,7 @@ function setup(mode: "always" | "auto" | "allow_all", reviewResult: EcoApprovalR
   let toolInput: Record<string, unknown> | undefined;
   let resolveHuman: ((value: BashApprovalResolution) => void) | undefined;
   const deps: BrowserDownloadApprovalDeps = {
+    isSessionEnabled: () => true,
     context: () => ({ agentId: "planner-a", cwd: "/workspace", mode }),
     review: async (_request, value) => { events.push("review"); toolInput = value; return reviewResult; },
     requestHuman: value => {
@@ -50,6 +51,15 @@ test.each(["deny", "human_required"] as const)("model %s waits for user approval
   h.resolve({ decision: "denied", feedback: "not this file" });
   await expect(pending).rejects.toThrow("not this file");
   expect(h.events).toEqual(["review", "requested", "rejected"]);
+});
+
+test("revoking browser access while waiting prevents a late download approval", async () => {
+  const h = setup("always");
+  const pending = authorizeBrowserDownloadAccess(input, h.deps);
+  h.deps.isSessionEnabled = () => false;
+  h.resolve({ decision: "approved" });
+  await expect(pending).rejects.toThrow("已关闭浏览器");
+  expect(h.events).toEqual(["requested", "rejected"]);
 });
 
 test("manual review accepts only this file's one-time approval", async () => {

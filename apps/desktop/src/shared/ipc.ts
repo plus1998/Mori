@@ -2711,7 +2711,15 @@ export interface ThreadStartRequest {
   runtimeConfig: ThreadRuntimeConfigInput;
 }
 
+export interface ThreadToolToggle {
+  kind: "mcp" | "integration";
+  key: string;
+  enabled: boolean;
+}
+
 export interface ThreadUpdateRuntimeConfigRequest {
+  /** If present, apply only this change to the latest stored configuration. */
+  toolToggle?: ThreadToolToggle;
   principalId: string;
   clientCommandId: string;
   threadId: string;

@@ -440,8 +440,8 @@ test("busy runtime-config updates reject session-bound fields even next to a rol
       incoming: { ...base, visionModel, mainAgentModelOverride: { providerId: "p1", modelId: "m9" } },
     },
     {
-      label: "mcpServersEnabled",
-      incoming: { ...base, visionModel, mcpServersEnabled: { eco_browser: true } },
+      label: "mcp+skills",
+      incoming: { ...base, mcpServersEnabled: { db: true }, skillsEnabled: { "a/SKILL.md": true } },
     },
     { label: "skillsEnabled", incoming: { ...base, visionModel, skillsEnabled: { "a/SKILL.md": true } } },
     {
@@ -880,4 +880,16 @@ test("Login persistent mode keeps the ordinary effort through a thread round tri
   }));
   expect(restored?.orchestrationSelection?.mainModel).toMatchObject(mainModel);
   expect(runtimeRoleRoutesFromOrchestrationSnapshot(restored!.resolvedOrchestrationSnapshot!)[0]).toMatchObject(mainModel);
+});
+
+
+test("busy MCP and integration updates keep the locked runtime and accept switching off the last tool", () => {
+  const base = buildAcpThreadRuntimeConfig({ grokModelId: "default[]" });
+  const enabled = { ...base, mcpServersEnabled: { db: true }, integrationsEnabled: { browser: true, tts: false } };
+  expect(resolveBusyThreadRuntimeConfigUpdate({ existing: base, incoming: enabled })).toEqual({
+    kind: "apply", runtimeConfig: enabled,
+  });
+  expect(resolveBusyThreadRuntimeConfigUpdate({ existing: enabled, incoming: base })).toEqual({
+    kind: "apply", runtimeConfig: base,
+  });
 });

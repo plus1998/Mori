@@ -2401,11 +2401,20 @@ class DesktopRpc implements ReadAloudRemote {
   Future<ThreadSummary> updateRuntimeConfig({
     required String threadId,
     required ThreadRuntimeConfigInput runtimeConfig,
+    ThreadToolToggle? toolToggle,
   }) async {
     final request = await _v2CommandEnvelope(
       threadId: threadId,
       operation: 'runtime-config',
-      payload: {'runtimeConfig': runtimeConfig.toJson()},
+      payload: {
+        'runtimeConfig': runtimeConfig.toJson(),
+        if (toolToggle != null)
+          'toolToggle': {
+            'kind': toolToggle.kind,
+            'key': toolToggle.key,
+            'enabled': toolToggle.enabled,
+          },
+      },
     );
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,

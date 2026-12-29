@@ -159,6 +159,7 @@ export interface WorkspaceFloatingCardsProps {
   composerRuntimeConfig?: ThreadRuntimeConfig;
   subagentEnabled?: SubagentEnabledSettings;
   canEditComposerConfig?: boolean;
+  canEditComposerTools?: boolean;
   isSavingSettings?: boolean;
   mcpServers?: readonly McpServerConfigView[];
   composerMcpSettings?: McpServersEnabledSettings;
@@ -855,6 +856,7 @@ export function WorkspaceFloatingCards({
   composerRuntimeConfig,
   subagentEnabled,
   canEditComposerConfig,
+  canEditComposerTools,
   isSavingSettings,
   mcpServers = [],
   composerMcpSettings,
@@ -1455,7 +1457,7 @@ export function WorkspaceFloatingCards({
             <ComposerIntegrationsCardBody
               availability={integrationAvailability}
               enabledSettings={composerIntegrationSettings}
-              canEdit={composerConfigEditableInWorkspace}
+              canEdit={canEditComposerTools ?? composerConfigEditableInWorkspace}
               {...(isSavingSettings !== undefined && { saving: isSavingSettings })}
               onToggle={(id, enabled) => void onToggleComposerIntegration?.(id, enabled)}
             />
@@ -1480,7 +1482,7 @@ export function WorkspaceFloatingCards({
             <ComposerMcpCardBody
               servers={mcpServers}
               enabledSettings={composerMcpSettings}
-              canEdit={composerConfigEditableInWorkspace}
+              canEdit={canEditComposerTools ?? composerConfigEditableInWorkspace}
               {...(isSavingSettings !== undefined && { saving: isSavingSettings })}
               {...(onToggleComposerMcpServer && { onToggleServer: onToggleComposerMcpServer })}
             />

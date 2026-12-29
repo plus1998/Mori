@@ -13,6 +13,7 @@ export interface BrowserDownloadAccessInput {
 
 export interface BrowserDownloadApprovalDeps {
   context: (threadId: string) => { agentId: string; cwd: string; mode: "always" | "auto" | "allow_all" };
+  isSessionEnabled: (threadId: string) => boolean;
   review: (request: BashApprovalRequest, toolInput: Record<string, unknown>) => Promise<EcoApprovalReviewResult>;
   requestHuman: (request: BashApprovalRequest) => Promise<BashApprovalResolution>;
   cancel: (toolUseId: string) => void;
@@ -39,8 +40,15 @@ export async function authorizeBrowserDownloadAccess(input: BrowserDownloadAcces
     filesystemPath: file.path,
     suppressAlwaysAllowRule: true,
   };
-  if (mode === "allow_all") {
+  const approve = () => {
+    if (!deps.isSessionEnabled(input.threadId)) {
+      deps.emit(request, "rejected");
+      throw new Error("本会话已关闭浏览器，未授权访问下载文件。");
+    }
     deps.emit(request, "approved");
+  };
+  if (mode === "allow_all") {
+    approve();
     return;
   }
   if (mode === "auto") {
@@ -52,7 +60,7 @@ export async function authorizeBrowserDownloadAccess(input: BrowserDownloadAcces
     input.signal?.throwIfAborted();
     request = { ...request, ...reviewFields(review) };
     if (review.action === "allow") {
-      deps.emit(request, "approved");
+      approve();
       return;
     }
     // Match Eco's existing model-review policy: withheld approval goes to the user.
@@ -70,7 +78,7 @@ export async function authorizeBrowserDownloadAccess(input: BrowserDownloadAcces
       deps.emit(request, "rejected");
       throw new Error(resolution.feedback?.trim() || "Browser download file access was rejected.");
     }
-    deps.emit(request, "approved");
+    approve();
   } finally {
     input.signal?.removeEventListener("abort", cancel);
   }

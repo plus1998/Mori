@@ -571,3 +571,66 @@ test("MCP Hub propagates configured external server timeout to directory discove
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }
 });
+
+test("live toggles keep the same HTTP session and enforce external allowlists and thread isolation", async () => {
+  const gateway = new McpHubGateway();
+  const upstream = await startMcpSseServer();
+  const config = {
+    mcpServers: { legacy: { type: "sse", url: upstream.url, headers: upstream.headers } },
+    allowedTools: ["mcp__legacy__echo"],
+  };
+  const threadId = "live";
+  try {
+    gateway.registerServer({
+      name: "mori_demo",
+      server: {
+        name: "mori_demo",
+        listTools: async () => ({ tools: [{ name: "ping" }] }),
+        callTool: async () => ({ content: [{ type: "text", text: "pong" }] }),
+      },
+    });
+    const toolRevision = gateway.toolRevision;
+    const original = await gateway.prepareThreadFromSdkConfig({
+      threadId, config, allowedServers: ["mori_demo"], toolRevision, runtimeName: "mori_mcp_live",
+    });
+    const { url, h, sid } = await initialize(original!.sdkEntry);
+    const other = await gateway.prepareThread({ threadId: "other", allowedServers: ["mori_demo"] });
+    let id = 1;
+    const invoke = async (name: string, args: Record<string, unknown>) =>
+      (await rpc(url, h, { jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } }, sid)).body;
+    const call = (name: string) => invoke("call_tool", { name, arguments: {} });
+    const search = async () => ((await invoke("search_tools", {})).result as {
+      structuredContent: { tools: { name: string }[] };
+    }).structuredContent.tools.map((tool) => tool.name);
+    expect(await search()).toEqual(["mori_demo:ping"]);
+    const commit = gateway.stageToolChanges(threadId, new Map([["legacy", true], ["mori_demo", false]]), config);
+    expect(await search()).toEqual(["mori_demo:ping"]);
+    commit();
+    expect(await search()).toEqual(["legacy:echo"]);
+    expect((await call("mori_demo:ping")).error).toMatchObject({ message: expect.stringContaining("denied") });
+    expect((await call("legacy:blocked")).error).toMatchObject({ message: expect.stringContaining("denied") });
+    expect((await call("legacy:echo")).result).toMatchObject({ content: [{ type: "text", text: "SSE result" }] });
+    const late = await gateway.prepareThreadFromSdkConfig({
+      threadId, config, allowedServers: ["mori_demo"], toolRevision, runtimeName: "mori_mcp_live",
+    });
+    expect(late?.token).toBe(original?.token);
+    expect(late?.codexServerChanged).toBeUndefined();
+    expect((await invoke("search_tools", {})).result).toMatchObject({
+      structuredContent: { notice: expect.stringContaining('"mori_demo":false') },
+    });
+    expect((await invoke("search_tools", {})).result).not.toHaveProperty("structuredContent.notice");
+    expect(await search()).toEqual(["legacy:echo"]);
+    gateway.stageToolChanges(threadId, new Map([["legacy", false]]), config)();
+    expect(await search()).toEqual([]);
+    expect((await call("legacy:echo")).error).toMatchObject({ message: expect.stringContaining("denied") });
+    expect(upstream.calls).toHaveLength(1);
+    gateway.stageToolChanges(threadId, new Map([["mori_demo", true]]), config)();
+    expect((await call("mori_demo:ping")).result).toMatchObject({ content: [{ type: "text", text: "pong" }] });
+    expect(other.token).not.toBe(original?.token);
+    expect((await gateway.searchThreadTools("other", "", new AbortController().signal)).tools).toEqual([{ name: "mori_demo:ping" }]);
+    expect(() => gateway.stageToolChanges(threadId, new Map([["unavailable", true]]), config)).toThrow("unavailable");
+  } finally {
+    await gateway.close();
+    await upstream.close();
+  }
+});

@@ -378,3 +378,36 @@ test("image generation tasks render as a workspace card and open the task panel"
   expect(markup).toContain("已完成");
   expect(markup).toContain("workspace-image-artifact-trigger");
 });
+
+test("a running workspace unlocks only the MCP and integration switches", () => {
+  const markup = renderToStaticMarkup(
+    createElement(WorkspaceFloatingCards, {
+      hasActiveThread: true,
+      canEditComposerConfig: false,
+      canEditComposerTools: true,
+      agentModelLabels: [label("explore")],
+      subagentEnabled: settings,
+      onToggleComposerSubagent: () => {},
+      mcpServers: [{
+        id: "test", name: "example", enabled: true, transport: "stdio", command: "example",
+        argsJson: "[]", envJson: "{}", headersJson: "{}", allowedTools: "", createdAt: "", updatedAt: "",
+      }],
+      composerMcpSettings: { example: false },
+      onToggleComposerMcpServer: () => {},
+      integrationAvailability: {
+        integrations: [
+          { id: "browser", enabled: true, available: true },
+          { id: "tts", enabled: false, available: false },
+        ],
+      },
+      composerIntegrationSettings: { browser: false, tts: false },
+      onToggleComposerIntegration: () => {},
+    }),
+  );
+  const switches = markup.match(/<button[^>]*role="switch"[^>]*>/g) ?? [];
+  expect(switches).toHaveLength(4);
+  expect(switches.filter((button) => !button.includes("disabled"))).toHaveLength(2);
+  expect(switches.find((button) => button.includes("example"))).not.toContain("disabled");
+  expect(switches.find((button) => button.includes("浏览器"))).not.toContain("disabled");
+  expect(switches.find((button) => button.includes("explore"))).toContain("disabled");
+});

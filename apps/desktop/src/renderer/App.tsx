@@ -228,6 +228,7 @@ import {
   type IntegratedWebSearchSettingsSaveInput,
   type IntegratedWebSearchSettingsSnapshot,
   type IntegrationAvailabilitySnapshot,
+  type ThreadToolToggle,
   type LinkAgentsSkillsResult,
   listEnabledGlobalMcpServerKeys,
   type MainAgentPromptSelection,
@@ -6681,9 +6682,10 @@ function App() {
       ...(composerRuntimeConfig?.mcpServersEnabled
         ? { existing: composerRuntimeConfig.mcpServersEnabled }
         : {}),
-      ...(projectRemembered ? { remembered: projectRemembered } : {}),
+      ...(!activeThread?.id && projectRemembered ? { remembered: projectRemembered } : {}),
     });
   }, [
+    activeThread?.id,
     composerRuntimeConfig?.mcpServersEnabled,
     currentProjectPath,
     mcpSettings.servers,
@@ -6697,7 +6699,7 @@ function App() {
           ? projectIntegrationsSettings.enabled
           : workflowSettings.integrationsEnabled;
       if (activeThread?.id) {
-        return composerRuntimeConfig?.integrationsEnabled ?? { ...remembered, browser: false };
+        return composerRuntimeConfig?.integrationsEnabled ?? { browser: false };
       }
       return withDefaultBrowserIntegration(
         composerRuntimeConfig?.integrationsEnabled ?? remembered,
@@ -9044,6 +9046,7 @@ function App() {
   const canEditComposerConfig =
     !activeThread ||
     (threadAcceptsInput && activeThread.status !== "running" && activeThread.status !== "queued");
+  const canEditComposerTools = canEditComposerConfig || activeThread?.status === "running" || activeThread?.status === "queued";
   // Codex/Pi approval launches a new turn from the saved configuration. Claude/ACP
   // may still be parked inside a live plan bridge, whose model is already bound.
   const canEditPendingPlanModel =
@@ -12613,6 +12616,7 @@ function App() {
     next: ThreadRuntimeConfig,
     options?: {
       persistWhileRunning?: boolean;
+      toolToggle?: ThreadToolToggle;
       refreshOrchestrationSnapshot?: boolean;
       pendingPlanModel?: boolean;
       throwOnError?: boolean;
@@ -12642,6 +12646,7 @@ function App() {
       const result = await window.eco.updateThreadRuntimeConfig(
         await buildV2CommandEnvelope(activeThread.id, "runtime-config", {
           runtimeConfig: next,
+          ...(options?.toolToggle ? { toolToggle: options.toolToggle } : {}),
           ...(options?.refreshOrchestrationSnapshot ? { refreshOrchestrationSnapshot: true } : {}),
         }),
       );
@@ -13056,7 +13061,7 @@ function App() {
   }
 
   async function toggleComposerMcpServer(serverKey: string, enabled: boolean) {
-    if (!composerRuntimeConfig || !currentProjectPath) {
+    if (!composerRuntimeConfig) {
       return;
     }
     const nextMcpServersEnabled = { ...composerMcpSettings, [serverKey]: enabled };
@@ -13064,14 +13069,17 @@ function App() {
       ...composerRuntimeConfig,
       mcpServersEnabled: nextMcpServersEnabled,
     };
-    if (!(await persistComposerRuntimeConfig(next, { persistWhileRunning: true }))) return;
-    if (!window.eco) {
-      return;
-    }
+    const persisted = await persistComposerRuntimeConfig(next, {
+      persistWhileRunning: true,
+      toolToggle: { kind: "mcp", key: serverKey, enabled },
+    });
+    if (!persisted || !window.eco || !currentProjectPath) return;
     try {
+      const enabledByServer = typeof persisted === "object" ? persisted.runtimeConfig?.mcpServersEnabled : nextMcpServersEnabled;
+      if (!enabledByServer) throw new Error("会话未返回保存后的 MCP 开关。");
       const saved = await window.eco.saveProjectMcpSettings({
         workspacePath: currentProjectPath,
-        enabledByServer: nextMcpServersEnabled,
+        enabledByServer,
       });
       setProjectMcpSettings(saved);
     } catch (caught) {
@@ -13080,17 +13088,19 @@ function App() {
   }
 
   async function toggleComposerIntegration(integrationId: IntegrationId, enabled: boolean) {
-    if (!composerRuntimeConfig || !currentProjectPath || !window.eco) return;
+    if (!composerRuntimeConfig || !window.eco) return;
     const nextEnabled = { ...composerIntegrationSettings, [integrationId]: enabled };
     const persisted = await persistComposerRuntimeConfig(
       { ...composerRuntimeConfig, integrationsEnabled: nextEnabled },
-      { persistWhileRunning: true },
+      { persistWhileRunning: true, toolToggle: { kind: "integration", key: integrationId, enabled } },
     );
-    if (!persisted) return;
+    if (!persisted || !currentProjectPath) return;
     try {
+      const savedSettings = typeof persisted === "object" ? persisted.runtimeConfig?.integrationsEnabled : nextEnabled;
+      if (!savedSettings) throw new Error("会话未返回保存后的集成工具开关。");
       const saved = await window.eco.saveProjectIntegrationsSettings({
         workspacePath: currentProjectPath,
-        enabled: nextEnabled,
+        enabled: savedSettings,
       });
       setProjectIntegrationsSettings(saved);
     } catch (caught) {
@@ -15615,7 +15625,7 @@ function App() {
       <ComposerMcpServers
         servers={mcpSettings.servers}
         enabledSettings={composerMcpSettings}
-        canEdit={canEditComposerConfig}
+        canEdit={canEditComposerTools}
         saving={isSavingSettings}
         compact={composerCompact}
         onToggleServer={(serverKey, enabled) => void toggleComposerMcpServer(serverKey, enabled)}
@@ -15628,7 +15638,7 @@ function App() {
       <ComposerIntegrations
         availability={integrationAvailability}
         enabledSettings={composerIntegrationSettings}
-        canEdit={canEditComposerConfig}
+        canEdit={canEditComposerTools}
         saving={isSavingSettings}
         compact={composerCompact}
         onToggle={(id, enabled) => void toggleComposerIntegration(id, enabled)}
@@ -17681,6 +17691,7 @@ function App() {
                   {...(composerRuntimeConfig && { composerRuntimeConfig })}
                   subagentEnabled={defaultSubagentAvailability()}
                   canEditComposerConfig={canEditComposerConfig}
+                  canEditComposerTools={canEditComposerTools}
                   isSavingSettings={isSavingSettings}
                   mcpServers={mcpSettings.servers}
                   composerMcpSettings={composerMcpSettings}
