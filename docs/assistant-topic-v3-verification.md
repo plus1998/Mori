@@ -2,7 +2,7 @@
 
 依据《Mori-助理本体与分身架构设计-v0.3.md》《Mori-助理重构实施与数据迁移方案.md》版本 3 的 T01–T24 / F01–F20。基线 f83286cb。**此表是工程测试追踪，不是生产切换批准。** 本轮只使用隔离工作树、SQLite/原生协议测试数据、mock 渠道和本地 mock Harness；不会读取或改写生产聊天、账号、数据库、Mori.app 或工作区。
 
-说明：DEV 为隔离真实应用/接口或真实本地状态机已验证，PARTIAL 为具体子断言已验证但剩余项尚需补足，LIVE 指需要另有权限的真实外部测试群/服务/上线维护窗口。不能把只有模型提示、只有 UI 种子数据或 provider 接收成功当执行通过。
+说明：DEV 为隔离真实应用/接口或真实本地状态机已验证，PARTIAL 为具体子断言已验证但剩余项尚需补足，LIVE 指需要另有权限的真实外部测试群/服务/上线维护窗口。此次不实施生产切换，真实平台权限、供应商额度和生产旧数据均不作通过结论。不能把只有模型提示、只有 UI 种子数据或 provider 接收成功当执行通过。
 
 | T / F | 真实生产路径（修改点）与证据 | 门禁与限制 |
 | --- | --- | --- |
@@ -23,7 +23,7 @@
 | T15 / F14 | Inbox durable 100 receipt/ACK、per-lane；Bus capability rejection→queue、unknown hold；ACP 原生协议 fixture、Mori 队列版本。 | DEV：实际 AcpAgentDriver + JSON-RPC 在 probe 后 native end_turn 竞态精确拒绝、中途 -32603 busy、断链 unknown；原 Bus ID跨 SQLite重启仅下一 native prompt 消费一次，未响应保持 unknown，100条双 drainer 冷启动只消费一次。真实本地并发入站/恢复通过；P95/真实云 Antigravity 容量仍需 LIVE，不能把测试阈值当生产 SLA。 |
 | T16 / F14 | mori-jev-classifier、Inbox/flow control；明确 @、ambient、安全否决、优先级、JEV fallback；mori-ingress-v3 JEV test/manager isolation。 | DEV：exact quoted hold fixture 先于实际 transport，保留已未知效果且其它安全 scope 继续；模糊控制仅优先处理，不擅自停其他目标。 |
 | T17 / F14 | Worker actual resolved provider/model/Harness/effort，retired settings read-only，UI topic activity；natural request 旧禁用/limit1 不阻三个；MoriAccount/retired-settings tests + 实际 mock Codex 并发和 UI。 | DEV 新绑定继承；真实供应商额度与旧未确认工作不冒充可续。 |
-| T18 | 静态退休清单另见下；全 TS/build/实际 Electron；旧历史保留，日常模型/分身配置和直接分身IPC已删除。 | PARTIAL：最终 grep/相关全回归/剩余历史兼容实证；生产旧在途观察期尚未进行。 |
+| T18 | 静态退休清单另见下；全 TS/build/实际 Electron；旧历史保留，日常模型/分身配置和直接分身IPC已删除。 | DEV 源码退役及真实旧库迁移/旧读回退；本地发行门禁要求同一源码 HEAD 的全量相关回归、三种真实 Electron 开发模式和构建通过（见执行记录）。LIVE 生产旧在途清点与退役观察期尚未进行，旧记录只读保留，不得直接抹除。 |
 | T19 / F15 | Shared Bus wait_result/consumed/acceptance；session-endpoint-durability mute/circuit/log-only/three failures+restart；multi-agents-result-recovery。 | DEV 真实 SQLite/两级结果：项目/助理共同消息底座，mute/circuit/log-only/three failures+restart、旧结果不结新版、已消费未验收。100消息冷重启双drainer独立实测。 |
 | T20 / F16 | TopicStore create/revise/action CAS、stable key × target × payload × authority；Bus fanout/conflicting reuse/fence；v3 two-round、Electron move/schedule、project exact turn。 | DEV：隔离真实 Electron 空库由实际输入创建原项目，原项目页面修订所属事项只改父目标到 rev2，精确两份 native.dispatch.input→不同已完成 run→对应答案，均为同一原生项目会话；实际仅一个目标/一份追加；故障注入关闭重开 SQLite，目标 CAS 后/Bus 前同键补发，旧命令/越权/换目标/更高修订拒绝。不混淆项目内部 plan 与父目标。 |
 | T21 / F17 | session-execution-resources real stop/fence、ACPRPC迟到真实 evidence、project claim preflight；topic lease renewal、worker actual cancel、其它 lane 并行。 | DEV：实际原生 ACP closing/unknown、exact quoted hold before upload/effect、共享项目与本地受管shell真实资源冲突，已执行回执不重复；显式后台/不明组或外部效果保持待核对。未知不谎称停止；不能保证任意逃逸进程及远程副作用。 |
@@ -34,10 +34,10 @@
 
 ## 静态退役检查（最终 HEAD 更新）
 
-- directFeishuSubtask、moriAssistantSubtask：当前正常源码零命中；旧 UI panel/CSS 已删除，Topic activity/控制替代。
-- routingMode/defaultSubtaskProfile/subtaskProfiles/subtaskAgent/subtaskLimit/subtasksEnabled：历史 state v1、迁移解析及只读旧设置 guard 保留；日常配置编辑与新工作依赖须为零，核对新 worker 实际绑定。
+- directFeishuSubtask、moriAssistantSubtask：整个 desktop src 零命中；旧 UI panel/CSS 已删除，Topic activity/控制替代。
+- routingMode/defaultSubtaskProfile/subtaskProfiles/subtaskAgent/subtaskLimit/subtasksEnabled：历史 state v1、迁移解析及只读旧设置 guard 保留；整个 renderer 零命中，常态新工作按实际主体绑定；历史禁用/限额设置不阻已授权新任务。
 - automaticSubtask、tryConsumePeerHop/resetPeerHops、mori-assistant-review、operator-triage-engine：当前 src grep 已零命中；dead modules 删除，旧 triage engine 仅挪到 test/fixtures 历史纯合成测试。
-- fast_dispatch_owner/autoDeliverReply：旧 enum/历史 request/approval 审计保留，新派发仅待验收；旧直接 reporter 方法、代码、独立 report JSON prompt/parser、失败 formatter 均删除。原项目独立 WeChat 手动关注通知、原生底层和历史明确审批不变。
+- fast_dispatch_owner/autoDeliverReply：旧 enum/历史 request/approval 审计保留，新派发仅待验收；旧直接 reporter 方法、代码、独立 report JSON prompt/parser、失败 formatter 整个 src 零引用；pick_project 只剩无写入的历史按钮拒绝分支；旧关闭项目仅历史展示，旧缓存及模型不能复活。原项目独立 WeChat 手动关注通知、原生底层和历史明确审批不变。
 - 未自动重发/重新发送：助手明确未消费普通请求不得要求重发；通用项目历史缺原图/无法恢复等有真实前提提示不误删。未知发送保留事实。
 - 原生 project MultiAgents、审批、账号池、MCP、Skills、旧 V2/history/task JSON 和真实埋点不是废弃数据。
 
