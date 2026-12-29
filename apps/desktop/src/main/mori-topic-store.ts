@@ -1251,7 +1251,11 @@ export class MoriTopicStore {
     if (!row.topic_review_evidence) return;
     const evidence = JSON.parse(row.topic_review_evidence);
     if (typeof evidence === "string") return evidence;
-    return typeof evidence?.summary === "string" ? evidence.summary : undefined;
+    return typeof evidence?.summary === "string"
+      ? evidence.summary
+      : typeof evidence?.review === "string"
+        ? evidence.review
+        : undefined;
   }
   updateWorkFollowUp(input: {
     itemId: string;
