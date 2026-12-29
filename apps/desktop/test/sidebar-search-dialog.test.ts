@@ -102,12 +102,33 @@ test("sidebar search puts running threads first", () => {
 
   expect(buildSidebarSearchResults(activeThreads, projects, "").map((result) => result.key)).toEqual([
     "thread:running",
+    "thread:queued",
     "thread:newer",
     "thread:older",
-    "thread:queued",
     "project:/workspace/eco-coding",
     "project:/workspace/notes",
   ]);
+});
+
+test("thread statuses precede ordinary conversations and overlapping statuses share a row", () => {
+  const results = buildSidebarSearchResults(
+    [
+      ...threads,
+      { ...thread("active", "执行", "/workspace/notes", "2025-01-01", "running"), hasQueuedFollowUps: true },
+      { ...thread("pending", "等待", "/workspace/notes", "2025-01-02"), hasQueuedFollowUps: true },
+    ],
+    [],
+    "",
+    [],
+    { draftThreadIds: new Set(["active", "older"]) },
+  );
+  expect(results.map((item) => item.kind === "thread" && [item.thread.id, item.statuses])).toEqual([
+    ["active", ["running", "queued", "drafts"]],
+    ["pending", ["queued"]],
+    ["older", ["drafts"]],
+    ["newer", []],
+  ]);
+  expect(capResultsByGroup(results, { ...ALL_VIEW_GROUP_LIMITS, thread: 0 })).toEqual(results.slice(0, 3));
 });
 
 function scheduledMessage(

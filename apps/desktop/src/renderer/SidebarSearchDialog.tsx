@@ -27,8 +27,10 @@ export interface SidebarSearchProject {
   searchTerms?: readonly string[];
 }
 
+type ThreadSearchStatus = "running" | "queued" | "drafts";
+
 export type SidebarSearchResult =
-  | { kind: "thread"; key: string; thread: ThreadSummary; projectName: string }
+  | { kind: "thread"; key: string; thread: ThreadSummary; projectName: string; statuses: ThreadSearchStatus[] }
   | { kind: "scheduled_message"; key: string; message: ScheduleDefinition; thread: ThreadSummary }
   | { kind: "project"; key: string; project: SidebarSearchProject }
   | { kind: "todo"; key: string; todo: ProjectTodo; projectName: string }
@@ -47,9 +49,6 @@ export type SidebarSearchCategory =
   | "all"
   | "projects"
   | "threads"
-  | "drafts"
-  | "running"
-  | "queued"
   | "todos"
   | "websites"
   | "ssh"
@@ -77,7 +76,7 @@ interface SidebarSearchDialogProps {
 }
 
 export type SearchGroupKey =
-  | "running"
+  | ThreadSearchStatus
   | "scheduled_message"
   | "thread"
   | "project"
@@ -95,6 +94,8 @@ export type SearchGroupKey =
  */
 export const ALL_VIEW_GROUP_LIMITS: Record<SearchGroupKey, number | null> = {
   running: null,
+  queued: null,
+  drafts: null,
   scheduled_message: 10,
   thread: 10,
   project: 8,
@@ -105,6 +106,8 @@ export const ALL_VIEW_GROUP_LIMITS: Record<SearchGroupKey, number | null> = {
 };
 export const CATEGORY_VIEW_GROUP_LIMITS: Record<SearchGroupKey, number | null> = {
   running: null,
+  queued: null,
+  drafts: null,
   scheduled_message: 50,
   thread: 50,
   project: null,
@@ -114,7 +117,9 @@ export const CATEGORY_VIEW_GROUP_LIMITS: Record<SearchGroupKey, number | null> =
   browser_page: null,
 };
 const GROUP_CATEGORY_BY_KEY: Record<SearchGroupKey, SidebarSearchCategory> = {
-  running: "running",
+  running: "threads",
+  queued: "threads",
+  drafts: "threads",
   scheduled_message: "todos",
   thread: "threads",
   project: "projects",
@@ -125,7 +130,7 @@ const GROUP_CATEGORY_BY_KEY: Record<SearchGroupKey, SidebarSearchCategory> = {
 };
 
 function resultGroupKey(result: SidebarSearchResult): SearchGroupKey {
-  if (result.kind === "thread") return result.thread.status === "running" ? "running" : "thread";
+  if (result.kind === "thread") return result.statuses[0] ?? "thread";
   return result.kind;
 }
 
@@ -166,6 +171,7 @@ export function buildSidebarSearchResults(
   query: string,
   scheduledMessages: readonly ScheduleDefinition[] = EMPTY_MESSAGES,
   resources: {
+    draftThreadIds?: ReadonlySet<string>;
     todos?: readonly ProjectTodo[];
     websites?: readonly WebChatItem[];
     sshBookmarks?: readonly SshBookmarkView[];
@@ -177,16 +183,26 @@ export function buildSidebarSearchResults(
   const matchingThreads = [...threads]
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
     .filter((thread) => !normalizedQuery || normalizeSearchText(thread.title).includes(normalizedQuery));
-  const runningThreads = matchingThreads.filter((thread) => thread.status === "running");
-  const recentThreads = matchingThreads.filter((thread) => thread.status !== "running");
-  const threadResults = [...runningThreads, ...recentThreads].map(
-    (thread): SidebarSearchResult => ({
+  const threadGroups: Record<ThreadSearchStatus | "thread", SidebarSearchResult[]> = {
+    running: [],
+    queued: [],
+    drafts: [],
+    thread: [],
+  };
+  for (const thread of matchingThreads) {
+    // The first status determines the group. Show remaining statuses on the same row.
+    const statuses: ThreadSearchStatus[] = [];
+    if (thread.status === "running") statuses.push("running");
+    if (thread.status === "queued" || thread.hasQueuedFollowUps) statuses.push("queued");
+    if (resources.draftThreadIds?.has(thread.id)) statuses.push("drafts");
+    threadGroups[statuses[0] ?? "thread"].push({
       kind: "thread",
       key: `thread:${thread.id}`,
       thread,
+      statuses,
       projectName: projectNames.get(thread.workspacePath) ?? (pathToName(thread.workspacePath) || "项目"),
-    }),
-  );
+    });
+  }
   const projectResults = projects
     .filter(
       (project) =>
@@ -264,9 +280,11 @@ export function buildSidebarSearchResults(
     )
     .map((page) => ({ kind: "browser_page", key: `browser_page:${page.id}`, page }));
   return [
-    ...threadResults.filter((result) => result.kind === "thread" && result.thread.status === "running"),
+    ...threadGroups.running,
+    ...threadGroups.queued,
+    ...threadGroups.drafts,
     ...messageResults,
-    ...threadResults.filter((result) => result.kind === "thread" && result.thread.status !== "running"),
+    ...threadGroups.thread,
     ...projectResults,
     ...todoResults,
     ...websiteResults,
@@ -309,6 +327,7 @@ export function SidebarSearchDialog({
   const results = useMemo(
     () =>
       buildSidebarSearchResults(threads, projects, deferredQuery, scheduledMessages, {
+        draftThreadIds,
         todos: effectiveTodos,
         websites,
         sshBookmarks,
@@ -316,6 +335,7 @@ export function SidebarSearchDialog({
       }),
     [
       deferredQuery,
+      draftThreadIds,
       projects,
       threads,
       scheduledMessages,
@@ -330,16 +350,13 @@ export function SidebarSearchDialog({
       results.filter((result) => {
         if (category === "all") return true;
         if (category === "projects") return result.kind === "project";
-        if (category === "threads") return result.kind === "thread" && result.thread.status !== "running";
-        if (category === "drafts") return result.kind === "thread" && draftThreadIds.has(result.thread.id);
-        if (category === "running") return result.kind === "thread" && result.thread.status === "running";
-        if (category === "queued") return result.kind === "thread" && result.thread.hasQueuedFollowUps === true;
+        if (category === "threads") return result.kind === "thread";
         if (category === "todos") return result.kind === "todo" || result.kind === "scheduled_message";
         if (category === "websites") return result.kind === "web_chat";
         if (category === "ssh") return result.kind === "ssh_bookmark";
         return result.kind === "browser_page";
       }),
-    [category, draftThreadIds, results],
+    [category, results],
   );
   const groupTotals = useMemo(() => {
     const totals = new Map<SearchGroupKey, number>();
@@ -360,6 +377,8 @@ export function SidebarSearchDialog({
   const { groupedResults, resultIndexByKey } = useMemo(() => {
     const grouped: Record<SearchGroupKey, SidebarSearchResult[]> = {
       running: [],
+      queued: [],
+      drafts: [],
       scheduled_message: [],
       thread: [],
       project: [],
@@ -516,6 +535,8 @@ export function SidebarSearchDialog({
               {(
                 [
                   ["running", t("nav.running")],
+                  ["queued", t("nav.searchQueued")],
+                  ["drafts", t("nav.searchDrafts", "草稿")],
                   ["scheduled_message", t("scheduling.session_message")],
                   ["thread", t("nav.threads")],
                   ["project", t("nav.projects")],
@@ -552,9 +573,6 @@ export function SidebarSearchDialog({
               ["all", t("nav.all", "全部")],
               ["projects", t("nav.projects")],
               ["threads", t("nav.searchSessions", "会话")],
-              ["drafts", t("nav.searchDrafts", "草稿")],
-              ["running", t("nav.searchRunning", "运行中")],
-              ["queued", t("nav.searchQueued")],
               ["todos", t("nav.todos", "待办")],
               ["websites", t("nav.websites", "网站")],
               ["ssh", t("nav.sshBookmarks", "SSH 书签")],
@@ -646,6 +664,11 @@ function SearchResultGroup({
                 )}
               </span>
               <span className="sidebar-search-result-title">
+                {result.kind === "thread" && result.statuses.slice(1).map((status) => (
+                  <span key={status} className="sidebar-search-extra-status">
+                    {status === "queued" ? t("nav.searchQueued") : t("nav.searchDrafts", "草稿")}
+                  </span>
+                ))}
                 {result.kind === "project"
                   ? result.project.name
                   : result.kind === "scheduled_message"

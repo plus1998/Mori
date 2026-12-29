@@ -1676,6 +1676,12 @@ button.sidebar-search-group-more:focus-visible {
   line-height: 18px;
 }
 
+.sidebar-search-extra-status {
+  margin-inline-end: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .sidebar-search-result-title {
   font-size: 14px;
   font-weight: 400;
