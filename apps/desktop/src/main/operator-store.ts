@@ -2508,7 +2508,7 @@ export class OperatorStore {
 
   pendingFeishuWork(threadId: string, channelId: string, chatId: string, owner: string) {
     const rows = this.db.prepare(WORK_ITEM_SELECT_WITH_LOG_SUMMARY + `
-      WHERE w.status IN ('active', 'waiting_owner') AND w.next_follow_up_at IS NULL
+      WHERE w.topic_id IS NULL AND w.status IN ('active', 'waiting_owner') AND w.next_follow_up_at IS NULL
         AND json_extract(w.notify_target_json, '$.feishu.channelId') = ?
         AND json_extract(w.notify_target_json, '$.feishu.chatId') = ?
         AND json_extract(w.notify_target_json, '$.feishu.mentionPlatformUserId') = ?
@@ -2569,6 +2569,12 @@ export class OperatorStore {
           status: "waiting_agent", visibilityScope: "owner_only",
           ...(start!.feishu ? { notifyChannel: "feishu", notifyTarget: { feishu: start!.feishu } } : {}),
         });
+      if(item.topicId){
+        const f=this.db.prepare("SELECT topic_spec_revision,topic_attempt,topic_execution_state FROM assistant_executions WHERE execution_key=?").get(update.key);
+        // Registered native execution identities are immutable; stale or ambiguous updates cannot overwrite their evidence.
+        if(f?.topic_attempt && ((update.topicAttempt && update.topicAttempt!==f.topic_attempt) || (update.topicSpecRevision!==undefined&&update.topicSpecRevision!==f.topic_spec_revision)))return item;
+        if(f?.topic_execution_state==="succeeded" && execution.status!=="completed" || f?.topic_execution_state==="failed" && execution.status!=="failed" || f?.topic_execution_state==="cancelled" && execution.status!=="cancelled")return item;
+      }
       this.db.prepare(`INSERT INTO assistant_executions(execution_key, item_id, execution_json)
         VALUES (?, ?, ?) ON CONFLICT(execution_key) DO UPDATE SET execution_json = excluded.execution_json`)
         .run(update.key, item.id, json);
@@ -4205,6 +4211,9 @@ export class OperatorStore {
         .run(logId, existing.id, actor, eventType, summary, sourceRefJson, now);
 
       const status: WorkItemStatus = input.status ?? existing.status;
+      if (existing.topicId && status === "done" && existing.topicBusinessState !== "accepted" && existing.status!=="done") {
+        throw new Error("话题事项必须先由负责人验收最新目标。");
+      }
       if (!WORK_ITEM_STATUSES.includes(status)) {
         throw new Error(`无效的事项状态：${status}`);
       }
@@ -4323,6 +4332,7 @@ export class OperatorStore {
   deleteWorkItem(input: OperatorDeleteWorkItemInput): boolean {
     const existing = this.getWorkItem(input.id);
     if (!existing) return false;
+    if (existing.topicId)throw new Error("话题事项必须保留历史；请取消或归档而不是删除。");
     if (input.expectedRevision !== undefined && existing.revision !== input.expectedRevision) {
       throw new Error(
         `跟进事项 ${existing.code} 已被修改（当前 revision=${existing.revision}，传入=${input.expectedRevision}），请重新读取后再删除。`,
