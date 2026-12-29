@@ -5873,3 +5873,63 @@ test("v3 body uses one natural request to start three independent investigations
     expect(f.service.inbox.getBySourceRef("mori-user-v3-amend")?.state).toBe("consumed");
   }finally{await f.service.close();bus.dispose();operator.close();f.db.close();}
 },35000);
+
+test("v3 project Bus uses existing native thread:start, queues conflicting direct project work, and checks exact terminal receipt",async()=>{
+  const f=await fixture({assistantKind:"work",realTaskMessages:true});
+  const operator=new OperatorStore(":memory:",{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
+  const {SessionMessageStore}=await import("../src/main/session-message-store");
+  const {SessionMessageBus}=await import("../src/main/session-message-bus");
+  const bus=new SessionMessageBus(new SessionMessageStore(f.db),{
+    listThreads:()=>[],getThread:()=>undefined,getThreadLiveState:()=>({busy:false,awaitingUser:false}),
+    spawnThread:async()=>{throw new Error("Wrong native effect path");},deliverToThread:async()=>{throw new Error("Wrong native effect path");},notifyChanged:()=>{}
+  });
+  try{
+    f.service.topicStore=operator.topics;f.service.createTopicWorkItem=input=>operator.createTopicWorkItem(input);
+    f.service.verifyTopicAuthority=()=>true;f.service.attachSessionBus(bus);
+    const project=await fs.realpath(await temp());
+    f.service["deps"].desktopProjects=()=>[{path:project,name:"隔离测试项目"}];
+    const thread=await f.service.resolveOrCreateImSession("feishu:test::project","项目任务");
+    const scope=operator.topics.resolveScope({platform:"feishu",channelId:"feishu:test",chatId:"project",threadKey:"project",chatType:"direct",principalId:"owner",authorityVersion:"fixture"});
+    const auth={scopeId:scope.id,principalId:"owner",authorityVersion:"fixture",contextFingerprint:"project-fixture",isOwner:true};
+    const topic=operator.topics.createTopic({scopeId:scope.id,title:"项目修复",auth});
+    operator.topics.bindSession({topicId:topic.id,threadId:thread,auth});
+    const first=operator.createTopicWorkItem({topicId:topic.id,title:"第一项",objective:"第一项修复",sourceKey:"p1",actionKey:"item",auth});
+    const second=operator.createTopicWorkItem({topicId:topic.id,title:"第二项",objective:"第二项修复",sourceKey:"p2",actionKey:"item",auth});
+    const send=async(itemId:string,id:string)=>{
+      const args={workItemId:itemId,actionKey:"start",projectPath:project,prompt:"执行项目修复 "+id,coreKind:"pi",providerId:"custom",modelId:"custom-model",useWorktree:false};
+      await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_task",args}),"feishu",id,[],{targetThreadId:thread,topicAuthority:auth,topicId:topic.id,sourceKey:id});
+    };
+    await send(first.id,"p-first");
+    const firstNative=f.service.store.state.taskIds[0]!;
+    expect(firstNative).toBeTruthy();
+    const firstFacts=operator.topics.readExecutionFacts(first.id,topic.id,auth);
+    expect(firstFacts).toHaveLength(1);
+    await send(second.id,"p-second");
+    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(1);
+    expect(operator.topics.readExecutionFacts(second.id,topic.id,auth)).toHaveLength(0);
+    const v2=f.conversations.conversationV2();
+    const request=v2.getMessage(firstNative,v2.latestUserMessageId(firstNative)!)!;
+    const recordRun=(runId:string,turnId:string,complete:boolean)=>{
+      const event={conversationId:firstNative,runId,turnId,occurredAt:new Date().toISOString()};
+      v2.appendRuntime({...event,type:"run.started",eventId:randomUUID(),payload:{status:"running"}});
+      if(complete){
+        v2.appendRuntime({...event,type:"message.created",eventId:randomUUID(),messageId:"reply-"+runId,payload:{role:"assistant",channel:"answer",status:"final",body:"真正确认修复"}});
+        v2.appendRuntime({...event,type:"run.completed",eventId:randomUUID(),payload:{status:"completed"}});
+        f.conversations.updateThread(firstNative,{status:"completed",message:""});
+      }
+    };
+    recordRun("wrong-native-run","unrelated-turn",true);
+    await f.service.taskChanged(firstNative);
+    expect(operator.topics.readExecutionFacts(first.id,topic.id,auth)[0]?.state).not.toBe("succeeded");
+    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(1);
+    recordRun("actual-native-run",request.turnId,true);
+    await f.service.taskChanged(firstNative);
+    expect(operator.topics.readExecutionFacts(first.id,topic.id,auth)[0]?.state).toBe("succeeded");
+    expect(operator.topics.listWorkItems(topic.id,auth).find(i=>i.id===first.id)?.businessState).toBe("awaiting_review");
+    for(let n=0;n<500&&f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart).length<2;n++){
+      await bus.drainEndpoints(f.service.assistantId);await Bun.sleep(10);
+    }
+    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(2);
+    expect(operator.topics.readExecutionFacts(second.id,topic.id,auth)).toHaveLength(1);
+  }finally{await f.service.close();bus.dispose();operator.close();f.db.close();}
+},35000);

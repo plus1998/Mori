@@ -8,6 +8,7 @@ import type { MoriTopicStore } from "./mori-topic-store";
 import type { TopicAuthority, TopicLease, TopicWorkItem, TopicReplyAddress, TopicExecutionState } from "../shared/mori-topic";
 import type { TopicActivityCommand, TopicActivityRuntimeFacts } from "../shared/assistant-topic-activity";
 import type { MoriAssistantInbox } from "./mori-assistant-inbox";
+import {SessionResourceBusy} from "./session-execution-resources";
 import type { SessionEndpointBus, SessionEndpointCommand, SessionEndpointAck, SessionEndpointAttempt } from "./session-endpoint";
 import { MORI_TOPIC_TOOLS, MORI_TOPIC_TOOL_NAMES } from "./mori-assistant-topic-tools";
 import { mkdir, realpath, rm } from "node:fs/promises";
@@ -4330,6 +4331,7 @@ export class MoriAssistantService {
       this.assertTopicAuthority(auth);
       const binding=this.actualProjectBinding(input.coreKind,input.runtimeConfig);
       const resourceKey=input.developmentMode==="isolated"?"mori-worktree-intent:"+project+":"+item.id:"mori-project:"+project;
+      if(c.payload?.resourceKey!==resourceKey)return {state:"not_delivered",detail:"项目路径与原资源绑定不一致。"};
       const lease=bus.executionResources.claim({resourceKey,assistantId:this.assistantId,scopeId:auth.scopeId,subjectId:item.id,permissionKey:c.permissionKey,
         workRef:item.id,attemptId:attempt.busMessageId,...binding,authorizedAccounts:[binding.accountId]});
       bus.executionResources.assertWritable(lease);
@@ -4401,13 +4403,15 @@ export class MoriAssistantService {
       const topicId=current.topicId;
       const execution=this.topicStore!.readExecutionFacts(w.itemId,topicId,w.auth).find(f=>f.executionKey===entry.executionKey);
       if(!execution)return;
+      const answers=v2.readHandoffSourceItems(thread.id,message.createdSeq).messages.filter(m=>m.runId===run.runId&&m.role==="assistant"&&m.channel==="answer"&&m.status==="final");
+      const result=answers.map(m=>m.body).join("\n\n").slice(0,16000);
       this.topicStore!.recordExecution({executionKey:entry.executionKey,itemId:w.itemId,topicId,specRevision:w.specRevision,attempt:entry.attempt,auth:w.auth,state,
-        receipt:{threadId:thread.id,runId:run.runId,status:run.status}});
+        receipt:{threadId:thread.id,runId:run.runId,status:run.status,result,answerIds:answers.map(m=>m.messageId)}});
       if(["succeeded","failed","cancelled","blocked"].includes(state)&&bus){
         const actionKey="project-event:"+run.runId+":"+state;
         await bus.dispatchEndpoint({assistantId:this.assistantId,scopeId:w.auth.scopeId,subjectId:w.itemId,permissionKey:this.topicPermissionKey(w.auth),sourceKey:entry.attempt,actionKey,
           from:{kind:"project",id:thread.id},to:{kind:"assistant",id:topicId},operation:"result",revision:w.specRevision,
-          body:JSON.stringify({title:thread.title,state,executionRevision:w.specRevision,progress:thread.message,latestRun:run.status}),delivery:"queue",payload:{auth:w.auth,topicId}});
+          body:JSON.stringify({title:thread.title,state,executionRevision:w.specRevision,progress:thread.message,latestRun:run.status,result}),delivery:"queue",payload:{auth:w.auth,topicId}});
       }
     }catch(error){this.error="工作会话状态待核对："+redactThreadError(error instanceof Error?error.message:String(error)).message;}
     void bus?.drainEndpoints(this.assistantId);
@@ -4462,16 +4466,22 @@ export class MoriAssistantService {
       authorize:c=>{try{this.isProjectEndpoint(c)?this.projectBinding(c):this.endpointContext(c);return this.settings.enabled;}catch{return false;}},
       probe:c=>{
         if(this.isProjectEndpoint(c)){
-          this.projectBinding(c);
+          const binding=this.projectBinding(c);
+          if(c.operation==="result")return {busy:false,awaitingUser:false,canSteer:false};
+          const resource=c.operation==="start"?c.payload?.resourceKey:binding.entry?.lease?.resourceKey;
+          const occupied=typeof resource==="string"&&!bus.executionResources.canAcquire(resource,{assistantId:c.assistantId,scopeId:c.scopeId,workRef:c.subjectId});
           const thread=c.to.kind==="project"?this.deps.conversations.getThread(c.to.id):undefined;
-          return {busy:!!thread&&["running","queued","starting"].includes(thread.status),awaitingUser:thread?.status==="blocked"||thread?.status==="awaiting_plan",canSteer:false};
+          return {busy:occupied||!!thread&&["running","queued","starting"].includes(thread.status),awaitingUser:thread?.status==="blocked"||thread?.status==="awaiting_plan",canSteer:false};
         }
         const {task}=this.endpointContext(c);
         if(c.operation==="result"||c.operation==="start"||!task)return {busy:false,awaitingUser:false,canSteer:false};
         if(c.payload?.questionId&&task.status==="question")return {busy:false,awaitingUser:false,canSteer:false};
         return this.subtasks.probeWorker(task.taskId);
       },
-      deliver:async(c,attempt)=>this.isProjectEndpoint(c)?this.deliverProjectEndpoint(c,attempt):this.deliverWorkerEndpoint(c,attempt),
+      deliver:async(c,attempt)=>{
+        try{return await (this.isProjectEndpoint(c)?this.deliverProjectEndpoint(c,attempt):this.deliverWorkerEndpoint(c,attempt));}
+        catch(error){if(error instanceof SessionResourceBusy)return {state:"not_delivered",detail:error.message};throw error;}
+      },
       reconcile:async(c,attempt)=>{
         if(this.isProjectEndpoint(c)){
           const binding=this.projectBinding(c);
@@ -5416,9 +5426,11 @@ export class MoriAssistantService {
         const item=str("workItemId")?this.topicItem(topicId,str("workItemId"),auth):
           this.createTopicWorkItem({topicId,title:objective.slice(0,100),objective,auth,sourceKey,actionKey:actionKey+":item"});
         const origin=this.projectOrigin(item,auth,sourceKey);
+        const canonicalProject=this.taskProjectPath(await realpath(projectPath));
+        const resourceKey=args.useWorktree?"mori-worktree-intent:"+canonicalProject+":"+item.id:"mori-project:"+canonicalProject;
         return this.sessionBus.dispatchEndpoint({assistantId:this.assistantId,scopeId:auth.scopeId,subjectId:item.id,permissionKey:this.topicPermissionKey(auth),sourceKey,actionKey,
           from:{kind:"assistant",id:topicId},to:{kind:"project",id:item.id},operation:"start",revision:item.specRevision,body:objective,delivery:"queue",
-          payload:{auth,topicId,origin,nativeInput:{workspacePath:projectPath,developmentMode:args.useWorktree?"isolated":"direct",prompt:objective,
+          payload:{auth,topicId,origin,resourceKey,nativeInput:{workspacePath:canonicalProject,developmentMode:args.useWorktree?"isolated":"direct",prompt:objective,
             ...(attachments.length?{attachments}:{}),coreKind,runtimeConfig:config}}});
       }
       const feishuOrigin = feishuSource;
