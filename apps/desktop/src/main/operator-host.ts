@@ -5,8 +5,9 @@ import { dispatchRecommendation, recommendedToDispatchSelection, selectDispatch,
 import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
 import { randomUUID, createHash } from "node:crypto";
 import { inboxKey } from "./mori-assistant-inbox";
+import { MoriTopicShareHost, type TopicShareCandidateView } from "./mori-topic-share-host";
 import { classifyJevMessage, type JevSignal } from "./mori-jev-classifier";
-import type { TopicAuthority } from "../shared/mori-topic";
+import type { TopicAuthority,TopicShareGrant,TopicRecord } from "../shared/mori-topic";
 import path from "node:path";
 import { matchSubtaskCommand } from "../shared/assistant-subtask";
 import type { ApprovalModelSelection } from "../shared/approval-model";
@@ -420,6 +421,7 @@ export class OperatorHost {
   private readonly resolvingCards = new Set<string>();
   private readonly colleagueStop = new AbortController();
   readonly store: OperatorStore;
+  private readonly topicShares:MoriTopicShareHost;
   readonly memory: OperatorMemoryService;
   readonly knowledge: OperatorKnowledgeService;
   readonly registry: IMChannelRegistry;
@@ -493,6 +495,7 @@ export class OperatorHost {
     const { searchConversationHistory } = deps;
     const dbPath = deps.dbPath ?? path.join(deps.dataDir, "mori-operator.sqlite");
     this.store = new OperatorStore(dbPath, deps.secretCodec, this.assistantKind === "work", deps.resolveEmbeddingProvider);
+    this.topicShares=new MoriTopicShareHost(this);
     this.memory = new OperatorMemoryService({
       store: this.store,
       reportError: (error) => this.deps.reportError?.(error),
@@ -612,6 +615,16 @@ export class OperatorHost {
       store: this.store,
       registry: this.registry,
       authorizeSend: record => {
+        if(typeof record.payload.topicShareGrantId==="string"){
+          try {
+            const share=this.topicShares.getLiveShare(record.payload.topicShareGrantId);
+            const a=record.payload.address as ChannelAddress|undefined;
+            if(share.state==="unknown"||share.state==="revoked"||record.payload.text!==share.approvedSummary||
+              !a||a.channelId!==share.targetAddress.channelId||a.chatId!==share.targetAddress.chatId||
+              a.replyToMessageId!==share.targetAddress.replyToMessageId||a.threadKey!==share.targetAddress.threadKey)
+              return "共享的原目标地址、材料或送达状态已变化。";
+          }catch{return "共享的双范围原授权已失效。";}
+        }
         const auth=record.payload.authority as TopicAuthority|undefined;
         if(auth&&!this.verifyTopicAuthority(auth))return false;
         const destination=record.payload.address as ChannelAddress|undefined;
@@ -632,6 +645,13 @@ export class OperatorHost {
         const cfg=normalizeFeishuChannelConfig(channel.config);
         if(address?.chatType==="group"&&cfg.groupScopeMode==="allowlist"&&!cfg.allowedChatIds.includes(address.chatId))return false;
         return true;
+      },
+      onDeliveryState: (record,state,messageId) => {
+        const id=record.payload.topicShareGrantId;
+        if(typeof id!=="string")return;
+        if(state==="sent"&&messageId)this.store.topics.recordTopicShareDelivery(id,"sent",{messageId});
+        else if(state==="unknown")this.store.topics.recordTopicShareDelivery(id,"unknown",{outboxId:record.id,state:"unknown"});
+        this.notifyChanged();
       },
       onCardSentForJob: (jobId, messageId) => {
         const job = this.store.getDispatchJob(jobId);
@@ -3799,6 +3819,61 @@ export class OperatorHost {
     return Boolean(cfg.appId);
   }
 
+  listTopicShareApprovals():TopicShareCandidateView[] {
+    if(this.assistantKind!=="work")return [];
+    return this.topicShares.listTopicShareApprovals();
+  }
+  approveTopicShare(candidateId:string):TopicShareGrant {
+    if(this.assistantKind!=="work")throw new Error("个人助理不启用跨群事项摘要共享。");
+    return this.topicShares.approveTopicShare(candidateId);
+  }
+  async sendApprovedTopicShare(id:string):Promise<{sent:boolean;messageId?:string;state:string}> {
+    const share=this.topicShares.getLiveShare(id);
+    if(share.state==="unknown")return {sent:false,state:"unknown"};
+    if(share.state==="sent"){
+      const receipt=share.receipt as {messageId?:string}|undefined;
+      return receipt?.messageId?{sent:true,messageId:receipt.messageId,state:"sent"}:{sent:false,state:"unknown"};
+    }
+    const a=share.targetAddress;
+    const address:ChannelAddress={platform:"feishu",channelId:a.channelId,chatType:"group",chatId:a.chatId,threadKey:a.threadKey,
+      ...(a.replyToMessageId?{replyToMessageId:a.replyToMessageId}:{}),inThread:a.replyInThread===true};
+    const intentKey=createHash("sha256").update(JSON.stringify(["topic-share",share.id])).digest("hex");
+    const record=this.store.enqueueOutbox({channelId:a.channelId,opType:"send_message",intentKey,
+      payload:{address,text:share.approvedSummary,opts:{replyInThread:a.replyInThread===true},authority:share.targetAuthority,
+        sourceKey:a.replyToMessageId,topicShareGrantId:share.id}});
+    const result=await this.outboxWorker.deliverIntent(record.id);
+    if(result?.status==="sent"&&result.messageId){
+      this.store.topics.recordTopicShareDelivery(id,"sent",{messageId:result.messageId});
+      this.notifyChanged();
+      return {sent:true,state:"sent",messageId:result.messageId};
+    }
+    if(result?.status==="unknown"){
+      this.store.topics.recordTopicShareDelivery(id,"unknown",{outboxId:record.id,state:"unknown"});
+      this.notifyChanged();
+      return {sent:false,state:"unknown"};
+    }
+    this.notifyChanged();
+    return {sent:false,state:result?.status??"pending"};
+  }
+  async approveAndSendTopicShare(candidateId:string):Promise<{sent:boolean;messageId?:string;state:string}> {
+    return this.sendApprovedTopicShare(this.approveTopicShare(candidateId).id);
+  }
+  /** Attach shared identity only to the group-visible original human quote, never
+   * a cross-group reference, requested internal ID, or another audience's context. */
+  grantTopicForVerifiedGroupQuote(message:NormalizedInboundMessage,auth:TopicAuthority):TopicRecord|undefined {
+    if(message.platform!=="feishu"||message.address.chatType!=="group"||
+      message.senderType==="app"||message.senderType==="unknown"||!this.verifyTopicAuthority(auth))return;
+    const parentId=typeof message.rawMeta.parentId==="string"?message.rawMeta.parentId:undefined;
+    if(!parentId)return;
+    const row=this.store.findInboundEventByPlatformMessageId(message.channelId,parentId);
+    const receipt=row&&this.store.inbox.getBySourceRef(row.id);
+    if(!row||!receipt||row.chatId!==message.address.chatId||row.rawMeta.senderType!=="user"||
+      receipt.scopeId!==auth.scopeId||receipt.recalledAt!==undefined||["rejected","cancelled","unknown"].includes(receipt.state))return;
+    const origin=this.store.findPrincipalByIdentity(row.channelId,row.senderPlatformId);
+    if(!origin||origin.id!==receipt.principalId||this.topicPrincipalVersion(origin,row.channelId)!==receipt.authorityVersion)return;
+    return this.store.topics.grantTopicForGroupReference(receipt.key,auth);
+  }
+
   private async sendViaOutbox(address:ChannelAddress,op:"send_message"|"send_card"|"send_image"|"send_file"|"send_direct",data:{text?:string;card?:OutboundCardSpec;image?:{path?:string;url?:string};file?:{path:string;fileName?:string};platformUserId?:string},
     opts:OutboundSendOptions, sourceKey:string, authority?:TopicAuthority, fixedAction=false):Promise<{messageId:string;imageKey?:string;fileKey?:string;fileName?:string}> {
     const local=data.file?.path??data.image?.path;
@@ -4330,6 +4405,7 @@ export class OperatorHost {
     const existing=matches && this.store.inbox.getBySourceRef(matches.id);
     this.store.inbox.recall({platform:recall.platform,channelId:recall.channelId,targetId:this.assistantId,
       sourceId:recall.platformMessageId},recall.chatId,existing?[existing.scopeId]:undefined);
+    if(existing)this.store.topics.revokeTopicSharesByApprovalRef(existing.key);
     this.notifyChanged();
   }
   private recoverPendingInbound():void {
@@ -5016,6 +5092,9 @@ export class OperatorHost {
         this.notifyChanged();return;
       }
     }
+    // A genuine same-group human quote can grant shared identity only; the
+    // other requester's original native context and work evidence stay private.
+    this.grantTopicForVerifiedGroupQuote(message,this.topicAuthority(message,principal));
     // The old full business triage (project/thread selection + fast dispatch)
     // is never invoked for normal intake. Owner chooses via the assistant.
     // Retain isolated external reception and explicit approval flow.

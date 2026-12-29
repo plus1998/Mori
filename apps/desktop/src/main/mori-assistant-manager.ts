@@ -665,7 +665,11 @@ export class MoriAssistantManager {
         const replySource=typeof message.rawMeta.parentId==="string" ?
           operator.store.inboxSourceForReply(message.channelId,message.address.chatId,message.rawMeta.parentId) : undefined;
         const knownTopic=replySource&&!singleApprovalId?operator.store.topics.resolveTopicForSource(replySource,topicAuthority):undefined;
-        const targetThreadId=knownTopic?.threadId??await service.resolveOrCreateImSession(chatKey,sessionTitle,imPlatform);
+        const groupTopic=!knownTopic&&!singleApprovalId?operator.grantTopicForVerifiedGroupQuote(message,topicAuthority):undefined;
+        const linkedTopicId=knownTopic?.topicId??groupTopic?.id;
+        const ownLinkedSession=groupTopic?operator.store.topics.currentSession(groupTopic.id,topicAuthority):undefined;
+        const targetThreadId=knownTopic?.threadId??ownLinkedSession?.threadId??
+          await service.resolveOrCreateImSession(groupTopic?JSON.stringify([chatKey,topicAuthority.contextFingerprint]):chatKey,sessionTitle,imPlatform);
         const displayBody =
           batch.combinedText.trim() ||
           (persistedImages.length > 0
@@ -680,7 +684,7 @@ export class MoriAssistantManager {
         const sendOptions={
           ...(historyImages.length ? { contextImages: persistedImages } : {}),
           knowledgeRefs:triageRun.state.recalledKnowledge.flatMap((k)=>k.reference?[k.reference]:[]),
-          targetThreadId,displayBody,imMeta,topicAuthority,sourceKey,...(knownTopic?{topicId:knownTopic.topicId}:{}),
+          targetThreadId,displayBody,imMeta,topicAuthority,sourceKey,...(linkedTopicId?{topicId:linkedTopicId}:{}),
         };
         await service.send(prompt,message.platform==="feishu"?"feishu":"desktop",commandId,
           historyImages.length?[]:persistedImages,sendOptions);

@@ -29,6 +29,7 @@ export interface OperatorOutboxWorkerOptions {
   maxAttempts?: number;
   staleSendingMs?: number;
   now?: () => number;
+  onDeliveryState?: (record:OutboxRecord,state:"sent"|"unknown",messageId?:string)=>void;
   onCardSentForJob?: (jobId: string, messageId: string) => void;
   onPermanentFailure?: (record: OutboxRecord, errorMessage: string) => void;
   reportError?: (error: unknown) => void;
@@ -187,6 +188,9 @@ export class OperatorOutboxWorker {
     const work=this.claimAndDeliver(record).finally(()=>this.deliveries.delete(record.id));
     this.deliveries.set(record.id,work);return work;
   }
+  private reportDeliveryState(record:OutboxRecord,state:"sent"|"unknown",messageId?:string):void{
+    try{this.opts.onDeliveryState?.(record,state,messageId);}catch(error){this.opts.reportError?.(error);}
+  }
   private async claimAndDeliver(requested:OutboxRecord):Promise<"sent"|"retried"|"failed">{
     const record=this.opts.store.claimOutbox(requested.id,new Date(this.now()).toISOString());
     if(!record) return this.opts.store.getOutboxRecord(requested.id)?.status==="sent"?"sent":"retried";
@@ -226,6 +230,7 @@ export class OperatorOutboxWorker {
       const age=this.now()-Date.parse(record.firstAttemptAt??record.updatedAt);
       if(uuidSafe && age>=3600_000 && record.attempts>1){
         this.opts.store.updateOutboxStatus(record.id,"unknown",{lastError:"超出飞书 UUID 去重窗口，须核对原消息送达"});
+        this.reportDeliveryState(record,"unknown");
         return "failed";
       }
       const sendOpts:OutboundSendOptions={
@@ -321,6 +326,7 @@ export class OperatorOutboxWorker {
         ...(messageId?{messageId}:{}),
         ...(fullReceipt?{receipt:fullReceipt}:{}),
       });
+      this.reportDeliveryState(record,"sent",messageId);
       return "sent";
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -330,13 +336,16 @@ export class OperatorOutboxWorker {
       const live=this.opts.authorizeSend?.(record);
       if(blockedReason||live===false||typeof live==="string"){
         const reason=blockedReason??(typeof live==="string"?live:"原请求或通知地址授权已失效");
-        this.opts.store.updateOutboxStatus(record.id,unknown||nextAttempts>1?"unknown":"failed",{lastError:reason});
+        const status=unknown||nextAttempts>1?"unknown":"failed";
+        this.opts.store.updateOutboxStatus(record.id,status,{lastError:reason});
+        if(status==="unknown")this.reportDeliveryState(record,"unknown");
         return "failed";
       }
       // Only an intent that actually sent with the stable platform UUID may
       // retry ambiguous delivery within that API's documented window.
       if(unknown && (!uuidSafe || this.now()-Date.parse(record.firstAttemptAt??record.updatedAt)>=3600_000 || nextAttempts>=this.maxAttempts)){
         this.opts.store.updateOutboxStatus(record.id,"unknown",{lastError:errorMessage});
+        this.reportDeliveryState(record,"unknown");
         this.opts.onPermanentFailure?.({...record,status:"unknown",lastError:errorMessage},errorMessage);
         return "failed";
       }

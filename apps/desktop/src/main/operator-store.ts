@@ -2909,6 +2909,10 @@ export class OperatorStore {
     return change.changes ? this.getOutboxRecord(id) : undefined;
   }
 
+  findOutboxByIntent(channelId:string,intentKey:string):OutboxRecord|undefined{
+    const row=this.db.prepare("SELECT * FROM im_outbox WHERE channel_id=? AND intent_key=?").get(channelId,intentKey) as OutboxRow|undefined;
+    return row?this.mapOutboxRow(row):undefined;
+  }
   getOutboxRecord(id: string): OutboxRecord | undefined {
     const row = this.db.prepare("SELECT * FROM im_outbox WHERE id = ?").get(id) as OutboxRow | undefined;
     return row ? this.mapOutboxRow(row) : undefined;

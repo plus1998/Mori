@@ -45,9 +45,9 @@ export function formatFeishuTaskSummaryFailureNotice(
   return `工作会话「${taskTitle}」${statusText}，但助理整理结果时异常中断：${reason}\n请在原事项查看待核对状态；不要自动重做已执行的动作。`;
 }
 
-export function formatFeishuFollowUpFailureNotice(codes: string, error: unknown): string {
+export function formatFeishuFollowUpFailureNotice(title: string, error: unknown): string {
   const reason = sanitizeFeishuFailureReason(error);
-  return `跟进事项 ${codes} 检查时异常中断：${reason}\n请在原事项查看待核对状态；不要自动重做已执行的动作。`;
+  return `跟进事项 ${title} 检查时异常中断：${reason}\n请在原事项查看待核对状态；不要自动重做已执行的动作。`;
 }
 
 // Only inspect the owner's actual message, never quotes, recalled history or tool output.
