@@ -240,7 +240,7 @@ const readline=require('node:readline');
 const send=x=>process.stdout.write(JSON.stringify(x)+'\\n');
 const epoch=require('node:crypto').randomUUID();
 let thread='native-assistant-'+epoch, turn=0, text='', computer, tasks, models, scheduling, browser, mcp, accountId;
-const callMcp=async(server,name,args,quotaAfter=false)=>{
+const callMcp=async(server,name,args,quotaAfter=false,returnOnly=false)=>{
  const headers={...server.http_headers,'Content-Type':'application/json','Accept':'application/json, text/event-stream'};
  const init=await fetch(server.url,{method:'POST',headers,body:JSON.stringify({jsonrpc:'2.0',id:'init',method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'test',version:'1'}}})});
  const session=init.headers.get('mcp-session-id');if(session)headers['Mcp-Session-Id']=session;
@@ -249,6 +249,10 @@ const callMcp=async(server,name,args,quotaAfter=false)=>{
  if(!response.ok)throw new Error('MCP HTTP '+response.status);
  const result=await response.json();if(result.error)throw new Error(result.error.message);
  require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-tool-results.jsonl"))},JSON.stringify({name,result:result.result})+'\\n');
+ if(returnOnly){
+   if(result.result.isError)throw new Error(result.result.content?.[0]?.text||'tool failed');
+   return JSON.parse(result.result.content[0].text);
+ }
  if(quotaAfter)send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:'usage_limit_reached'}}}});
  else await finish();
 };
@@ -337,6 +341,28 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    const name=text==='computer-catalog'?'mori_computer_tools':'mori_computer_call';
    const args=text==='computer-catalog'?{}:{name:text==='computer-read'?'list_apps':'click',arguments:text==='computer-read'?{}:{app:'test',index:1}};
    callMcp(computer,name,args).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
+  else if(text.startsWith('查一下 Codex、Claude Code 和 Pi 的 CLI 能力')){
+   (async()=>{
+     const topic=await callMcp(tasks,'mori_topic_select',{title:'CLI 能力调查',summary:'调查三种工具的 CLI 能力',actionKey:'select-cli'},false,true);
+     for(const [key,title,prompt] of [['codex','调查 Codex','wait-stream-steer'],['claude','调查 Claude Code','调查 Claude CLI'],['pi','调查 Pi','调查 Pi CLI']]){
+       await callMcp(tasks,'mori_start_subtask',{key,title,prompt},false,true);
+     }
+     text='已分别安排 Codex、Claude Code 和 Pi 的调查。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
+  else if(text.startsWith('顺便查 Codex CLI 能不能用 Dot')){
+   (async()=>{
+     const catalogue=await callMcp(tasks,'mori_topic_catalog',{query:'Codex'},false,true);
+     const group=catalogue.find(x=>x.topic.title==='CLI 能力调查');
+     const item=group.items.find(i=>i.title==='调查 Codex');
+     await callMcp(tasks,'mori_topic_select',{topicId:group.topic.id,actionKey:'select-original-cli'},false,true);
+     await callMcp(tasks,'mori_topic_revise_item',{topicId:group.topic.id,itemId:item.id,objective:item.objective+'；确认 Codex CLI 能否使用 Dot',expectedSpecRevision:item.specRevision,actionKey:'amend-codex-dot'},false,true);
+     const all=await callMcp(tasks,'mori_list_subtasks',{},false,true);
+     const native=all.find(x=>x.workItemId===item.id);
+     await callMcp(tasks,'mori_steer_subtask',{taskId:native.taskId,runId:native.runId,text:'确认 Codex CLI 能否使用 Dot'},false,true);
+     text='已经把 Dot 支持补充进原来的 Codex 调查。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
   else if(text.startsWith('v3-quota-tool:')){
    const request=JSON.parse(text.slice('v3-quota-tool:'.length).split('\\n')[0]);
@@ -5800,3 +5826,50 @@ test("v3 body takes over on compatible account after a committed logical item ac
     expect(f.service.getRunAnswerText("v3-quota")).toContain("[系统接力提示]");
   }finally{await f.service.close();operator.close();f.db.close();}
 },30000);
+
+test("v3 body uses one natural request to start three independent investigations, semantic supplement revises existing Codex item",async()=>{
+  const f=await fixture({assistantKind:"work"});
+  await f.service.saveSettings({...f.service.settings,subtasksEnabled:false,subtaskLimit:1});
+  const operator=new OperatorStore(":memory:",{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
+  const {MoriAssistantInbox}=await import("../src/main/mori-assistant-inbox");
+  const {SessionMessageStore}=await import("../src/main/session-message-store");
+  const {SessionMessageBus}=await import("../src/main/session-message-bus");
+  const bus=new SessionMessageBus(new SessionMessageStore(f.db),{
+    listThreads:()=>[],getThread:()=>undefined,getThreadLiveState:()=>({busy:false,awaitingUser:false}),
+    spawnThread:async()=>{throw new Error("Unexpected project spawn");},deliverToThread:async()=>{throw new Error("Unexpected project delivery");},notifyChanged:()=>{}
+  });
+  try{
+    f.service.topicStore=operator.topics;
+    f.service.inbox=new MoriAssistantInbox(f.db);
+    f.service.createTopicWorkItem=input=>operator.createTopicWorkItem(input);
+    f.service.attachSessionBus(bus);
+    await f.service.send("查一下 Codex、Claude Code 和 Pi 的 CLI 能力","desktop","v3-three");
+    const threadId=f.service.store.state.currentThreadId!;
+    const auth=f.service.getDesktopTopicAuthority(threadId)!;
+    expect(auth).toBeTruthy();
+    const records=operator.topics.catalog(auth.scopeId,auth);
+    expect(records).toHaveLength(1);
+    const {topic,items}=records[0]!;
+    expect(items).toHaveLength(3);
+    const codex=items.find(i=>i.title==="调查 Codex")!;
+    const original=f.service["subtasks"].workersForItem(codex.id)[0]!;
+    for(let n=0;n<500&&original.status!=="running";n++)await Bun.sleep(10);
+    expect(original.status).toBe("running");
+    expect(f.service.getRunAnswerText("v3-three")).toContain("分别安排 Codex");
+    expect(f.service.getRunAnswerText("v3-three")).not.toMatch(/S-[a-f0-9]{12}|W-\d{3}/i);
+    await f.service.send("顺便查 Codex CLI 能不能用 Dot","desktop","v3-amend");
+    for(let n=0;n<500&&original.status!=="completed";n++)await Bun.sleep(10);
+    expect(original.status).toBe("completed");
+    const latest=operator.topics.listWorkItems(topic.id,auth);
+    expect(latest).toHaveLength(3);
+    expect(latest.find(i=>i.id===codex.id)).toMatchObject({id:codex.id,specRevision:2,businessState:"awaiting_review"});
+    expect(f.service["subtasks"].workersForItem(codex.id)).toHaveLength(1);
+    expect(original.inputs.some(i=>i.status==="consumed"&&i.text.includes("Dot"))).toBe(true);
+    const facts=operator.topics.readExecutionFacts(codex.id,topic.id,auth);
+    expect(facts.some(e=>e.specRevision===1&&e.superseded)).toBe(true);
+    expect(facts.some(e=>e.specRevision===2&&e.state==="succeeded")).toBe(true);
+    expect(f.service.getRunAnswerText("v3-amend")).toContain("原来的 Codex 调查");
+    expect(f.service.inbox.getBySourceRef("mori-user-v3-three")?.state).toBe("consumed");
+    expect(f.service.inbox.getBySourceRef("mori-user-v3-amend")?.state).toBe("consumed");
+  }finally{await f.service.close();bus.dispose();operator.close();f.db.close();}
+},35000);

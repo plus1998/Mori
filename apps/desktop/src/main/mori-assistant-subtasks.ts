@@ -78,6 +78,7 @@ export interface WorkerEvents {
 interface Host {
   dir: string;
   settings(): MoriAssistantSettings;
+  canRun?(task:Readonly<Task>):boolean;
   create(task: Readonly<Task>, events: WorkerEvents): Promise<AssistantSession>;
   retryBinding?(task:Readonly<Task>,excluded:ReadonlySet<string>):Promise<WorkerBinding|undefined>;
   isQuotaError?(error:string):boolean;
@@ -192,6 +193,18 @@ export class AssistantSubtasks {
       )
         throw new Error("分身记录损坏，原文件已保留。");
       this.sequence = Math.max(this.sequence, task.order);
+      if(this.host.canRun&&!this.host.canRun(task)){
+        if(task.status==="waiting"||unfinished.has(task.status)){
+          task.status="interrupted";
+          task.progress="旧执行归属或授权待核对，未自动启动。";
+        }
+        if(task.report==="pending"||task.report==="sending"){
+          task.report="failed";
+          task.reportError="原消息权限待确认，未自动回投。";
+        }
+        this.save(task);
+        continue;
+      }
       if (unfinished.has(task.status)) {
         task.status = "interrupted";
         task.progress = "应用退出时任务尚未结束，请核对已执行的操作后再继续。";
@@ -429,6 +442,9 @@ export class AssistantSubtasks {
     for (const task of this.tasks.values()) {
       if (this.active.size >= settings.subtaskLimit || !settings.subtasksEnabled) break;
       if (task.status !== "waiting") continue;
+      if(this.host.canRun&&!this.host.canRun(task)){
+        task.status="interrupted";task.progress="原授权需核对，未执行。";this.save(task);continue;
+      }
       task.startedAt = Date.now();
       task.status = "starting";
       task.progress = "正在连接";
@@ -461,6 +477,7 @@ export class AssistantSubtasks {
       if (group.length) await this.evaluate(group);
       if (this.closed || this.host.busy() || !this.host.settings().enabled) break;
       if (task.report !== "pending") continue;
+      if(this.host.canRun&&!this.host.canRun(task)){task.report="failed";task.reportError="原授权需核对，未回投。";this.save(task);continue;}
       task.report = "sending";
       this.save(task);
       try {

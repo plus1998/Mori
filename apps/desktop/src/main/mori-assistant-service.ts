@@ -613,6 +613,7 @@ class AssistantRuntimeLane {
   interruptedLiveMessageIds = new Set<string>();
   executedToolCount = 0;
   toolRecoveryReceipts = new Map<string,{safe:boolean;name:string;actionKey?:string}>();
+  directWorkCompletions=new Map<string,{item:TopicWorkItem;auth:TopicAuthority;actionId:string;evidence:string;review?:{sourceKey:string;actionKey:string;evidence:string}}>();
   runId: string | undefined;
   runAbort: AbortController | undefined;
   activeRunCompletion: Promise<void> | undefined;
@@ -908,12 +909,19 @@ export class MoriAssistantService {
       dir,
       settings: () => this.topicStore?{...this.settings,subtasksEnabled:true,subtaskLimit:3}:this.settings,
       busy: () => false,
+      canRun:task=>{
+        if(!this.topicStore)return true;
+        const work=task.origin.topicWork;
+        if(!work)return false;
+        try{this.assertTopicAuthority(work.auth);return !!this.topicStore.getCurrentWorkItem(work.itemId,work.auth);}
+        catch{return false;}
+      },
       track: (task) => {
         if (task.origin.topicWork) {
           this.trackTopicWorker(task);
           return;
         }
-        if (!this.workTracking) return;
+        if (this.topicStore||!this.workTracking) return;
         const status = {
           waiting: "queued",
           starting: "starting",
@@ -1175,13 +1183,13 @@ export class MoriAssistantService {
           this.assertTopicAuthority(authority);
           const id=message.messageId.slice("mori-user-".length);
           receipt=this.inbox.accept({platform:"desktop",channelId:this.assistantId,targetId:this.assistantId,sourceId:id,sourceRef:message.messageId,
-            scopeId:authority.scopeId,principalId:authority.principalId,authorityVersion:authority.authorityVersion,contentVersion:message.contentVersion}).record;
+            scopeId:authority.scopeId,principalId:authority.principalId,authorityVersion:authority.authorityVersion,contentVersion:message.contentVersion+1}).record;
         }
       }
       if(receipt&&receipt.state==="pending"&&(source==="desktop"||source==="wechat")&&!receipt.recalledAt){
         try {
           const authority=this.desktopAuthority(message.conversationId,source);
-          if(!authority||authority.scopeId!==receipt.scopeId||receipt.authorityVersion!==undefined&&receipt.authorityVersion!==authority.authorityVersion||receipt.contentVersion!==message.contentVersion)throw new Error("原授权或内容版本改变。");
+          if(!authority||authority.scopeId!==receipt.scopeId||receipt.authorityVersion!==undefined&&receipt.authorityVersion!==authority.authorityVersion||receipt.contentVersion!==message.contentVersion+1)throw new Error("原授权或内容版本改变。");
           this.assertTopicAuthority(authority);
           const refs=message.attachments??[];
           if(refs.length&&!this.deps.imageStore)throw new Error("缺少原附件存储。");
@@ -1266,7 +1274,7 @@ export class MoriAssistantService {
         updatedAt: item.updatedAt,
         queuePosition: items.length + 1,
         conversationMessageId: item.messageId,
-        contentVersion:this.deps.conversations.conversationV2().getMessage(item.threadId,item.messageId)?.contentVersion??1,
+        contentVersion:(this.deps.conversations.conversationV2().getMessage(item.threadId,item.messageId)?.contentVersion??0)+1,
       } as ThreadPendingFollowUp);
     }
     return items;
@@ -2319,7 +2327,7 @@ export class MoriAssistantService {
           if (item.topicId) await this.selectTopic(item.topicId);
           if (item.inboxKey && this.inbox) {
             const current=this.deps.conversations.conversationV2().getMessage(item.threadId,item.messageId);
-            const c = this.inbox.claim(item.inboxKey,{turnId:`mori-run-${item.id}`,...(current?{contentVersion:current.contentVersion}:{})});
+            const c = this.inbox.claim(item.inboxKey,{turnId:`mori-run-${item.id}`,...(current?{contentVersion:current.contentVersion+1}:{})});
             if (!c?.attemptId) throw new Error("此请求已处理、撤回或正在核对。");
             inboxAttempt = c.attemptId;
           }
@@ -2350,7 +2358,7 @@ export class MoriAssistantService {
   }
   private assertQueueRevision(item:AssistantQueuedTurn,expected?:number):number {
     const message=this.deps.conversations.conversationV2().getMessage(item.threadId,item.messageId);
-    const current=message?.contentVersion??1;
+    const current=(message?.contentVersion??0)+1;
     if(this.topicStore&&(item.threadId!==this.store.state.currentThreadId||item.source!=="desktop"||
        expected===undefined||expected!==current))throw new Error("排队请求已改变，请刷新。");
     if(expected!==undefined&&expected!==current)throw new Error("排队请求已更新。");
@@ -2579,6 +2587,7 @@ export class MoriAssistantService {
     this.activeSteeredCount = 0;
     this.executedToolCount = 0;
     this.lane.toolRecoveryReceipts.clear();
+    this.lane.directWorkCompletions.clear();
     this.activeSource = source;
     this.activeImMeta = this.store.state.imMessageMetaByMessage?.[userId];
     this.activeCommand = commandId;
@@ -2824,6 +2833,23 @@ export class MoriAssistantService {
       scheduled?.reply(answers.filter((message) => !message.interrupted).map((message) => message.body).join("\n\n"));
       const reply = answers.findLast((message) => !message.interrupted && message.body.trim())?.body.trim();
       this.append("run.completed", threadId, runId, { status: "completed" });
+      if(this.topicStore&&reply){
+        for(const direct of this.lane.directWorkCompletions.values()){
+          try{
+            this.assertTopicAuthority(direct.auth);
+            const current=this.topicStore.getCurrentWorkItem(direct.item.id,direct.auth);
+            if(!current||current.specRevision!==direct.item.specRevision)throw new Error("直接工作目标已变更。");
+            const key="direct:"+current.id+":"+runId;
+            const executed={runId,threadId,answerIds:answers.filter(a=>!a.interrupted&&a.body.trim()).map(a=>a.id),evidence:direct.evidence};
+            this.topicStore.registerExecution({executionKey:key,itemId:current.id,topicId:current.topicId,specRevision:current.specRevision,attempt:runId,auth:direct.auth,
+              execution:{key,status:"completed",sourceThreadId:threadId}});
+            this.topicStore.recordExecution({executionKey:key,itemId:current.id,topicId:current.topicId,specRevision:current.specRevision,attempt:runId,auth:direct.auth,state:"succeeded",receipt:executed});
+            this.topicStore.settleAction(direct.actionId,"committed",executed);
+            if(direct.review)this.topicStore.reviewWorkItem({itemId:current.id,topicId:current.topicId,expectedSpecRevision:current.specRevision,state:"accepted",
+              evidence:{review:direct.review.evidence,execution:executed},auth:direct.auth,sourceKey:direct.review.sourceKey,actionKey:direct.review.actionKey});
+          }catch(error){this.error="直接工作记录待核对："+redactThreadError(error instanceof Error?error.message:String(error)).message;}
+        }
+      }
       this.deps.conversations.updateThread(threadId, { status: "completed", message: "" });
       const proactive = commandId.startsWith(SCHEDULED_FOLLOW_UP_PREFIX);
       if (this.assistantKind === "personal" && !scheduled && reply &&
@@ -4219,8 +4245,25 @@ export class MoriAssistantService {
       return this.collaborateTopic({targetAssistantId:str("targetAssistantId"),topicId,itemId:str("itemId"),objective:str("objective"),
         ...(str("materialSummary")?{materialSummary:str("materialSummary")}:{ }),sourceKey,actionKey},auth);
     }
+    if(name==="mori_topic_complete_direct"){
+      const item=this.topicItem(topicId,str("itemId"),auth);
+      if(item.specRevision!==Number(args.expectedSpecRevision)||!actionKey||!str("evidence"))throw new Error("直接工作需当前版本与实际结果说明。");
+      if(store.readExecutionFacts(item.id,topicId,auth).some(f=>f.specRevision===item.specRevision&&!f.superseded))
+        throw new Error("已有实际执行会话，不能用本体直接执行替代其验收。");
+      const action=store.commitAction({sourceKey,actionKey,scopeId:auth.scopeId,topicId,itemId:item.id,intent:"direct_completion",targetRef:item.id,payload:{evidence:str("evidence")},expectedSpecRevision:item.specRevision,auth});
+      if(action.status==="committed")return {state:"recorded"};
+      if(action.status!=="prepared")throw new Error("原直接执行待核对。");
+      this.lane.directWorkCompletions.set(item.id,{item,auth,actionId:action.id,evidence:str("evidence")});
+      return {state:"awaiting_native_final",message:"原生本轮结束并持久保存真实答复后才能记为已执行。"};
+    }
     if(name==="mori_topic_review") {
       const state=str("decision");
+      const direct=this.lane.directWorkCompletions.get(str("itemId"));
+      if(state==="accepted"&&direct&&direct.item.specRevision===Number(args.expectedSpecRevision)){
+        if(!actionKey||!str("evidence"))throw new Error("验收缺少依据。");
+        direct.review={sourceKey,actionKey,evidence:str("evidence")};
+        return {state:"awaiting_native_final",message:"已登记本体明确验收意图；真实本轮结束后才提交。"};
+      }
       if(state!=="accepted"&&state!=="changes_requested"&&state!=="cancelled")throw new Error("未知验收状态。");
       return store.reviewWorkItem({itemId:str("itemId"),topicId,expectedSpecRevision:Number(args.expectedSpecRevision),state,evidence:str("evidence"),auth,sourceKey,actionKey});
     }
@@ -4344,7 +4387,7 @@ export class MoriAssistantService {
     const v2=this.deps.conversations.conversationV2();
     const run=v2.latestRun(thread.id);
     const message=entry.requestId?v2.getMessage(thread.id,entry.requestId):undefined;
-    if(!run||!message||run.versionSeq<message.createdSeq)return;
+    if(!run||!message||run.turnId!==message.turnId||run.versionSeq<message.createdSeq)return;
     const state:TopicExecutionState=run.status==="completed"&&thread.status==="completed"?"succeeded":
       run.status==="cancelled"?"cancelled":run.status==="failed"?"failed":thread.status==="blocked"||thread.status==="awaiting_plan"?"blocked":"running";
     if(state==="succeeded"||state==="cancelled"){
@@ -4506,6 +4549,7 @@ export class MoriAssistantService {
       const queue=await this.enqueue(prompt,"task",attempt.busMessageId,targetSession.threadId,undefined,[],
         {topicAuthority:auth,topicId,sourceKey:attempt.busMessageId,...(original.imMeta?{imMeta:original.imMeta}:{})});
       void queue.completion.then(async()=>{
+        if(this.closed)return;
         const outcome=this.formatRunReply("mori-run-"+attempt.busMessageId);
         if(original.source==="wechat"&&outcome.reply&&this.onWechatReply){
           this.assertTopicAuthority(auth);
@@ -4514,7 +4558,10 @@ export class MoriAssistantService {
         const persisted=this.deps.conversations.conversationV2().getRun(targetSession.threadId,"mori-run-"+attempt.busMessageId);
         this.sessionBus?.recordEndpointReceipt(this.assistantId,attempt.busMessageId,
           {state:persisted?.status==="completed"?"consumed":"unknown",nativeId:targetSession.threadId,turnId:"mori-run-"+attempt.busMessageId});
-      }).catch(()=>this.sessionBus?.recordEndpointReceipt(this.assistantId,attempt.busMessageId,{state:"unknown",detail:"本体尚未确认消费，未重发。"}));
+      }).catch(()=>{
+        if(this.closed)return;
+        try{this.sessionBus?.recordEndpointReceipt(this.assistantId,attempt.busMessageId,{state:"unknown",detail:"本体尚未确认消费，未重发。"});}catch{/* Persisted accepted receipt is reconciled after rebind. */}
+      });
       return {state:"accepted",nativeId:targetSession.threadId,turnId:"mori-run-"+attempt.busMessageId};
     }
   private trackTopicWorker(task:Readonly<WorkerTask>):void {
