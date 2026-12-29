@@ -256,14 +256,19 @@ export class MoriTopicStore {
       return this.getTopic(id,input.auth);
     });
   }
-  updateTopic(id:string,expectedRevision:number,patch:{title?:string;summary?:string;lifecycle?:TopicLifecycle;needsClassification?:boolean},auth:TopicAuthority):TopicRecord {
+  updateTopic(id:string,expectedRevision:number,patch:{title?:string;summary?:string;lifecycle?:TopicLifecycle;needsClassification?:boolean},auth:TopicAuthority,actionKeys?:{sourceKey:string;actionKey:string}):TopicRecord {
     return this.transaction(()=>{
-      const t=this.topicRow(id,auth); assert(t.revision===expectedRevision,"话题已更新，请重新读取"); assert(t.creator_principal_id===auth.principalId || auth.isOwner,"无权改变话题资料");
+      const t=this.topicRow(id,auth);
+      const a=actionKeys?this.commitAction({...actionKeys,scopeId:auth.scopeId,topicId:id,intent:"update_topic",targetRef:id,payload:{expectedRevision,patch},auth}):undefined;
+      if(a?.status==="committed")return this.getTopic(id,auth);
+      assert(!a||a.status==="prepared","话题更新动作未确认");
+      assert(t.revision===expectedRevision,"话题已更新，请重新读取"); assert(t.creator_principal_id===auth.principalId || auth.isOwner,"无权改变话题资料");
       if(patch.lifecycle && patch.lifecycle!=="open") assert(!this.row("SELECT 1 FROM assistant_work_items WHERE topic_id=? AND status NOT IN ('done','cancelled')",id),"仍有未完成事项，不得归档话题");
       assert((patch.title??t.title).trim(),"话题标题不能为空");
       // Don't re-label a prior private summary under a different authority fingerprint.
       const same=t.summary_fingerprint===auth.contextFingerprint;
       this.run(`UPDATE assistant_topics SET title=?,summary=?,summary_fingerprint=?,lifecycle=?,needs_classification=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`,patch.title??(same?t.title:"已关联话题"),patch.summary??(same?t.summary:""),auth.contextFingerprint,patch.lifecycle??t.lifecycle,patch.needsClassification===undefined?t.needs_classification:Number(patch.needsClassification),stamp(),id,expectedRevision);
+      if(a)this.settleAction(a.id,"committed",{revision:expectedRevision+1});
       return this.getTopic(id,auth);
     });
   }
