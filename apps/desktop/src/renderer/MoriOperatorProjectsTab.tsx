@@ -84,10 +84,12 @@ export function MoriOperatorProjectsTab({
   assistantId,
   snapshot,
   onReload,
+  onModalStateChange,
 }: {
   assistantId?: string | undefined;
   snapshot: OperatorSnapshot;
   onReload: () => Promise<void>;
+  onModalStateChange?: ((state: { dirty: boolean; saving: boolean }) => void) | undefined;
 }) {
   const [projectDraft, setProjectDraft] = useState<ProjectEditorDraft | null>(null);
   const [savingProject, setSavingProject] = useState(false);
@@ -107,6 +109,11 @@ export function MoriOperatorProjectsTab({
     (project) => project.projectPath === projectDraft?.projectPath,
   );
 
+  const modalDirty = !!projectDraft && (!selectedProject || JSON.stringify(projectDraft) !== JSON.stringify(toProjectDraft(selectedProject)));
+  const modalSaving = savingProject;
+  useEffect(() => {
+    onModalStateChange?.({ dirty: modalDirty, saving: modalSaving });
+  }, [modalDirty, modalSaving, onModalStateChange]);
   const selectProject = (project: OperatorProjectView) => {
     setProjectDraft(toProjectDraft(project));
     dismissAppMessage();

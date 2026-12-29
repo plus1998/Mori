@@ -259,10 +259,12 @@ export function MoriOperatorPolicyTab({
   assistantId,
   snapshot,
   onReload,
+  onModalStateChange,
 }: {
   assistantId?: string | undefined;
   snapshot: OperatorSnapshot;
   onReload: () => Promise<void>;
+  onModalStateChange?: ((state: { dirty: boolean; saving: boolean }) => void) | undefined;
 }) {
   const initialBundle = snapshot.policy.draft?.bundle ?? snapshot.policy.published.bundle;
   const [bundle, setBundle] = useState<OperatorPolicyBundle>(() => cloneBundle(initialBundle));
@@ -275,6 +277,12 @@ export function MoriOperatorPolicyTab({
   const [rollingBackRev, setRollingBackRev] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const modalDirty = dirty;
+  const modalSaving = savingDraft || publishing || rollingBackRev !== null;
+  useEffect(() => {
+    onModalStateChange?.({ dirty: modalDirty, saving: modalSaving });
+  }, [modalDirty, modalSaving, onModalStateChange]);
+
 
   useEffect(() => {
     if (!dirty) {

@@ -47,6 +47,7 @@ interface Props {
   onReload: () => Promise<void>;
   onOpenMemory: () => void;
   onOpenFeishuSettings?: (() => void) | undefined;
+  onModalStateChange?: ((state: { dirty: boolean; saving: boolean }) => void) | undefined;
 }
 
 function desktopApi() {
@@ -157,6 +158,9 @@ function KnowledgeLibrary(props: Props) {
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef(0);
   const index = snapshot.knowledgeIndex;
+  const modalDirty = screen.kind === "add" || screen.kind === "edit";
+  useEffect(() => { props.onModalStateChange?.({ dirty: modalDirty, saving: busy }); },
+    [modalDirty, busy, props.onModalStateChange]);
   const requests = snapshot.pendingDocWriteRequests ?? [];
 
   useEffect(() => {

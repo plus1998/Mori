@@ -4,6 +4,7 @@
  * driving a synthetic Codex stdio process. --project-origin: same real entry plus an original project,
  * shared goal CAS and actual consumed native follow-up. No external hosts or accounts.
  */
+import { runCustomizationScenario } from "./topic-customization-dev-scenario";
 import { runNativeTopicScenario } from "./topic-native-dev-scenario";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -361,7 +362,9 @@ try {
   }
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
-  if(dockOverlap){
+  if (process.argv.includes("--customization")) {
+    await runCustomizationScenario(page, root, threadId);
+  } else if(dockOverlap){
     await page.evaluate(()=>localStorage.setItem("eco.app-theme","light"));
     await page.reload();
     await page.waitForFunction(()=>!!window.eco?.moriAssistantSnapshot,undefined,{timeout:30000});

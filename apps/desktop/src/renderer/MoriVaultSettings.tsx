@@ -105,11 +105,13 @@ export function MoriVaultSettings({
   writeApprovalMode,
   writeApprovalDisabled = false,
   onWriteApprovalModeChange,
+  onModalStateChange,
 }: {
   assistantId?: string;
   writeApprovalMode?: MoriVaultApprovalMode;
   writeApprovalDisabled?: boolean;
   onWriteApprovalModeChange?: (mode: MoriVaultApprovalMode) => void;
+  onModalStateChange?: ((state: { dirty: boolean; saving: boolean }) => void) | undefined;
 } = {}) {
   const { t } = useTranslation();
   const [entries, setEntries] = useState<MoriVaultEntryPublic[]>();
@@ -125,6 +127,11 @@ export function MoriVaultSettings({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
+  const modalDirty = !!editor || !!confirmDeleteId;
+  const modalSaving = saving;
+  useEffect(() => {
+    onModalStateChange?.({ dirty: modalDirty, saving: modalSaving });
+  }, [modalDirty, modalSaving, onModalStateChange]);
   const load = useCallback(async () => {
     setLoading(true);
     try {

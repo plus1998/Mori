@@ -1,7 +1,6 @@
 import { i18n } from "./i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  BookOpen,
   Check,
   ChevronRight,
   MessageCircle,
@@ -17,6 +16,7 @@ import type { MoriAssistantSession } from "../shared/mori-assistant";
 import type { TopicSidebarView, TopicSidebarSession } from "../shared/assistant-topic-activity";
 import { stageText } from "./AssistantTopicActivity";
 import { moriOperatorUiText } from "./mori-ui-copy";
+import { assistantCustomizationGroups, type MoriCustomizationTab } from "./mori-assistant-customizations";
 import {
   FOREST_MASCOT_KEYS,
   OCEAN_MASCOT_KEYS,
@@ -287,13 +287,14 @@ export function MoriHeaderAssistantSwitcher({
   );
 }
 
-export type MoriSidebarTab = "home" | "topics" | "groups" | "approvals";
+export type MoriSidebarTab = "home" | "topics" | "groups" | "approvals" | "customize";
 
 const SIDEBAR_TABS: ReadonlyArray<{ id: MoriSidebarTab; label: string }> = [
   { id: "home", label: "主页" },
   { id: "topics", label: "活动" },
   { id: "groups", label: "群聊" },
   { id: "approvals", label: "审批" },
+  { id: "customize", label: "自定义" },
 ];
 
 export function TopicSidebarList({view,currentSessionId,sessionBusy,query,onOpenSession}:{
@@ -400,7 +401,7 @@ export function MoriAssistantSidebar({
   onNewSession,
   onOpenSettings,
   onOpenTracker,
-  onOpenKnowledge,
+  onOpenCustomization,
   onOpenFeishuSettings,
   selectedFeishuRoomId,
   onSelectFeishuRoom,
@@ -424,7 +425,7 @@ export function MoriAssistantSidebar({
   onNewSession: () => void;
   onOpenSettings: () => void;
   onOpenTracker: () => void;
-  onOpenKnowledge: () => void;
+  onOpenCustomization: (tab: MoriCustomizationTab) => void;
   onOpenFeishuSettings: () => void;
   selectedFeishuRoomId?: string | undefined;
   onSelectFeishuRoom: (chatId: string) => void;
@@ -481,7 +482,7 @@ export function MoriAssistantSidebar({
               className={`mori-sidebar-tab${selected ? " is-active" : ""}`}
               onClick={() => onSelectTab(tab.id)}
             >
-              <span>{tab.id === "topics" ? i18n.t("moriSidebar.topics") : tab.label}</span>
+              <span>{tab.id === "topics" ? i18n.t("moriSidebar.topics") : moriOperatorUiText(tab.label)}</span>
               {badge > 0 ? <span className="mori-sidebar-tab-badge">{badge > 9 ? "9+" : badge}</span> : null}
             </button>
           );
@@ -506,11 +507,28 @@ export function MoriAssistantSidebar({
                 <ListChecks size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
                 <span>{i18n.t("moriSidebar.follow")}</span>
               </button>
-              <button type="button" className="mori-sidebar-link" onClick={onOpenKnowledge}>
-                <BookOpen size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                <span>{isPersonal ? "知识库与记忆" : "知识库"}</span>
-              </button>
+
             </div>
+          </div>
+        ) : activeTab === "customize" ? (
+          <div className="mori-sidebar-customizations" aria-label={moriOperatorUiText("自定义")}>
+            {assistantCustomizationGroups(isPersonal).map(({ title, entries }) => (
+              <div className="mori-sidebar-group" key={title}>
+                <div className="mori-sidebar-group-title">{moriOperatorUiText(title)}</div>
+                <div className="mori-sidebar-links">
+                  {entries.map(({ id, label, icon: Icon }) => (
+                    <button type="button" key={id} className="mori-sidebar-link mori-sidebar-customization"
+                      aria-haspopup="dialog" onClick={() => onOpenCustomization(id)}>
+                      <Icon size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                      <span>{moriOperatorUiText(label)}</span>
+                      {id === "feishu" && assistant.hasFeishuChannel
+                        ? <span className="mori-sidebar-customization-state">{moriOperatorUiText("已配置")}</span> : null}
+                      <ChevronRight size={14} strokeWidth={ICON_STROKE} aria-hidden="true" className="mori-customization-chevron" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
         ) : activeTab === "groups" ? (
           !isPersonal ? (

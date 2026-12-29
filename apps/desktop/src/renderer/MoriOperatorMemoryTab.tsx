@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   MEMORY_TYPES,
   MEMORY_VISIBILITY_SCOPES,
@@ -67,11 +67,13 @@ export function MoriOperatorMemoryTab({
   assistantKind,
   snapshot,
   onReload,
+  onModalStateChange,
 }: {
   assistantId?: string | undefined;
   assistantKind?: "personal" | "work" | undefined;
   snapshot: OperatorSnapshot;
   onReload: () => Promise<void>;
+  onModalStateChange?: ((state: { dirty: boolean; saving: boolean }) => void) | undefined;
 }) {
   const { t } = useTranslation();
   const isPersonal = assistantKind === "personal" || assistantId === "personal";
@@ -106,6 +108,12 @@ export function MoriOperatorMemoryTab({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const modalDirty = editorOpen;
+  const modalSaving = saving || !!pinningId || !!deletingId || !!resolvingProposalId;
+  useEffect(() => {
+    onModalStateChange?.({ dirty: modalDirty, saving: modalSaving });
+  }, [modalDirty, modalSaving, onModalStateChange]);
+
 
   const projectNameMap = useMemo(() => {
     const map = new Map<string, string>();

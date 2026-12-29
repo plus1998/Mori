@@ -17252,11 +17252,6 @@ function App() {
                   setSettingsSection("moriAssistant");
                   setSettingsOpen(true);
                 }}
-                onOpenFeishuSettings={() => {
-                  setMoriSettingsTabRequest((curr) => ({ tab: "feishu", wizardOpen: false, nonce: (curr?.nonce ?? 0) + 1 }));
-                  setSettingsSection("moriAssistant");
-                  setSettingsOpen(true);
-                }}
                 onOpenModelProviders={() => {
                   setSettingsSection("providers");
                   setSettingsOpen(true);

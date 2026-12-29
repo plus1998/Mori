@@ -212,7 +212,7 @@ function OperatorHintPopup({
             >
               {children}
             </div>,
-            document.body,
+            triggerRef.current?.closest("dialog[open]") ?? document.body,
           )
         : null}
     </>
@@ -223,10 +223,12 @@ export function MoriOperatorMembersTab({
   assistantId,
   snapshot,
   onReload,
+  onModalStateChange,
 }: {
   assistantId?: string | undefined;
   snapshot: OperatorSnapshot;
   onReload: () => Promise<void>;
+  onModalStateChange?: ((state: { dirty: boolean; saving: boolean }) => void) | undefined;
 }) {
   const defaultChannelId = assistantId ? defaultFeishuChannelIdForAssistant(assistantId) : "feishu:default";
   const [memberFilter, setMemberFilter] = useState<MemberFilter>("all");
@@ -237,6 +239,12 @@ export function MoriOperatorMembersTab({
   const [error, setError] = useState("");
   const { state: appMessage, dismiss: dismissAppMessage, showSuccess } = useAppMessage();
 
+  const modalDirty = Object.entries(editingNoteById).some(([id, note]) =>
+    note !== (snapshot.members.find((member) => member.id === id)?.note ?? ""));
+  const modalSaving = syncingMembers || !!memberBusyId;
+  useEffect(() => {
+    onModalStateChange?.({ dirty: modalDirty, saving: modalSaving });
+  }, [modalDirty, modalSaving, onModalStateChange]);
   useEffect(() => {
     setSyncWarnings([]);
     setEditingNoteById({});

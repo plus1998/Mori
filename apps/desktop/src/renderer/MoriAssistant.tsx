@@ -7,19 +7,15 @@ import {
   ArrowUp,
   BookOpen,
   Bot,
-  Brain,
   Check,
   ChevronDown,
   ChevronRight,
   Compass,
   CornerDownRight,
   ExternalLink,
-  FolderGit2,
   FolderOpen,
-  Globe,
   History,
   ImagePlus,
-  KeyRound,
   ListChecks,
   LoaderCircle,
   Maximize2,
@@ -29,15 +25,12 @@ import {
   Palette,
   Plus,
   Search,
-  Send,
   Settings,
-  Sliders,
   SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
   User,
-  Users,
   X,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
@@ -150,6 +143,7 @@ import { MoriWorkHome } from "./MoriWorkHome";
 import { shouldMarkTrayRead } from "./mori-tray-api";
 import { DEFAULT_MORI_PET } from "./mori-default-pet";
 import { moriOperatorUiText } from "./mori-ui-copy";
+import { customizationTitle, isMoriCustomizationTab, type MoriCustomizationTab } from "./mori-assistant-customizations";
 import { startPointerDragSession } from "./pointer-drag-session";
 import { APP_THEME_STORAGE_KEY, readStoredAppTheme, resolveAppTheme, subscribeToSystemTheme } from "./theme";
 import {
@@ -430,18 +424,61 @@ export type MoriAssistantSettingsTab =
   | "appearance"
   | "preferences"
   | "desktop"
-  | "mcp"
-  | "skills"
-  | "vault"
-  | "browser"
   | "work_tracker"
-  | "memory"
-  | "knowledge"
-  | "wechat"
-  | "feishu"
-  | "policy"
-  | "projects"
-  | "members";
+  | MoriCustomizationTab;
+
+type CustomizationFormState = { dirty: boolean; saving: boolean };
+const cleanCustomizationForm: CustomizationFormState = { dirty: false, saving: false };
+
+function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, onClose }: {
+  assistantId: string;
+  assistantName: string;
+  tab: MoriCustomizationTab;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [tab, setTab] = useState(initialTab);
+  const [form, setForm] = useState(cleanCustomizationForm);
+  const [confirm, setConfirm] = useState<{ tab?: MoriCustomizationTab } | null>(null);
+  const title = moriOperatorUiText(customizationTitle(tab));
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    node?.showModal();
+    return () => { if (node?.open) node.close(); };
+  }, []);
+  const proceed = (next?: MoriCustomizationTab) => {
+    setConfirm(null);
+    if (!next) onClose();
+    else { setForm(cleanCustomizationForm); setTab(next); }
+  };
+  const request = (next?: MoriCustomizationTab) => {
+    if (form.saving || next === tab) return;
+    if (form.dirty) setConfirm(next ? { tab: next } : {});
+    else proceed(next);
+  };
+  return createPortal(
+    <dialog ref={dialog} className="mori-customization-dialog" aria-label={title}
+      onCancel={(event) => { event.preventDefault(); if (confirm) setConfirm(null); else request(); }}>
+      <header className="mori-customization-header">
+        <div><h2>{title}</h2><small>{assistantName}</small></div>
+        <button type="button" className="mori-customization-close" disabled={form.saving}
+          aria-label={moriOperatorUiText("关闭")} onClick={() => request()}><X size={18} aria-hidden /></button>
+      </header>
+      <div className="mori-customization-content" inert={!!confirm}>
+        <MoriAssistantSettingsPanel key={tab} assistantId={assistantId} modalTab={tab}
+          onCustomizationFormState={setForm} onOpenCustomization={request} />
+      </div>
+      {confirm ? (
+        <div className="mori-customization-discard" role="alert">
+          <p>{moriOperatorUiText("有未保存的更改。要放弃这些更改吗？")}</p>
+          <SettingsButton onClick={() => setConfirm(null)}>{moriOperatorUiText("继续编辑")}</SettingsButton>
+          <SettingsButton variant="primary" onClick={() => proceed(confirm.tab)}>{moriOperatorUiText("放弃更改")}</SettingsButton>
+        </div>
+      ) : null}
+    </dialog>,
+    document.body,
+  );
+}
 
 const INDEPENDENT_SETTINGS_TABS = new Set<MoriAssistantSettingsTab>([
   "work_tracker",
@@ -463,6 +500,9 @@ export function MoriAssistantSettingsPanel({
   tabRequestNonce,
   initialWizardOpen,
   wizardRequestNonce,
+  modalTab,
+  onCustomizationFormState,
+  onOpenCustomization,
 }: {
   assistantId?: string | undefined;
   onSelectAssistant?: ((assistantId: string) => void) | undefined;
@@ -474,6 +514,9 @@ export function MoriAssistantSettingsPanel({
   tabRequestNonce?: number | undefined;
   initialWizardOpen?: boolean | undefined;
   wizardRequestNonce?: number | undefined;
+  modalTab?: MoriCustomizationTab | undefined;
+  onCustomizationFormState?: ((state: CustomizationFormState) => void) | undefined;
+  onOpenCustomization?: ((tab: MoriCustomizationTab) => void) | undefined;
 }) {
   const { t } = useTranslation();
   const { conflicts: shortcutConflicts } = useKeyboardShortcuts();
@@ -506,6 +549,8 @@ export function MoriAssistantSettingsPanel({
   }, [requestedAssistantId]);
 
   const effectiveAssistantId = useMemo(() => {
+    // A dialog belongs to the selected assistant, never the first available work assistant.
+    if (modalTab && requestedAssistantId) return requestedAssistantId;
     if (identityTab === "personal") return PERSONAL_ASSISTANT_ID;
     const candidate =
       requestedAssistantId && requestedAssistantId !== PERSONAL_ASSISTANT_ID
@@ -517,10 +562,10 @@ export function MoriAssistantSettingsPanel({
       return candidate;
     }
     return workAssistants[0]?.id ?? PERSONAL_ASSISTANT_ID;
-  }, [identityTab, requestedAssistantId, localAssistantId, workAssistants]);
+  }, [identityTab, requestedAssistantId, localAssistantId, workAssistants, modalTab]);
 
-  const isWorkEmpty = identityTab === "work" && workAssistants.length === 0;
-  const isPersonal = identityTab === "personal";
+  const isWorkEmpty = !modalTab && identityTab === "work" && workAssistants.length === 0;
+  const isPersonal = modalTab ? effectiveAssistantId === PERSONAL_ASSISTANT_ID : identityTab === "personal";
   const currentProfile = assistants.find((item) => item.id === effectiveAssistantId);
 
   const switchToAssistant = useCallback(
@@ -570,18 +615,26 @@ export function MoriAssistantSettingsPanel({
   const [avatarBusy, setAvatarBusy] = useState(false);
   const agentOptions = useAssistantAgentSettings(settings);
   const { needsModelSettings } = agentOptions;
-  const [tab, setTab] = useState<MoriAssistantSettingsTab>(initialTab ?? "conversation");
+  const [tab, setTab] = useState<MoriAssistantSettingsTab>(
+    modalTab ?? (isMoriCustomizationTab(initialTab) ? "conversation" : initialTab ?? "conversation"),
+  );
+  const [customization, setCustomization] = useState<MoriCustomizationTab>();
+  const openCustomization = (next: MoriCustomizationTab) => {
+    if (modalTab) onOpenCustomization?.(next);
+    else setCustomization(next);
+  };
   useEffect(() => {
-    if (initialTab) {
-      setTab(initialTab);
+    if (!modalTab && initialTab) {
+      if (isMoriCustomizationTab(initialTab)) setCustomization(initialTab);
+      else setTab(initialTab);
       setWizardOpen(false);
     }
-  }, [initialTab, tabRequestNonce]);
+  }, [initialTab, tabRequestNonce, modalTab]);
   useEffect(() => {
-    if (!isPersonal && (tab === "desktop" || tab === "appearance" || tab === "wechat")) {
+    if (!modalTab && !isPersonal && (tab === "desktop" || tab === "appearance")) {
       setTab("conversation");
     }
-  }, [isPersonal, tab]);
+  }, [isPersonal, tab, modalTab]);
   const reloadBoth = useCallback(async () => {
     await Promise.all([refresh(), reloadOperator()]);
   }, [refresh, reloadOperator]);
@@ -619,9 +672,17 @@ export function MoriAssistantSettingsPanel({
     [],
   );
   const [accountsOpen, setAccountsOpen] = useState(false);
+  const [independentForm, setIndependentForm] = useState(cleanCustomizationForm);
   const dirty = !!settings && !!snapshot && JSON.stringify(settings) !== JSON.stringify(snapshot.settings);
+  useEffect(() => {
+    onCustomizationFormState?.({
+      dirty: dirty || feishuForm.canSave || independentForm.dirty,
+      saving: busy || feishuForm.saving || independentForm.saving,
+    });
+  }, [dirty, feishuForm.canSave, feishuForm.saving, independentForm.dirty, independentForm.saving, busy, onCustomizationFormState]);
   const running = snapshot?.status === "running" || snapshot?.status === "waiting";
   const previousSettings = useRef<MoriAssistantSettings | undefined>(undefined);
+  const draftBase = useRef<MoriAssistantSettings | undefined>(undefined);
   const settingsTabsRef = useRef<HTMLElement>(null);
   const settingsPaneScrollRef = useRef<HTMLDivElement>(null);
   const hasSettingsBody = !accountsOpen && Boolean(settings) && Boolean(snapshot);
@@ -651,6 +712,7 @@ export function MoriAssistantSettingsPanel({
   }, [hasSettingsBody]);
   useEffect(() => {
     previousSettings.current = undefined;
+    draftBase.current = undefined;
     setSettings(undefined);
     setSaved(false);
     setError("");
@@ -723,7 +785,24 @@ export function MoriAssistantSettingsPanel({
   };
   const persist = async () => {
     if (!settings) throw new Error("助手设置尚未就绪。");
-    const next = await desktopApi().moriAssistantSaveSettings(settings, effectiveAssistantId);
+    let value = settings;
+    if (modalTab && draftBase.current) {
+      const original = draftBase.current;
+      const latest = (await desktopApi().moriAssistantSnapshot(undefined, false, effectiveAssistantId)).settings;
+      const fields = Object.keys(settings) as (keyof MoriAssistantSettings)[];
+      const diff: Partial<MoriAssistantSettings> = {};
+      for (const key of fields) {
+        if (JSON.stringify(settings[key]) === JSON.stringify(original[key])) continue;
+        if (JSON.stringify(latest[key]) !== JSON.stringify(original[key]) &&
+            JSON.stringify(latest[key]) !== JSON.stringify(settings[key])) {
+          throw new Error(moriOperatorUiText("该设置已在其他位置修改，请放弃更改后重新编辑。"));
+        }
+        Object.assign(diff, { [key]: settings[key] });
+      }
+      value = { ...latest, ...diff };
+    }
+    const next = await desktopApi().moriAssistantSaveSettings(value, effectiveAssistantId);
+    draftBase.current = next.settings;
     setSettings(next.settings);
     setSaved(true);
     await refresh();
@@ -810,43 +889,21 @@ export function MoriAssistantSettingsPanel({
       ],
     },
     {
-      title: "能力与资料",
+      title: "历史",
       items: [
-        { id: "mcp", label: "MCP", icon: Settings },
-        { id: "skills", label: "Skills", icon: BookOpen },
-        { id: "vault", label: t("moriUi.moriAssistant.vaultTab"), icon: KeyRound },
-        { id: "browser", label: t("settings.browser"), icon: Globe },
-        {
-          id: "work_tracker",
-          label: "跟进清单",
-          icon: ListChecks,
-          badge: operatorSnapshot?.workItems?.filter(
-            (item) => item.status !== "done" && item.status !== "cancelled",
-          ).length,
-        },
-        { id: "memory", label: "记忆库", icon: Brain, badge: operatorSnapshot?.memories.length },
-        {
-          id: "knowledge",
-          label: "知识库",
-          icon: BookOpen,
-          badge: operatorSnapshot?.knowledgeIndex?.total ?? operatorSnapshot?.knowledgeDocs.length,
-        },
-      ],
-    },
-    {
-      title: "通道与路由",
-      items: [
-        ...(isPersonal ? [{ id: "wechat" as const, label: "微信", icon: MessageCircle }] : []),
-        { id: "feishu", label: "飞书", icon: Send },
-        { id: "policy", label: "收件与权限", icon: Sliders },
-        { id: "projects", label: "项目路由", icon: FolderGit2, badge: operatorSnapshot?.projects.length },
-        { id: "members", label: "成员与权限", icon: Users, badge: operatorSnapshot?.members.length },
+        { id: "work_tracker", label: "跟进清单", icon: ListChecks,
+          badge: operatorSnapshot?.workItems?.filter((item) => item.status !== "done" && item.status !== "cancelled").length },
       ],
     },
   ];
   return (
+    <>
+      {!modalTab && customization && !isWorkEmpty ? <MoriCustomizationDialog
+        key={effectiveAssistantId + customization} assistantId={effectiveAssistantId}
+        assistantName={settings.name} tab={customization} onClose={() => { setCustomization(undefined); void reloadBoth(); }}
+        /> : null}
     <SettingsPage
-      className="mori-settings"
+      className={modalTab ? "mori-settings is-customization" : "mori-settings"}
       title={
         isPersonal
           ? "Mori · 个人助理"
@@ -858,7 +915,7 @@ export function MoriAssistantSettingsPanel({
       }
       description={isPersonal ? "独立个人配置，与工作数据隔离" : "独立工作配置，审批不进微信"}
       actions={
-        !isWorkEmpty ? (
+        !modalTab && !isWorkEmpty ? (
           <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
             <SettingsButton
               variant={wizardOpen ? "primary" : !settings.enabled ? "secondary" : "ghost"}
@@ -881,7 +938,7 @@ export function MoriAssistantSettingsPanel({
         ) : undefined
       }
     >
-      <div className="mori-identity-bar">
+      {!modalTab ? <div className="mori-identity-bar">
         <div className="mori-identity-tabs" role="tablist" aria-label={moriOperatorUiText("助理类型切换")}>
           <button
             type="button"
@@ -939,9 +996,9 @@ export function MoriAssistantSettingsPanel({
             </SettingsButton>
           </div>
         ) : null}
-      </div>
+      </div> : null}
 
-      {!isPersonal && creatingWorkInSettings && (
+      {!modalTab && !isPersonal && creatingWorkInSettings && (
         <NewWorkAssistant onClose={() => setCreatingWorkInSettings(false)} onCreated={id => {
           setCreatingWorkInSettings(false);
           void refreshRegistry().then(() => {
@@ -982,7 +1039,7 @@ export function MoriAssistantSettingsPanel({
               onOpenModelProviders={onOpenModelProviders}
               onOpenKnowledge={() => {
                 setWizardOpen(false);
-                setTab("knowledge");
+                openCustomization("knowledge");
               }}
             />
           ) : !operatorSnapshot ? (
@@ -1007,7 +1064,7 @@ export function MoriAssistantSettingsPanel({
               readiness={workReadiness}
               onOpenKnowledge={() => {
                 setWizardOpen(false);
-                setTab("knowledge");
+                openCustomization("knowledge");
               }}
               onReloadAll={reloadBoth}
               onClose={() => setWizardOpen(false)}
@@ -1016,8 +1073,8 @@ export function MoriAssistantSettingsPanel({
           ) : null}
         </div>
       ) : (
-      <div className="mori-settings-layout">
-        <nav
+      <div className={modalTab ? "mori-settings-layout is-customization" : "mori-settings-layout"}>
+        {!modalTab ? <nav
           ref={settingsTabsRef}
           className="mori-settings-tabs"
           aria-label={t("moriUi.moriAssistant.settingsCategories")}
@@ -1043,7 +1100,7 @@ export function MoriAssistantSettingsPanel({
               ))}
             </div>
           ))}
-        </nav>
+        </nav> : null}
         <div className="mori-settings-pane">
           <div ref={settingsPaneScrollRef} className="mori-settings-pane-scroll">
             {running ? (
@@ -1054,6 +1111,7 @@ export function MoriAssistantSettingsPanel({
             <fieldset disabled={locked}>
               {tab === "conversation" ? (
                   <>
+                    {!modalTab ? <p className="mori-settings-hint">{moriOperatorUiText("飞书、密码箱、知识库、记忆库及助理能力已移到助理侧边栏的「自定义」。")}</p> : null}
                     <AssistantAgentSettings
                       settings={settings}
                       options={agentOptions}
@@ -1243,12 +1301,12 @@ export function MoriAssistantSettingsPanel({
                         disabled={locked} onCheckedChange={enabled => patch("groupPeerCollaboration", { ...settings.groupPeerCollaboration, enabled })} />}
                     />}
                   </SettingsGroup>
-                  <details className="mori-personality" open={!isPersonal}>
-                    <summary>
-                      {t("moriUi.moriAssistant.nameAndInstructions")}
-                      <ChevronDown size={14} />
-                    </summary>
-                    <div>
+
+                </SettingsSection>
+              ) : null}
+              {tab === "instructions" ? (
+                <SettingsSection className="mori-settings-section" title={t("moriUi.moriAssistant.nameAndInstructions")}>
+                    <div className="mori-customization-role-fields">
                       <div className="mori-settings-grid">
                         <label>
                           {t("moriUi.moriAssistant.name")}
@@ -1291,7 +1349,6 @@ export function MoriAssistantSettingsPanel({
                         />
                       </label>
                     </div>
-                  </details>
                 </SettingsSection>
               ) : null}
               {tab === "mcp" ? (
@@ -1562,6 +1619,7 @@ export function MoriAssistantSettingsPanel({
             </fieldset>
             {tab === "vault" ? (
               <MoriVaultSettings
+                {...(modalTab ? { onModalStateChange: setIndependentForm } : {})}
                 assistantId={effectiveAssistantId}
                 writeApprovalMode={settings.vaultWriteApprovalMode}
                 writeApprovalDisabled={locked}
@@ -1606,6 +1664,7 @@ export function MoriAssistantSettingsPanel({
                 />
               ) : tab === "memory" ? (
                 <MoriOperatorMemoryTab
+                  {...(modalTab ? { onModalStateChange: setIndependentForm } : {})}
                   assistantId={effectiveAssistantId}
                   assistantKind={isPersonal ? "personal" : "work"}
                   snapshot={operatorSnapshot}
@@ -1613,8 +1672,9 @@ export function MoriAssistantSettingsPanel({
                 />
               ) : tab === "knowledge" ? (
                 <MoriOperatorKnowledgeTab
-                  onOpenFeishuSettings={() => setTab("feishu")}
-                  onOpenMemory={() => setTab("memory")}
+                  {...(modalTab ? { onModalStateChange: setIndependentForm } : {})}
+                  onOpenFeishuSettings={() => openCustomization("feishu")}
+                  onOpenMemory={() => openCustomization("memory")}
                   assistantId={effectiveAssistantId}
                   assistantKind={isPersonal ? "personal" : "work"}
                   snapshot={operatorSnapshot}
@@ -1622,18 +1682,21 @@ export function MoriAssistantSettingsPanel({
                 />
               ) : tab === "policy" ? (
                 <MoriOperatorPolicyTab
+                  {...(modalTab ? { onModalStateChange: setIndependentForm } : {})}
                   assistantId={effectiveAssistantId}
                   snapshot={operatorSnapshot}
                   onReload={reloadOperator}
                 />
               ) : tab === "projects" ? (
                 <MoriOperatorProjectsTab
+                  {...(modalTab ? { onModalStateChange: setIndependentForm } : {})}
                   assistantId={effectiveAssistantId}
                   snapshot={operatorSnapshot}
                   onReload={reloadOperator}
                 />
               ) : tab === "members" ? (
                 <MoriOperatorMembersTab
+                  {...(modalTab ? { onModalStateChange: setIndependentForm } : {})}
                   assistantId={effectiveAssistantId}
                   snapshot={operatorSnapshot}
                   onReload={reloadOperator}
@@ -1675,6 +1738,7 @@ export function MoriAssistantSettingsPanel({
                   disabled={locked || feishuForm.saving}
                   onClick={() => {
                     if (isFeishuTab) feishuSettingsRef.current?.discard();
+                    draftBase.current = snapshot.settings;
                     setSettings(snapshot.settings);
                     setError("");
                     setSaved(false);
@@ -1699,7 +1763,7 @@ export function MoriAssistantSettingsPanel({
                 {busy || feishuForm.saving ? <LoaderCircle size={14} className="spinning" /> : null}
                 {t("moriUi.moriAssistant.saveSettings")}
               </SettingsButton>
-              {snapshot.settings.enabled && !dirty ? (
+              {!modalTab && snapshot.settings.enabled && !dirty ? (
                 <SettingsButton
                   variant="secondary"
                   type="button"
@@ -1719,6 +1783,7 @@ export function MoriAssistantSettingsPanel({
       </div>
       )}
     </SettingsPage>
+    </>
   );
 }
 
@@ -1749,7 +1814,6 @@ export function MoriAssistantPanel({
   onSettings,
   onOpenSettingsTab,
   onOpenWizard,
-  onOpenFeishuSettings,
   onOpenModelProviders,
   settingsOpen = false,
   cardsControl = null,
@@ -1770,7 +1834,6 @@ export function MoriAssistantPanel({
   onSettings?: () => void;
   onOpenSettingsTab?: (tab?: MoriAssistantSettingsTab) => void;
   onOpenWizard?: () => void;
-  onOpenFeishuSettings?: () => void;
   onOpenModelProviders?: () => void;
   settingsOpen?: boolean;
   cardsControl?: ReactNode;
@@ -1793,10 +1856,16 @@ export function MoriAssistantPanel({
   );
   const isPersonalAssistant = activeAssistantId === PERSONAL_ASSISTANT_ID;
   const [identityModalAssistantId, setIdentityModalAssistantId] = useState<string | null>(null);
+  const [customization, setCustomization] = useState<{ assistantId: string; tab: MoriCustomizationTab }>();
+  const openCustomization = (tab: MoriCustomizationTab) => {
+    setSidebarTab("customize");
+    setCustomization({ assistantId: activeAssistantId, tab });
+  };
   const [sidebarTab, setSidebarTab] = useState<MoriSidebarTab>("topics");
   const [selectedFeishuRoomId, setSelectedFeishuRoomId] = useState<string | undefined>(undefined);
   const [selectedApproval, setSelectedApproval] = useState<SelectedApprovalItem | null>(null);
   useEffect(() => {
+    setCustomization(undefined);
     setSelectedFeishuRoomId(undefined);
     setSelectedApproval(null);
   }, [activeAssistantId]);
@@ -3486,6 +3555,11 @@ export function MoriAssistantPanel({
 
   return (
     <>
+      {customization && customization.assistantId === activeAssistantId ? (
+        <MoriCustomizationDialog key={customization.assistantId + customization.tab}
+          assistantId={customization.assistantId} assistantName={activeDockAssistant.name} tab={customization.tab}
+          onClose={() => { setCustomization(undefined); void refresh(); void refreshRegistry(); }} />
+      ) : null}
       {identityModalAssistant ? (
         <MoriIdentityModal
           assistant={identityModalAssistant}
@@ -3519,8 +3593,8 @@ export function MoriAssistantPanel({
             }}
             onOpenSettings={openSettings}
             onOpenTracker={() => (onOpenSettingsTab ? onOpenSettingsTab("work_tracker") : openSettings())}
-            onOpenKnowledge={() => (onOpenSettingsTab ? onOpenSettingsTab("knowledge") : openSettings())}
-            onOpenFeishuSettings={onOpenFeishuSettings ?? openSettings}
+            onOpenCustomization={openCustomization}
+            onOpenFeishuSettings={() => openCustomization("feishu")}
             selectedFeishuRoomId={selectedFeishuRoomId}
             onSelectFeishuRoom={(chatId) => {
               setSelectedFeishuRoomId(chatId);
@@ -3598,7 +3672,7 @@ export function MoriAssistantPanel({
                 selectedChatId={selectedFeishuRoomId}
                 onSelectChatId={setSelectedFeishuRoomId}
                 onChat={id => void switchSession(id)}
-                onSetup={onOpenFeishuSettings ?? openSettings}
+                onSetup={() => openCustomization("feishu")}
               />
             </div>
           </ConversationChatShell>

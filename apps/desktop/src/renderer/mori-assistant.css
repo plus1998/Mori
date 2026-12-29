@@ -4069,3 +4069,54 @@
   padding:10px 12px; border:1px solid var(--border-subtle); border-radius:12px;
   color:var(--text-muted); font-size:12px;
 }
+/* Native dialog keeps existing popup/select controls accessible while the chat behind it is inert. */
+.mori-customization-dialog {
+  box-sizing: border-box;
+  width: min(760px, calc(100vw - 48px));
+  height: min(760px, calc(100vh - 72px));
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  color: var(--text-primary);
+  background: var(--bg-main);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 28%);
+  overflow: hidden;
+}
+.mori-customization-dialog[open] { display: flex; flex-direction: column; }
+.mori-customization-dialog::backdrop { background: rgb(0 0 0 / 38%); }
+.mori-customization-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 17px 24px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.mori-customization-header h2 { font-size: 18px; font-weight: 550; margin: 0; }
+.mori-customization-close {
+  display: grid; place-items: center; width: 30px; height: 30px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--text-muted); cursor: pointer;
+}
+.mori-customization-close:hover:not(:disabled) { background: var(--nav-hover); color: var(--text-primary); }
+.mori-customization-content {
+  flex: 1; min-height: 0; padding: 0 24px 16px; display: flex; flex-direction: column;
+}
+.mori-customization-content .mori-settings > .settings-ui-page-header { display: none; }
+.mori-settings-layout.is-customization {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  margin-top: 16px;
+}
+.mori-customization-content .mori-settings-pane-scroll { padding-right: 8px; }
+.mori-customization-discard {
+  position: absolute; inset: auto 12px 12px;
+  display: flex; align-items: center; gap: 8px; padding: 14px;
+  background: var(--bg-main); border: 1px solid var(--border-subtle); border-radius: 10px;
+  box-shadow: 0 6px 28px rgb(0 0 0 / 18%);
+}
+.mori-customization-discard p { flex: 1; margin: 0; }
+.mori-customization-header small { font-size: 12px; color: var(--text-muted); }
+.mori-customization-role-fields { display: grid; gap: 16px; }
