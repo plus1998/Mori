@@ -451,21 +451,13 @@ export function MoriApprovalDetailView({
                     <span>{i18n.t("moriSidebar.reject")}</span>
                   </SettingsButton>
                   <SettingsButton
-                    variant="secondary"
+                    variant="primary"
                     type="button"
                     disabled={isBusy || !selectedProject}
                     onClick={() => void handleResolveCard(activeCard.id, "approve_review")}
                   >
-                    <span>{i18n.t("moriSidebar.approve")}</span>
-                  </SettingsButton>
-                  <SettingsButton
-                    variant="primary"
-                    type="button"
-                    disabled={isBusy || !selectedProject}
-                    onClick={() => void handleResolveCard(activeCard.id, "approve_direct")}
-                  >
                     {isBusy ? <LoaderCircle size={13} className="spinning" /> : <CheckCircle2 size={13} />}
-                    <span>{i18n.t("moriSidebar.direct")}</span>
+                    <span>{i18n.t("moriSidebar.approve")}</span>
                   </SettingsButton>
                 </div>
               </div>
@@ -773,21 +765,13 @@ export function MoriOperatorApprovalsTab({
                         <span>{moriOperatorUiText("拒绝")}</span>
                       </SettingsButton>
                       <SettingsButton
-                        variant="secondary"
+                        variant="primary"
                         type="button"
                         disabled={isBusy || !selectedProject}
                         onClick={() => void handleResolveCard(card.id, "approve_review")}
                       >
-                        <span>{moriOperatorUiText("同意（完成后审草稿）")}</span>
-                      </SettingsButton>
-                      <SettingsButton
-                        variant="primary"
-                        type="button"
-                        disabled={isBusy || !selectedProject}
-                        onClick={() => void handleResolveCard(card.id, "approve_direct")}
-                      >
                         {isBusy ? <LoaderCircle size={13} className="spinning" /> : <CheckCircle2 size={13} />}
-                        <span>{moriOperatorUiText("同意并直发结果")}</span>
+                        <span>{moriOperatorUiText("同意（完成后审草稿）")}</span>
                       </SettingsButton>
                     </div>
                   </div>
