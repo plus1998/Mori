@@ -1,0 +1,65 @@
+.mori-activity-pending {
+  display:flex;flex-direction:column;gap:7px;min-width:0;
+  padding-bottom:9px;border-bottom:1px solid var(--border-subtle);
+}
+.mori-activity-pending-head {
+  display:flex;align-items:center;gap:7px;padding:2px 5px;
+  color:var(--text-primary);font-size:12.5px;
+}
+.mori-activity-pending-head strong {font-weight:650}
+.mori-activity-pending-count {
+  font-size:11px;background:color-mix(in srgb,var(--text-primary) 8%,transparent);
+  color:var(--text-secondary);border-radius:10px;padding:1px 7px;font-variant-numeric:tabular-nums;
+}
+.mori-activity-pending-refresh {
+  margin-left:auto;display:grid;place-items:center;width:25px;height:25px;
+  color:var(--text-muted);border:0;background:transparent;border-radius:6px;cursor:pointer;
+}
+.mori-activity-pending-refresh:hover:not(:disabled){background:var(--nav-hover);color:var(--text-primary)}
+.mori-activity-pending-list {display:grid;gap:3px;list-style:none;padding:0;margin:0;min-width:0}
+.mori-activity-pending-row {
+  border:0;background:color-mix(in srgb,var(--text-primary) 3%,transparent);color:var(--text-primary);
+  display:flex;align-items:center;gap:7px;min-width:0;width:100%;text-align:left;
+  padding:9px 7px;border-radius:8px;cursor:pointer;
+}
+.mori-activity-pending-row:hover,.mori-activity-pending-row:focus-visible{background:var(--nav-hover)}
+.mori-activity-pending-row>svg{flex:none;color:var(--text-muted)}
+.mori-activity-pending-row>svg.is-attention{color:#c17a31}
+.mori-activity-pending-copy {flex:1;min-width:0;display:grid;gap:4px}
+.mori-activity-pending-copy strong,.mori-activity-pending-copy small{
+  display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.mori-activity-pending-copy strong{font-size:12.5px;font-weight:600}
+.mori-activity-pending-copy small{font-size:11px;color:var(--text-muted)}
+.mori-activity-pending-label{
+  flex:none;font-size:10.5px;color:#b87327;background:rgba(245,158,11,.12);padding:3px 5px;border-radius:5px;white-space:nowrap;
+}
+.mori-activity-pending-label.is-muted {color:var(--text-muted);background:color-mix(in srgb,var(--text-primary) 6%,transparent)}
+.mori-activity-pending-note {color:var(--text-muted);margin:3px 5px;font-size:12px;line-height:1.45}
+.mori-pending-dialog{
+  box-sizing:border-box;width:min(570px,calc(100vw - 40px));max-height:min(750px,calc(100vh - 56px));
+  margin:auto;border:1px solid var(--border-subtle);border-radius:14px;padding:0;
+  background:var(--bg-main);color:var(--text-primary);box-shadow:0 24px 80px rgb(0 0 0 / 28%);overflow:hidden;
+}
+.mori-pending-dialog[open]{display:flex;flex-direction:column}
+.mori-pending-dialog::backdrop{background:rgb(0 0 0 / 38%)}
+.mori-pending-dialog-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 19px;border-bottom:1px solid var(--border-subtle)}
+.mori-pending-dialog-head h2{margin:0;font-size:16px;font-weight:600;overflow-wrap:anywhere}
+.mori-pending-dialog-head button{border:0;background:transparent;color:var(--text-muted);padding:6px;border-radius:7px;cursor:pointer}
+.mori-pending-dialog-head button:hover:not(:disabled){background:var(--nav-hover)}
+.mori-pending-dialog-body{overflow:auto;min-height:0;padding:17px 19px;line-height:1.5;font-size:13px}
+.mori-pending-context{display:grid;grid-template-columns:minmax(74px,auto) 1fr;gap:10px;padding:5px 0;overflow-wrap:anywhere}
+.mori-pending-context small{color:var(--text-muted);font-size:12px}
+.mori-pending-content{margin:12px 0}
+.mori-pending-content h4{font-weight:600;margin:0 0 6px;font-size:13px}
+.mori-pending-content pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:12px;border:1px solid var(--border-subtle);border-radius:9px;font:inherit;background:color-mix(in srgb,var(--text-primary) 3%,transparent)}
+.mori-pending-field{display:flex;flex-direction:column;gap:6px;margin:13px 0}
+.mori-pending-field>span{color:var(--text-muted);font-size:12px}
+.mori-pending-actions,.mori-pending-confirm{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px;margin-top:15px}
+.mori-pending-confirm{padding-top:12px;border-top:1px solid var(--border-subtle)}
+.mori-pending-confirm p,.mori-pending-confirm textarea{width:100%;margin:0}
+.mori-pending-warning,.mori-pending-notice,.mori-pending-note{
+  line-height:1.5;margin:12px 0;padding:9px 11px;border-radius:7px;overflow-wrap:anywhere;
+}
+.mori-pending-warning{color:var(--text-primary);background:rgba(245,158,11,.13)}
+.mori-pending-notice,.mori-pending-note{background:color-mix(in srgb,var(--text-primary) 5%,transparent);color:var(--text-secondary)}

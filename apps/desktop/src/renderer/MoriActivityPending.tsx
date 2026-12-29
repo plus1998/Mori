@@ -1,0 +1,348 @@
+import { useCallback,useEffect,useLayoutEffect,useRef,useState } from "react";
+import { createPortal } from "react-dom";
+import { AlertCircle,CheckCircle2,ChevronRight,ClipboardCheck,FileCheck2,Inbox,KeyRound,LoaderCircle,MessageCircle,RefreshCw,ShieldCheck,X } from "lucide-react";
+import type { MoriAssistantPendingInput } from "../shared/mori-assistant";
+import type { TopicActivityCommand,TopicActivityControl,TopicActivityItem,TopicActivityStage,TopicActivityView,TopicSidebarView } from "../shared/assistant-topic-activity";
+import type { PendingActivityApproval,PendingActivityApprovalCommand,PendingActivityApprovalResult,PendingActivityApprovalSnapshot } from "../shared/mori-activity-pending";
+import { SettingsButton,SettingsInput,SettingsSelect,SettingsTextarea } from "./components/SettingsControls";
+import { moriOperatorUiText as ui } from "./mori-ui-copy";
+import "./mori-activity-pending.css";
+
+type TopicPending={topicId:string;itemId:string;threadId?:string;topicTitle:string;title:string;stage:TopicActivityStage;platform?:string};
+type PendingRow={key:string;kind:"primary";input:MoriAssistantPendingInput;title:string;label:string;hint:string;rank:number}
+  | {key:string;kind:"approval";entry:PendingActivityApproval;title:string;label:string;hint:string;rank:number}
+  | {key:string;kind:"topic";topic:TopicPending;title:string;label:string;hint:string;rank:number};
+
+const stages:Partial<Record<TopicActivityStage,string>>={decision:"待确认",review:"待验收",blocked:"遇到阻碍",reconcile:"待核对",changes:"需要修订"};
+const natural=(text:string|undefined,fallback="")=>(text??"").replace(/\b(?:RC-\d+|W-\d{3,}|S-[a-f\d]{12}|(?:thr|topic|scope|wi|job|dispatch|smsg|action|reply|share|lease|prn|principal|iev|batch|exec|out|grant)_[a-f\d-]{12,})\b/gi,"").replace(/^\s*[：:·-]\s*|\s*[：:·-]\s*$/g,"").trim()||fallback;
+const projectName=(path:string|undefined,snapshot:PendingActivityApprovalSnapshot|undefined)=>
+  natural(snapshot?.projects.find(p=>p.projectPath===path)?.displayName ?? path?.split(/[\\/]/).filter(Boolean).at(-1),"未指定项目");
+function audience(snapshot:PendingActivityApprovalSnapshot|undefined,channelId:string,chatId:string,chatType:string,requester?:string){
+  const channel=natural(snapshot?.channelNames[channelId],"原飞书");
+  const room=natural(snapshot?.chatNames[channelId+":"+chatId],chatType==="direct"?natural(requester,"原私聊"):"原群聊（名称暂不可用）");
+  return channel+" · "+room;
+}
+function approvalCopy(entry:PendingActivityApproval,snapshot:PendingActivityApprovalSnapshot){
+  switch(entry.kind){
+    case "request": return {title:natural(entry.record.title,natural(entry.record.requesterName,"项目需求")),label:"待授权",hint:natural(entry.record.requesterName,"原请求人")+" · "+(entry.record.mode==="execute"?"项目执行":"只读排查"),rank:2};
+    case "draft": return {title:natural(entry.record.promptBrief,"回复草稿").slice(0,90),label:entry.actionable?"待审核回复":"待核对回执",
+      hint:audience(snapshot,entry.record.originChannelId,entry.record.originAddress.chatId,entry.record.originAddress.chatType),rank:entry.actionable?3:5};
+    case "document": return {title:natural(entry.record.title,"飞书文档"),label:"待确认写入",hint:entry.record.mode==="replace"?"覆盖文档":entry.record.mode==="append"?"追加内容":"新建文档",rank:2};
+    case "memory": return {title:natural(entry.record.title,"记忆提议"),label:"待确认记忆",hint:"记忆提议",rank:4};
+    case "share":return {title:natural(entry.record.itemName,"摘要分享"),label:entry.record.state==="ready"?"待确认分享":entry.record.state==="unknown"?"待核对回执":entry.record.state==="ambiguous"?"待澄清":"未能送达",
+      hint:natural(entry.record.sourceName)+" → "+natural(entry.record.targetName),rank:entry.actionable?2:5};
+  }
+}
+
+/** Pure, status-based ordering. Historical/queued/running/done rows never
+ * appear as a user's approval, nor do unknown facts become an authorization. */
+export function buildActivityPendingRows(snapshot:PendingActivityApprovalSnapshot|undefined,input:MoriAssistantPendingInput|undefined,view:TopicSidebarView|undefined):PendingRow[]{
+  const rows:PendingRow[]=[];
+  if(input)rows.push({key:"primary:"+input.id,kind:"primary",input,title:natural(input.title,"当前对话待处理"),
+    label:input.kind==="approval"?"待授权":input.kind==="vault_save"?"待确认保存":"待回答",hint:"当前主对话",rank:0});
+  if(snapshot)for(const entry of snapshot.approvals)rows.push({key:entry.kind+":"+entry.ref,kind:"approval",entry,...approvalCopy(entry,snapshot)});
+  for(const topic of view?.topics??[]){
+    if(!topic.open)continue;
+    const local=topic.sessions.find(s=>s.kind==="conversation"&&s.state==="current"&&(!s.platform||s.platform==="desktop"));
+    const external=topic.sessions.find(s=>s.kind==="conversation"&&s.state==="current"&&(s.platform==="feishu"||s.platform==="wechat"));
+    for(const item of topic.items){
+      const label=stages[item.stage];
+      if(!label)continue;
+      const target:TopicPending={topicId:topic.id,itemId:item.id,topicTitle:topic.title,title:item.title,stage:item.stage,
+        ...(local?{threadId:local.threadId}:external?.platform?{platform:external.platform}:{})};
+      rows.push({key:"topic:"+topic.id+":"+item.id,kind:"topic",topic:target,title:natural(item.title,"跟进事项"),
+        label,hint:natural(topic.title,"原话题")+(external&&!local?" · "+(external.platform==="feishu"?"飞书":"微信"):""),
+        rank:item.stage==="decision"?1:item.stage==="review"?3:5});
+    }
+  }
+  return rows.sort((a,b)=>a.rank-b.rank);
+}
+
+export function PendingActivityList({rows,loading,error,onSelect,onReload}:{
+  rows:PendingRow[];loading:boolean;error:boolean;onSelect:(row:PendingRow)=>void;onReload:()=>void;
+}){
+  if(!rows.length&&!loading&&!error)return null;
+  return <section className="mori-activity-pending" aria-label={ui("待处理")}>
+    <header className="mori-activity-pending-head">
+      <Inbox size={15} aria-hidden/><strong>{ui("待处理")}</strong>{rows.length>0&&<span className="mori-activity-pending-count">{rows.length}</span>}
+      <button type="button" title={ui("刷新")} aria-label={ui("刷新待处理事项")} disabled={loading} onClick={onReload}
+        className="mori-activity-pending-refresh"><RefreshCw size={13} className={loading?"spinning":""} aria-hidden/></button>
+    </header>
+    {error&&<p role="alert" className="mori-activity-pending-note">{ui("待处理状态暂不可读取，请刷新。")}</p>}
+    <ul className="mori-activity-pending-list">
+      {rows.map(row=>{
+        const Icon=row.kind==="primary"?(row.input.kind==="question"?MessageCircle:KeyRound):
+          row.kind==="approval"?(row.entry.kind==="document"?FileCheck2:row.entry.actionable?ShieldCheck:AlertCircle):
+          row.topic.stage==="decision"?MessageCircle:row.topic.stage==="review"?ClipboardCheck:AlertCircle;
+        return <li key={row.key}><button type="button" className="mori-activity-pending-row"
+          onClick={()=>onSelect(row)} aria-label={ui(row.label)+"："+row.title}>
+          <Icon size={15} aria-hidden className={row.rank>=5?"is-muted":"is-attention"}/>
+          <span className="mori-activity-pending-copy"><strong>{row.title}</strong><small>{row.hint}</small></span>
+          <span className={"mori-activity-pending-label"+(row.rank>=5?" is-muted":"")}>{ui(row.label)}</span>
+          <ChevronRight size={13} aria-hidden/>
+        </button></li>;
+      })}
+    </ul>
+    {loading&&!rows.length&&<p role="status" className="mori-activity-pending-note">{ui("正在读取待处理事项…")}</p>}
+  </section>;
+}
+const actualResult:Record<PendingActivityApprovalResult["state"],string>={
+  approved:"已批准，后续执行或写入状态仍以实际进展为准。",
+  rejected:"已拒绝。",sent:"已确认完成发送或写入。",discarded:"已放弃发送。",
+  unknown:"处理结果待核对，未确认完成。",failed:"未能确认成功送达或写入。",
+  submitted:"处理已提交，尚待实际结果确认。",
+};
+const visibility={"owner_only":"仅本人","project_shared":"项目内共享","external_safe":"可对外使用"};
+type ScopeAction=PendingActivityApprovalCommand;
+
+function PendingDialog({title,children,busy,onClose}:{title:string;children:React.ReactNode;busy:boolean;onClose:()=>void}){
+  const ref=useRef<HTMLDialogElement>(null);
+  useLayoutEffect(()=>{
+    const node=ref.current;node?.showModal();
+    return()=>{if(node?.open)node.close();};
+  },[]);
+  return createPortal(<dialog ref={ref} className="mori-pending-dialog" aria-label={title}
+    onCancel={e=>{e.preventDefault();if(!busy)onClose();}}>
+    <header className="mori-pending-dialog-head"><h2>{title}</h2>
+      <button type="button" disabled={busy} aria-label={ui("关闭")} onClick={onClose}><X size={18} aria-hidden/></button>
+    </header>
+    <div className="mori-pending-dialog-body">{children}</div>
+  </dialog>,document.body);
+}
+function ApprovalContent({entry,snapshot,stale,busy,onSubmit,notice}:{
+  entry:PendingActivityApproval;snapshot:PendingActivityApprovalSnapshot;stale:boolean;busy:boolean;
+  onSubmit:(command:ScopeAction)=>void;notice:string;
+}){
+  const [project,setProject]=useState(entry.kind==="request"&&snapshot.projects.some(p=>p.projectPath===entry.record.projectPath)?entry.record.projectPath:"");
+  const [note,setNote]=useState("");
+  const [draft,setDraft]=useState(entry.kind==="draft"?entry.record.resultSummary??"":"");
+  const [confirm,setConfirm]=useState<ScopeAction>();
+  const base={ref:entry.ref,token:entry.token};
+  const disabled=stale||busy||!entry.actionable||!!notice;
+  const button=(label:string,command:ScopeAction,primary=false,blocked=false)=>
+    <SettingsButton type="button" variant={primary?"primary":"secondary"} disabled={disabled||blocked} onClick={()=>setConfirm(command)}>{ui(label)}</SettingsButton>;
+  const context=(title:string,copy:string)=><div className="mori-pending-context"><small>{ui(title)}</small><span>{copy}</span></div>;
+  const body=(label:string,copy:string)=><section className="mori-pending-content"><h4>{ui(label)}</h4><pre>{copy||ui("暂无正文")}</pre></section>;
+  let content:React.ReactNode;
+  if(entry.kind==="request"){
+    const r=entry.record;
+    content=<>
+      {context("请求人",natural(r.requesterName,"原请求人"))}
+      {context("原会话",audience(snapshot,r.channelId,r.originAddress.chatId,r.originAddress.chatType,r.requesterName))}
+      {context("执行范围",r.mode==="execute"?ui("工程执行，需要后续审核结果"):ui("只读排查"))}
+      {body("原请求",r.rawMessage)}
+      <label className="mori-pending-field"><span>{ui("目标项目")}</span><SettingsSelect disabled={disabled||!!confirm} value={project} onChange={e=>setProject(e.target.value)}>
+        <option value="">{ui("请选择实际授权项目")}</option>{snapshot.projects.map(p=><option key={p.projectPath} value={p.projectPath}>{natural(p.displayName,projectName(p.projectPath,snapshot))}</option>)}
+      </SettingsSelect></label>
+      <label className="mori-pending-field"><span>{ui("说明（可选）")}</span><SettingsInput disabled={disabled||!!confirm} value={note} onChange={e=>setNote(e.target.value)}/></label>
+      {!confirm&&<div className="mori-pending-actions">
+        {button("拒绝请求",{...base,kind:"request",action:"reject",...(note.trim()?{note:note.trim()}:{})})}
+        {button("同意处理，结果需审核",{...base,kind:"request",action:"approve_review",projectPathOverride:project,...(note.trim()?{note:note.trim()}:{})},true,!project)}
+      </div>}
+    </>;
+  }else if(entry.kind==="draft"){
+    const r=entry.record;
+    content=<>{context("原回报地址",audience(snapshot,r.originChannelId,r.originAddress.chatId,r.originAddress.chatType))}
+      {context("项目",projectName(r.projectPath,snapshot))}
+      <label className="mori-pending-field"><span>{ui("将发送的完整回复")}</span><SettingsTextarea rows={7} value={draft} disabled={disabled||!!confirm} onChange={e=>setDraft(e.target.value)}/></label>
+      {!entry.actionable&&<p className="mori-pending-warning">{ui("原发送意图已提交，实际回执待核对。不得重复发送或当作未发送的草稿放弃。")}</p>}
+      {!confirm&&entry.actionable&&<div className="mori-pending-actions">
+        {button("放弃外发回复",{...base,kind:"draft",action:"discard"})}
+        {button("向原会话发送此回复",{...base,kind:"draft",action:"send",editedReplyText:draft},true,!draft.trim())}
+      </div>}
+    </>;
+  }else if(entry.kind==="memory"){
+    const r=entry.record;
+    content=<>{context("保存范围",ui(visibility[r.visibilityScope]))}{context("原因",r.reason)}
+      {r.sensitivityReason&&context("敏感内容说明",r.sensitivityReason)}
+      {body("将保存的记忆",r.content)}
+      {!confirm&&<div className="mori-pending-actions">
+        {button("不保存",{...base,kind:"memory",action:"reject"})}
+        {button("确认保存此记忆",{...base,kind:"memory",action:"approve"},true)}
+      </div>}</>;
+  }else if(entry.kind==="document"){
+    const r=entry.record;
+    content=<>{context("请求人",natural(snapshot.memberNames[r.requestedByPrincipalId],"原请求人"))}
+      {context("写入方式",ui(r.mode==="replace"?"覆盖文档":r.mode==="append"?"追加内容":"新建文档"))}
+      {context("可见范围",ui(visibility[r.visibilityScope]))}
+      {r.targetUrl&&context("原目标文档",r.targetUrl)}
+      {r.mode==="replace"&&<p className="mori-pending-warning">{ui("确认后会尝试覆盖原文档内容；原版本不匹配时不会写入。")}</p>}
+      {body("将写入的完整内容",r.markdownContent)}
+      {!confirm&&<div className="mori-pending-actions">
+        {button("拒绝写入",{...base,kind:"document",action:"reject"})}
+        {button("确认写入飞书",{...base,kind:"document",action:"approve"},true)}
+      </div>}</>;
+  }else{
+    const r=entry.record;
+    content=<>{context("来源群",r.sourceName+" · "+r.sourceTopicName)}
+      {context("接收群",r.targetName+(r.targetTopicName?" · "+r.targetTopicName:""))}
+      {body("双方批准的精确摘要",r.summary)}
+      <p className="mori-pending-note">{ui("只分享获准的原文，不附聊天记录、文件或额外链接。")}</p>
+      {!entry.actionable&&<p className="mori-pending-warning">{ui("原授权或送达状态待核对，不能自动再次发送。")}</p>}
+      {!confirm&&entry.actionable&&<div className="mori-pending-actions">{button("核对并分享此摘要",{...base,kind:"share",action:"share"},true)}</div>}
+    </>;
+  }
+  return <div aria-busy={busy}>
+    {content}
+    {confirm&&<div className="mori-pending-confirm">
+      <p>{ui("确认以上具体内容和范围后提交本次处理。")}</p>
+      <SettingsButton type="button" variant="secondary" disabled={busy} onClick={()=>setConfirm(undefined)}>{ui("返回")}</SettingsButton>
+      <SettingsButton type="button" variant="primary" disabled={disabled} onClick={()=>onSubmit(confirm)}>
+        {busy&&<LoaderCircle size={14} className="spinning"/>}{ui("确认")}
+      </SettingsButton>
+    </div>}
+    {stale&&!notice&&<p role="alert" className="mori-pending-warning">{ui("原记录或权限已改变，请关闭后重新打开最新内容。")}</p>}
+    {notice&&<p role="status" className="mori-pending-notice">{ui(notice)}</p>}
+  </div>;
+}
+
+const topicActionLabels:Partial<Record<TopicActivityControl,string>>={
+  approve:"仅允许此次操作",reject:"拒绝此次操作",answer:"提交回答",review:"确认验收通过",append:"补充要求",
+  revise:"修订事项目标",recover:"核对后恢复",resume:"继续事项",stop:"停止当前工作",cancel_future:"取消后续跟进",
+};
+function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:string;row:TopicPending;busy:boolean;onBusyChange:(b:boolean)=>void}){
+  const [data,setData]=useState<TopicActivityView>();
+  const [error,setError]=useState(""),[notice,setNotice]=useState("");
+  const [selection,setSelection]=useState<{action:TopicActivityControl;revision:number;specRevision:number;token?:string}>();
+  const [text,setText]=useState("");
+  const serial=useRef(0),inflight=useRef(false),attempt=useRef<{shape:string;commandId:string}|undefined>(undefined);
+  const live=useRef(true);
+  const reload=useCallback(async()=>{
+    if(!row.threadId)return;
+    const seq=++serial.current;
+    try {
+      const next=await window.eco?.moriAssistantSidebarTopicActivity(assistantId,row.threadId,row.topicId,row.itemId);
+      if(seq===serial.current){setData(next);setError(next?"":ui("原事项授权或状态已改变。"));}
+    }catch{
+      if(seq===serial.current){setData(undefined);setError(ui("原事项已处理、状态或权限已改变，请重新打开最新内容。"));}
+    }
+  },[assistantId,row.threadId,row.topicId,row.itemId]);
+  useEffect(()=>{
+    live.current=true;void reload();
+    const queue=()=>void reload();
+    const off=window.eco?.onMoriOperatorChanged?.(id=>{if(!id||id===assistantId)queue();});
+    const offA=window.eco?.onMoriAssistantsChanged?.(e=>{if(e.assistantId===assistantId)queue();});
+    const offC=window.eco?.onMoriAssistantChanged?.(queue);
+    window.addEventListener("focus",queue);
+    return()=>{live.current=false;++serial.current;off?.();offA?.();offC?.();window.removeEventListener("focus",queue);};
+  },[assistantId,reload]);
+  if(!row.threadId)return <div>
+    <p>{natural(row.topicTitle)} · {natural(row.title)}</p>
+    <p className="mori-pending-warning">{ui(row.platform==="feishu"?"请在原飞书会话处理此事项，不能借用本机身份代为授权。":
+      row.platform==="wechat"?"请在原微信会话处理此事项，不能借用本机身份代为授权。":"原可处理会话暂不可核验，保留事项待核对。")}</p>
+  </div>;
+  const item=data?.topics.find(t=>t.id===row.topicId)?.items.find(i=>i.id===row.itemId);
+  const available=(i:TopicActivityItem)=>i.actions.filter(a=>topicActionLabels[a]&&
+    (!["approve","reject","answer"].includes(a)||!!i.decision?.token));
+  const current=Boolean(item&&selection&&available(item).includes(selection.action)&&
+    item.revision===selection.revision&&item.specRevision===selection.specRevision&&
+    (!["approve","reject","answer"].includes(selection.action)||item.decision?.token===selection.token));
+  const needsText=selection&&["answer","append","revise","recover"].includes(selection.action);
+  const submit=async()=>{
+    if(!item||!selection||!current||!row.threadId||inflight.current||!window.eco)return;
+    inflight.current=true;onBusyChange(true);setNotice("");setError("");
+    const args:Omit<TopicActivityCommand,"commandId">={threadId:row.threadId,topicId:row.topicId,itemId:row.itemId,action:selection.action,
+      expectedRevision:selection.revision,expectedSpecRevision:selection.specRevision,
+      ...(selection.token?{decisionToken:selection.token}:{}),...(needsText&&text.trim()?{text:text.trim()}:{})};
+    const shape=JSON.stringify(args);
+    if(!attempt.current||attempt.current.shape!==shape)attempt.current={shape,commandId:crypto.randomUUID()};
+    try{
+      await window.eco.moriAssistantActOnSidebarTopicItem(assistantId,{...args,commandId:attempt.current.commandId});
+      attempt.current=undefined;
+      if(live.current){setNotice(ui("已提交处理，请以实际更新后的事项状态为准。"));setSelection(undefined);setText("");}
+    }catch{if(live.current)setNotice(ui("处理未获确认，请核对最新事项，勿重复猜测。"));}
+    finally{inflight.current=false;if(live.current){onBusyChange(false);await reload();}}
+  };
+  return <>
+    {item?<>
+      <div className="mori-pending-context"><small>{ui("原话题")}</small><span>{natural(row.topicTitle)}</span></div>
+      <p><strong>{ui(stages[item.stage]??"事项状态已改变")}</strong></p>
+      {item.objective&&<p>{item.objective}</p>}{item.progress&&<p>{item.progress}</p>}
+      {item.decision&&<section className="mori-pending-content"><h4>{item.decision.prompt}</h4>{item.decision.detail&&<pre>{item.decision.detail}</pre>}</section>}
+      {item.result&&<section className="mori-pending-content"><h4>{ui("实际结果")}</h4><pre>{item.result}</pre></section>}
+      {item.files?.length? <details><summary>{ui("关联文件")} ({item.files.length})</summary>{item.files.map((f,i)=><p key={i}>{f}</p>)}</details>:null}
+      {item.timeline.length>0&&<details><summary>{ui("进展记录")} ({item.timeline.length})</summary>{item.timeline.map((x,i)=><p key={i}>{x.summary}</p>)}</details>}
+      {!selection&&<div className="mori-pending-actions">{available(item).map(a=><SettingsButton key={a} type="button" disabled={busy}
+        variant={["approve","answer","review"].includes(a)?"primary":"secondary"}
+        onClick={()=>{setNotice("");setSelection({action:a,revision:item.revision,specRevision:item.specRevision,
+          ...(["approve","reject","answer"].includes(a)&&item.decision?{token:item.decision.token}:{})});setText(a==="revise"?item.objective:"");}}>{ui(topicActionLabels[a]!)}</SettingsButton>)}</div>}
+      {selection&&<div className="mori-pending-confirm">
+        <p>{ui(topicActionLabels[selection.action]!)}</p>
+        {needsText&&<SettingsTextarea rows={3} value={text} disabled={!current||busy} onChange={e=>setText(e.target.value)}/>}
+        {!current&&<p role="alert">{ui("事项已更新，请重新选择操作。")}</p>}
+        <SettingsButton type="button" variant="secondary" disabled={busy} onClick={()=>{setSelection(undefined);setText("");}}>{ui("返回")}</SettingsButton>
+        <SettingsButton type="button" variant="primary" disabled={!current||busy||(!!needsText&&selection.action!=="recover"&&!text.trim())}
+          onClick={()=>void submit()}>{ui("确认")}</SettingsButton>
+      </div>}
+    </>:!error&&!notice?<p role="status">{ui("正在读取原事项…")}</p>:null}
+    {error&&<p role="alert" className="mori-pending-warning">{error}</p>}
+    {notice&&<p role="status" className="mori-pending-notice">{notice}</p>}
+  </>;
+}
+
+export interface MoriActivityPendingProps {
+  assistantId:string;
+  pendingInput?:MoriAssistantPendingInput|undefined;
+  currentThreadId?:string|undefined;
+  view?:TopicSidebarView|undefined;
+  onOpenPrimaryPending:()=>void;
+}
+/** Re-key by selected assistant so stale asynchronous results and modal actions
+ * cannot migrate to a different assistant. This component never selects a thread. */
+export function MoriActivityPending(props:MoriActivityPendingProps){
+  return <ActivityPendingScope key={props.assistantId} {...props}/>;
+}
+function ActivityPendingScope({assistantId,pendingInput,view,onOpenPrimaryPending}:MoriActivityPendingProps){
+  const [snapshot,setSnapshot]=useState<PendingActivityApprovalSnapshot>();
+  const [loading,setLoading]=useState(true),[error,setError]=useState(false);
+  const [selected,setSelected]=useState<Exclude<PendingRow,{kind:"primary"}>>();
+  const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+  const request=useRef(0),live=useRef(true),inflight=useRef(false);
+  const reload=useCallback(async()=>{
+    const seq=++request.current;setLoading(true);
+    try{
+      if(!window.eco)throw Error("unavailable");
+      const data=await window.eco.moriAssistantPendingActivityApprovals(assistantId);
+      if(live.current&&seq===request.current){setSnapshot(data);setError(false);}
+    }catch{if(live.current&&seq===request.current){setSnapshot(undefined);setError(true);}}
+    finally{if(live.current&&seq===request.current)setLoading(false);}
+  },[assistantId]);
+  useEffect(()=>{
+    live.current=true;let timer:number|undefined;
+    const queue=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>void reload(),180);};
+    void reload();
+    const off=window.eco?.onMoriOperatorChanged?.(id=>{if(!id||id===assistantId)queue();});
+    window.addEventListener("focus",queue);
+    return()=>{live.current=false;++request.current;window.clearTimeout(timer);off?.();window.removeEventListener("focus",queue);};
+  },[assistantId,reload]);
+  const rows=buildActivityPendingRows(snapshot,pendingInput,view);
+  const choose=(row:PendingRow)=>{
+    if(row.kind==="primary"){onOpenPrimaryPending();return;}
+    setNotice("");setSelected(row);
+  };
+  const close=()=>{if(!busy){setSelected(undefined);setNotice("");}};
+  const action=async(command:ScopeAction)=>{
+    if(!selected||selected.kind!=="approval"||!snapshot||inflight.current||
+      !snapshot.approvals.some(a=>a.kind===selected.entry.kind&&a.ref===selected.entry.ref&&a.token===selected.entry.token&&a.actionable))return;
+    inflight.current=true;setBusy(true);setNotice("");
+    try{
+      if(!window.eco)throw Error("unavailable");
+      const result=await window.eco.moriAssistantResolvePendingActivityApproval(assistantId,command);
+      if(live.current)setNotice(actualResult[result.state]);
+    }catch{if(live.current)setNotice("处理结果未获确认，请查看最新状态，勿重复操作。");}
+    finally{inflight.current=false;if(live.current){setBusy(false);await reload();}}
+  };
+  const selectedApproval=selected?.kind==="approval"?selected.entry:undefined;
+  const stale=Boolean(selectedApproval&&!snapshot?.approvals.some(r=>r.kind===selectedApproval.kind&&r.ref===selectedApproval.ref&&r.token===selectedApproval.token));
+  const initialSnapshot=useRef<PendingActivityApprovalSnapshot|undefined>(undefined);
+  if(selectedApproval&&!initialSnapshot.current)initialSnapshot.current=snapshot;
+  if(!selected)initialSnapshot.current=undefined;
+  return <>
+    <PendingActivityList rows={rows} loading={loading} error={error} onSelect={choose} onReload={()=>void reload()}/>
+    {selected&&<PendingDialog title={selected.title} busy={busy} onClose={close}>
+      {selected.kind==="approval"&&initialSnapshot.current&&<ApprovalContent key={selected.key+selected.entry.token}
+        entry={selected.entry} snapshot={initialSnapshot.current} stale={stale||error} busy={busy} notice={notice} onSubmit={action}/>}
+      {selected.kind==="topic"&&<TopicPendingContent assistantId={assistantId} row={selected.topic} busy={busy} onBusyChange={setBusy}/>}
+    </PendingDialog>}
+  </>;
+}

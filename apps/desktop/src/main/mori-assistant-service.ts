@@ -4513,9 +4513,20 @@ export class MoriAssistantService {
     return this.desktopAuthority(threadId);
   }
 
-  getDesktopTopicAuthority(threadId:string): TopicAuthority | undefined {
-    if (this.store.state.currentThreadId!==threadId || !this.topicStore?.getTopicScopeForThread(threadId)) return;
-    return this.existingDesktopTopicAuthority(threadId);
+  getDesktopTopicAuthority(threadId:string,allowSidebar=false): TopicAuthority | undefined {
+    const store=this.topicStore;
+    if ((!allowSidebar&&this.store.state.currentThreadId!==threadId) || !store?.getTopicScopeForThread(threadId)) return;
+    const auth=this.existingDesktopTopicAuthority(threadId);
+    if(!auth||!allowSidebar)return auth;
+    // The trusted owner-desktop sidebar may address another exact current
+    // local Topic binding without selecting it. Historical/native IM sessions
+    // and stale grants never become a new owner authorization.
+    const binding=store.topicSessionByThread(threadId);
+    const current=binding&&store.currentSession(binding.topicId,auth);
+    if(!binding||binding.state!=="current"||current?.threadId!==threadId||
+      binding.principalId!==auth.principalId||binding.authorityVersion!==auth.authorityVersion||
+      binding.contextFingerprint!==auth.contextFingerprint)return;
+    return auth;
   }
 
   /** A read-only proof from a genuine local session; never mint/refresh any grant while browsing. */
@@ -5233,8 +5244,9 @@ export class MoriAssistantService {
       sourceKey,actionKey,from:{kind:"assistant",id:item.topicId},to:{kind:"subtask",id:task.taskId},operation,revision:item.specRevision,body:body.trim()|| (operation==="cancel"?"停止此事项的当前执行":decision==="approve"?"允许操作":decision==="reject"?"拒绝操作":"继续此事项"),delivery:"steer",
       payload:{auth,topicId:item.topicId,runId:task.runId,...(questionId?{questionId}:{}),...(decision?{decision}:{})}});
   }
-  getDesktopWorkItemControls(threadId:string,topicId:string,itemId:string):TopicActivityRuntimeFacts {
-    const auth=this.getDesktopTopicAuthority(threadId);
+  getDesktopWorkItemControls(threadId:string,topicId:string,itemId:string,allowSidebar=false):TopicActivityRuntimeFacts {
+    const auth=this.getDesktopTopicAuthority(threadId,allowSidebar);
+    if(allowSidebar&&this.topicStore?.topicSessionByThread(threadId)?.topicId!==topicId)return {actions:[]};
     return auth?this.readDesktopWorkItemRuntime(auth,topicId,itemId):{actions:[]};
   }
   private readDesktopWorkItemRuntime(auth:TopicAuthority,topicId:string,itemId:string):TopicActivityRuntimeFacts {
@@ -5269,8 +5281,10 @@ export class MoriAssistantService {
   private workerDecisionToken(task:Readonly<WorkerTask>,auth:TopicAuthority):string {
     return createHash("sha256").update(JSON.stringify([this.topicPermissionKey(auth),task.taskId,task.runId,task.questionId])).digest("hex");
   }
-  async controlWorkItem(command:TopicActivityCommand):Promise<unknown> {
-    const auth=this.getDesktopTopicAuthority(command.threadId);
+  async controlWorkItem(command:TopicActivityCommand,allowSidebar=false):Promise<unknown> {
+    const auth=this.getDesktopTopicAuthority(command.threadId,allowSidebar);
+    if(allowSidebar&&this.topicStore?.topicSessionByThread(command.threadId)?.topicId!==command.topicId)
+      throw new Error("原事项或会话绑定已变化。");
     if(!auth)throw new Error("当前会话无此事项权限。");
     let item=this.topicItem(command.topicId,command.itemId,auth);
     const store=this.topicStore!,sourceKey="desktop:"+command.commandId;
@@ -5281,7 +5295,7 @@ export class MoriAssistantService {
     const task=this.subtasks.workersForItem(item.id).find(t=>this.workerMatches(t,auth,item.topicId,item.id));
     const project=task?undefined:this.projectForItem(item,auth);
     const session=task||project?undefined:store.currentSession(item.topicId,auth);
-    const facts=this.getDesktopWorkItemControls(command.threadId,item.topicId,item.id);
+    const facts=this.getDesktopWorkItemControls(command.threadId,item.topicId,item.id,allowSidebar);
     if(!prior && !facts.actions.includes(command.action))throw new Error("当前执行状态不支持此操作。");
     if(command.action==="review"){
       const evidence=this.topicStore!.readExecutionFacts(item.id,item.topicId,auth).filter(f=>f.state==="succeeded"&&f.specRevision===item.specRevision);

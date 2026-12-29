@@ -1727,3 +1727,101 @@ test("owner work group message feed projects only live-authorized original group
     expect((await view()).messages).toEqual([]);
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
+
+test("owner activity pending IPC opens and processes an exact non-selected desktop item without changing main, denies stale/external/forged scope",async()=>{
+  const dataDir=makeTempDir("mori-pending-owner-ipc-");
+  const handlers=new Map<string,(e:unknown,...args:unknown[])=>unknown>(),owner={owner:true};
+  const {manager}=createTestManager(dataDir,new Map(),{},false,{
+    isOwnerDesktopFrame:e=>e===owner,
+    ipcMain:{handle:(k,cb)=>{handlers.set(k,cb)},removeHandler:k=>{handlers.delete(k)}},
+  });
+  try{
+    await manager.initialize();
+    const inst=manager.requireInstance(PERSONAL_ASSISTANT_ID),service=inst.service,store=inst.operator.store.topics;
+    Object.assign(service.settings,{enabled:true});
+    const M=(await import("../src/shared/mori-assistant")).MORI_ASSISTANT_CHANNELS;
+    const read=handlers.get(M.sidebarTopicActivity)!,act=handlers.get(M.actOnSidebarTopicItem)!;
+    const oldRead=handlers.get(M.topicActivity)!,oldAct=handlers.get(M.actOnTopicItem)!;
+    const make=async(title:string)=>{
+      const threadId="thr_"+crypto.randomUUID(),now=new Date().toISOString();
+      service["deps"].conversations.saveThread({id:threadId,title,prompt:"",workspacePath:dataDir,status:"idle",message:"",createdAt:now,updatedAt:now,coreKind:"codex"});
+      service.store.state.sessions.unshift({threadId,title,createdAt:now});
+      const auth=service.resolveDesktopTopicAuthorityForMigration(threadId)!;
+      const topic=store.createTopic({scopeId:auth.scopeId,title,auth});
+      store.bindSession({topicId:topic.id,threadId,auth});
+      const item=inst.operator.store.createTopicWorkItem({topicId:topic.id,title:title+" 核对",objective:"核对真实结果",auth,sourceKey:"source-"+threadId,actionKey:"create"});
+      store.registerExecution({itemId:item.id,topicId:topic.id,executionKey:"exec-"+threadId,specRevision:item.specRevision,attempt:"actual-attempt",auth,execution:{key:"exec-"+threadId,status:"queued"}});
+      store.recordExecution({itemId:item.id,topicId:topic.id,executionKey:"exec-"+threadId,specRevision:item.specRevision,attempt:"actual-attempt",auth,state:"succeeded",receipt:{status:"completed",result:"实际核对通过"}});
+      return {threadId,auth,topic,item};
+    };
+    const a=await make("待验收事项"),b=await make("主对话");
+    await service.selectSession(b.threadId);
+    const at=await read(owner,inst.id,a.threadId,a.topic.id,a.item.id) as import("../src/shared/assistant-topic-activity").TopicActivityView;
+    expect(at.topics).toHaveLength(1);
+    const current=at.topics[0]!.items[0]!;
+    expect(current).toMatchObject({id:a.item.id,title:"待验收事项 核对",stage:"review"});
+    expect(current.actions).toContain("review");
+    expect(service.store.state.currentThreadId).toBe(b.threadId);
+    expect(await oldRead(owner,inst.id,a.threadId)).toEqual({topics:[]});
+    const command={threadId:a.threadId,topicId:a.topic.id,itemId:a.item.id,
+      expectedRevision:current.revision,expectedSpecRevision:current.specRevision,commandId:"human-confirmed-review",action:"review"};
+    await expect(Promise.resolve(read({},inst.id,a.threadId,a.topic.id,a.item.id))).rejects.toThrow("主窗口");
+    await expect(Promise.resolve(act({},inst.id,command))).rejects.toThrow("主窗口");
+    await expect(Promise.resolve(read(owner,inst.id,b.threadId,a.topic.id,a.item.id))).rejects.toThrow("原事项授权");
+    await expect(Promise.resolve(oldAct(owner,inst.id,command))).rejects.toThrow("当前对话");
+    await expect(Promise.resolve(act(owner,inst.id,{...command,action:"approve",decisionToken:"invented"}))).rejects.toThrow(/状态|审批/);
+    await expect(Promise.resolve(act(owner,inst.id,{...command,expectedRevision:current.revision+1}))).rejects.toThrow(/更新/);
+    expect(store.getCurrentWorkItem(a.item.id,a.auth)?.businessState).toBe("awaiting_review");
+    await act(owner,inst.id,command);
+    expect(store.getCurrentWorkItem(a.item.id,a.auth)?.businessState).toBe("accepted");
+    expect(service.store.state.currentThreadId).toBe(b.threadId);
+    await expect(Promise.resolve(act(owner,inst.id,command))).rejects.toThrow("原事项授权");
+    const stale=await make("授权变化事项");
+    const staleView=await read(owner,inst.id,stale.threadId,stale.topic.id,stale.item.id) as import("../src/shared/assistant-topic-activity").TopicActivityView;
+    const seen=staleView.topics[0]!.items[0]!;
+    store.revokeScopePrincipal(stale.auth.scopeId,stale.auth.principalId);
+    await expect(Promise.resolve(act(owner,inst.id,{threadId:stale.threadId,topicId:stale.topic.id,itemId:stale.item.id,
+      expectedRevision:seen.revision,expectedSpecRevision:seen.specRevision,commandId:"stale-review",action:"review"}))).rejects.toThrow("原事项授权");
+
+    // The same active-owner check, exact pending record and token apply to
+    // real operator approvals, not just Topic controls.
+    const pending=handlers.get(M.pendingActivityApprovals)!,resolve=handlers.get(M.resolvePendingActivityApproval)!;
+    const seed=(target:typeof inst,content:string)=>target.operator.store.saveMemoryProposal({
+      id:"same-proposal-id",type:"fact",visibilityScope:"owner_only",title:"需要确认记忆",content,importance:.5,pinned:false,
+      proposalKind:"ordinary",reason:"待用户决定",status:"pending_owner",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()});
+    seed(inst,"仅此助理的待确认内容");
+    const approvals=await pending(owner,inst.id) as import("../src/shared/mori-activity-pending").PendingActivityApprovalSnapshot;
+    const proposal=approvals.approvals.find(x=>x.kind==="memory")!;
+    expect(proposal.kind).toBe("memory");
+    await expect(Promise.resolve(resolve({},inst.id,{kind:"memory",ref:proposal.ref,token:proposal.token,action:"reject"}))).rejects.toThrow("主窗口");
+    const other=await manager.createWorkAssistant({name:"另一助理",roleTitle:"测试"}),otherInst=manager.requireInstance(other.id);
+    seed(otherInst,"不同助理的内容");
+    manager.registry.setActiveAssistantId(inst.id);
+    await expect(Promise.resolve(pending(owner,other.id))).rejects.toThrow("当前助理");
+    await expect(Promise.resolve(resolve(owner,other.id,{kind:"memory",ref:proposal.ref,token:proposal.token,action:"reject"}))).rejects.toThrow("当前助理");
+    manager.registry.setActiveAssistantId(other.id);
+    await expect(Promise.resolve(resolve(owner,other.id,{kind:"memory",ref:proposal.ref,token:proposal.token,action:"reject"}))).rejects.toThrow("已变化");
+    manager.registry.setActiveAssistantId(inst.id);
+    await expect(Promise.resolve(resolve(owner,inst.id,{kind:"memory",ref:proposal.ref,token:proposal.token,action:"reject",recipient:"forged"}))).rejects.toThrow("参数无效");
+    expect(await resolve(owner,inst.id,{kind:"memory",ref:proposal.ref,token:proposal.token,action:"reject"})).toEqual({state:"rejected"});
+    expect((await pending(owner,inst.id) as typeof approvals).approvals).toHaveLength(0);
+    await expect(Promise.resolve(resolve(owner,inst.id,{kind:"memory",ref:proposal.ref,token:proposal.token,action:"reject"}))).rejects.toThrow("已经处理");
+    expect(otherInst.operator.store.getMemoryProposal("same-proposal-id")?.status).toBe("pending_owner");
+    expect(service.store.state.currentThreadId).toBe(b.threadId);
+
+    const external=await service.resolveOrCreateImSession("feishu:fixture-external","原飞书对话","feishu");
+    const channelId=inst.operator.defaultFeishuChannelId;
+    const principal=await configureVerifiedTestOwner(inst.operator,"fixture-external","fixture-owner");
+    const msg:NormalizedInboundMessage={channelId,platform:"feishu",platformEventId:"external-event",platformMessageId:"external-msg",
+      senderType:"user",senderPlatformId:"fixture-owner",mentionedBot:true,text:"原飞书任务",attachments:[],occurredAt:new Date().toISOString(),rawMeta:{},
+      address:{channelId,platform:"feishu",chatType:"direct",chatId:"fixture-external",threadKey:"main",replyToMessageId:"external-msg"}};
+    const externalAuth=inst.operator.topicAuthority(msg,principal);
+    const externalTopic=store.createTopic({scopeId:externalAuth.scopeId,title:"原飞书待处理",auth:externalAuth});
+    store.bindSession({topicId:externalTopic.id,threadId:external,auth:externalAuth});
+    const extItem=inst.operator.store.createTopicWorkItem({topicId:externalTopic.id,title:"飞书任务",objective:"检查原会话",auth:externalAuth,sourceKey:"external-root",actionKey:"item"});
+    store.registerExecution({executionKey:"ext-fact",itemId:extItem.id,topicId:externalTopic.id,specRevision:1,attempt:"one",auth:externalAuth,execution:{key:"ext-fact",status:"queued"}});
+    store.recordExecution({executionKey:"ext-fact",itemId:extItem.id,topicId:externalTopic.id,specRevision:1,attempt:"one",auth:externalAuth,state:"succeeded",receipt:{status:"completed"}});
+    await expect(Promise.resolve(read(owner,inst.id,external,externalTopic.id,extItem.id))).rejects.toThrow("原事项授权");
+    expect(service.store.state.currentThreadId).toBe(b.threadId);
+  }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
+});

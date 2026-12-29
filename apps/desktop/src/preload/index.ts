@@ -465,6 +465,18 @@ const api = {
   moriAssistantOpenTopicSidebarSession(assistantId:string,threadId:string,kind:"project"):Promise<void>{
     return ipcRenderer.invoke(MORI.openTopicSidebarSession,assistantId,threadId,kind);
   },
+  moriAssistantSidebarTopicActivity(assistantId:string,threadId:string,topicId:string,itemId:string):Promise<import("../shared/assistant-topic-activity").TopicActivityView>{
+    return ipcRenderer.invoke(MORI.sidebarTopicActivity,assistantId,threadId,topicId,itemId);
+  },
+  moriAssistantActOnSidebarTopicItem(assistantId:string,input:import("../shared/assistant-topic-activity").TopicActivityCommand):Promise<void>{
+    return ipcRenderer.invoke(MORI.actOnSidebarTopicItem,assistantId,input);
+  },
+  moriAssistantPendingActivityApprovals(assistantId:string):Promise<import("../shared/mori-activity-pending").PendingActivityApprovalSnapshot>{
+    return ipcRenderer.invoke(MORI.pendingActivityApprovals,assistantId);
+  },
+  moriAssistantResolvePendingActivityApproval(assistantId:string,input:import("../shared/mori-activity-pending").PendingActivityApprovalCommand):Promise<import("../shared/mori-activity-pending").PendingActivityApprovalResult>{
+    return ipcRenderer.invoke(MORI.resolvePendingActivityApproval,assistantId,input);
+  },
   moriAssistantTopicActivity(assistantId: string, threadId: string): Promise<import("../shared/assistant-topic-activity").TopicActivityView> {
     return ipcRenderer.invoke(MORI.topicActivity, assistantId, threadId);
   },

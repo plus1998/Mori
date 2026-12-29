@@ -13,9 +13,9 @@ import type { OperatorStore } from "./operator-store";
 
 /** Only the authenticated desktop host resolves authority. No IPC or model may supply one. */
 interface ActivityRuntime {
-  getDesktopTopicAuthority(threadId: string): TopicAuthority | undefined;
-  getDesktopWorkItemControls(threadId: string, topicId: string, itemId: string): TopicActivityRuntimeFacts;
-  controlWorkItem(command: TopicActivityCommand): Promise<unknown>;
+  getDesktopTopicAuthority(threadId: string,allowSidebar?:boolean): TopicAuthority | undefined;
+  getDesktopWorkItemControls(threadId: string, topicId: string, itemId: string,allowSidebar?:boolean): TopicActivityRuntimeFacts;
+  controlWorkItem(command: TopicActivityCommand,allowSidebar?:boolean): Promise<unknown>;
 }
 
 export function workActivityStage(
@@ -110,10 +110,19 @@ export function listTopicActivity(
   store: OperatorStore,
   service: ActivityRuntime,
   threadId: string,
+  exactSidebarItem?:{topicId:string;itemId:string},
 ): TopicActivityView {
-  const auth = service.getDesktopTopicAuthority(threadId);
-  if (!auth) return { topics: [] };
-  const catalog = store.topics.catalog(auth.scopeId, auth);
+  const allowSidebar=!!exactSidebarItem;
+  const auth = service.getDesktopTopicAuthority(threadId,allowSidebar);
+  if (!auth) {
+    if(allowSidebar)throw Error("原事项授权已改变，请重新打开。");
+    return {topics:[]};
+  }
+  const all=store.topics.catalog(auth.scopeId, auth);
+  const catalog=exactSidebarItem?all.filter(e=>e.topic.id===exactSidebarItem.topicId).map(e=>({
+    topic:e.topic,items:e.items.filter(item=>item.id===exactSidebarItem.itemId&&store.topics.canReadWorkItemEvidence(item.id,e.topic.id,auth))
+  })).filter(e=>e.items.length):all;
+  if(allowSidebar&&!catalog.length)throw Error("原事项授权已改变，请重新打开。");
   return {
     topics: catalog.map(({ topic, items }) => ({
       id: topic.id,
@@ -131,7 +140,7 @@ export function listTopicActivity(
           .readExecutionFacts(item.id, topic.id, auth)
           .filter((f) => f.specRevision === item.specRevision && !f.superseded)
           .map((f) => f.state);
-        const runtime = service.getDesktopWorkItemControls(threadId, topic.id, item.id);
+        const runtime = service.getDesktopWorkItemControls(threadId, topic.id, item.id,allowSidebar);
         const reviewed = store.topics.readReviewResult(item.id, topic.id, auth);
         const row = activityItem(item, facts, reviewed ? { ...runtime, result: reviewed } : runtime, detail);
         const candidates =
@@ -146,7 +155,7 @@ export function listTopicActivity(
                 )
                 .map((e) => e.topic.id)
             : [];
-        if (candidates.length) {
+        if (!allowSidebar&&candidates.length) {
           row.actions.push("move");
           row.moveTargets = candidates;
         }
@@ -161,9 +170,10 @@ export async function actOnTopicItem(
   store: OperatorStore,
   service: ActivityRuntime,
   value: unknown,
+  allowSidebar=false,
 ): Promise<void> {
   const command = validateTopicActivityCommand(value);
-  const auth = service.getDesktopTopicAuthority(command.threadId);
+  const auth = service.getDesktopTopicAuthority(command.threadId,allowSidebar);
   if (!auth) throw new Error("当前对话已改变，请重新打开事项。");
   const base = {
     itemId: command.itemId,
@@ -176,6 +186,7 @@ export async function actOnTopicItem(
   };
   // Both methods are scoped, atomic and idempotent, including a receipt after the original move.
   if (command.action === "move") {
+    if(allowSidebar)throw Error("此待处理入口不更改话题归属。");
     if (
       !(
         store.topics.canReadWorkItemEvidence(command.itemId, command.topicId, auth) ||
@@ -194,14 +205,14 @@ export async function actOnTopicItem(
     store.topics.cancelFutureFollowUp(base);
     return;
   }
-  const runtime = service.getDesktopWorkItemControls(command.threadId, command.topicId, command.itemId);
+  const runtime = service.getDesktopWorkItemControls(command.threadId, command.topicId, command.itemId,allowSidebar);
   if (!runtime.actions.includes(command.action)) throw new Error("事项状态已改变，请查看最新进度。");
   if (
     ["approve", "reject", "answer"].includes(command.action) &&
     runtime.decision?.token !== command.decisionToken
   )
     throw new Error("原问题或审批已失效。");
-  await service.controlWorkItem(command);
+  await service.controlWorkItem(command,allowSidebar);
 }
 
 /** Re-resolve the exact native binding for each write, then use the same original desktop CAS and bus.

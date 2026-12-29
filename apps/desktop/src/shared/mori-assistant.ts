@@ -267,6 +267,10 @@ export const MORI_ASSISTANT_CHANNELS = {
   followUpPause: "mori-assistant:follow-up-pause",
   topicActivity: "mori-assistant:topic-activity",
   topicSidebar: "mori-assistant:topic-sidebar",
+  sidebarTopicActivity: "mori-assistant:sidebar-topic-activity",
+  actOnSidebarTopicItem: "mori-assistant:act-on-sidebar-topic-item",
+  pendingActivityApprovals: "mori-assistant:pending-activity-approvals",
+  resolvePendingActivityApproval: "mori-assistant:resolve-pending-activity-approval",
   openTopicSidebarSession: "mori-assistant:open-topic-sidebar-session", // explicit project navigation only
   readTopicSidebarHistory: "mori-assistant:read-topic-sidebar-history",
   projectTopicGoal: "mori-assistant:project-topic-goal",

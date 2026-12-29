@@ -1,5 +1,7 @@
 import { currentAssistantSettingsInput } from "./mori-retired-settings";
 import { readQueueControl, readQueueEdit, readQueueReorder } from "../shared/mori-queue-control";
+import {loadActivityApprovals,resolveActivityApproval} from "./mori-activity-pending";
+import {validateTopicActivityCommand} from "../shared/assistant-topic-activity";
 import { actOnTopicItem, listTopicActivity, reviseBoundProjectGoal } from "./mori-topic-activity";
 import { MoriCollaborationCoordinator, type MoriCollaborationRequest, type MoriCollaborationBus } from "./mori-collaboration";
 import { knowledgeLines } from "./operator-knowledge-service";
@@ -1714,6 +1716,42 @@ export class MoriAssistantManager {
       this.personalHost?.windows?.hidePanel();
       await this.deps.createBaseAssistantDeps().openThread(threadId);
     },true);
+    // Only the active assistant in the authenticated main desktop frame can
+    // read/act on its exact current local Topic pending item without switching
+    // the canonical conversation selection.
+    const activePendingTarget=(id:unknown,threadId:unknown,topicId:unknown,itemId:unknown)=>{
+      if(typeof id!=="string"||!id||id!==this.registry.getActiveAssistantId()||
+        typeof threadId!=="string"||!threadId||threadId.length>256||
+        typeof topicId!=="string"||!topicId||topicId.length>256||
+        typeof itemId!=="string"||!itemId||itemId.length>256)throw Error("原事项授权已改变，请重新打开。");
+      const inst=this.requireInstance(id);
+      const view=inst.service.desktopTopicSidebar(id===PERSONAL_ASSISTANT_ID?this.personalHost?.wechat.currentTopicPairingKey():undefined);
+      const topic=view.topics.find(t=>t.id===topicId&&t.open);
+      const row=topic?.items.find(i=>i.id===itemId&&["decision","review","blocked","reconcile","changes"].includes(i.stage));
+      const session=topic?.sessions.find(s=>s.threadId===threadId&&s.kind==="conversation"&&s.state==="current"&&
+        (!s.platform||s.platform==="desktop"));
+      if(!row||!session||!inst.service.getDesktopTopicAuthority(threadId,true))throw Error("原事项授权已改变，请重新打开。");
+      return {inst,threadId,topicId,itemId};
+    };
+    this.handle(M.sidebarTopicActivity,(id,threadId,topicId,itemId)=>{
+      const t=activePendingTarget(id,threadId,topicId,itemId);
+      return listTopicActivity(t.inst.operator.store,t.inst.service,t.threadId,{topicId:t.topicId,itemId:t.itemId});
+    },true);
+    this.handle(M.actOnSidebarTopicItem,async(id,value)=>{
+      const command=validateTopicActivityCommand(value);
+      const t=activePendingTarget(id,command.threadId,command.topicId,command.itemId);
+      await actOnTopicItem(t.inst.operator.store,t.inst.service,command,true);
+      t.inst.operator.notifyChanged();
+    },true);
+    this.handle(M.pendingActivityApprovals,(id)=>{
+      if(typeof id!=="string"||!id||id!==this.registry.getActiveAssistantId())throw Error("当前助理已改变，请重新打开。");
+      return loadActivityApprovals(this.requireInstance(id).operator,id);
+    },true);
+    this.handle(M.resolvePendingActivityApproval,async(id,value)=>{
+      if(typeof id!=="string"||!id||id!==this.registry.getActiveAssistantId())throw Error("当前助理已改变，请重新打开。");
+      return resolveActivityApproval(this.requireInstance(id).operator,id,value);
+    },true);
+
     this.handle(M.topicActivity, (id, threadId) => {
       if (typeof id !== "string" || !id || typeof threadId !== "string" || !threadId) throw new Error("请选择助理和对话。");
       const {operator,service}=this.requireInstance(id);
