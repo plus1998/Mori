@@ -1726,6 +1726,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
   ): Promise<{ messageId: string }> {
     const body = feishuMessageBody(text, opts?.mentions);
     await feishuSendLimit.acquire(address.chatId);
+    opts?.assertBeforeSend?.();
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -1766,6 +1767,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
         : card;
     const content = JSON.stringify(buildFeishuCardJson(effectiveCard));
     await feishuSendLimit.acquire(address.chatId);
+    opts?.assertBeforeSend?.();
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -1861,9 +1863,11 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     image: OutboundImageSource,
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string; imageKey: string }> {
+    opts?.assertBeforeSend?.();
     const imageKey = await this.uploadOutboundImage(image);
     const content = JSON.stringify({ image_key: imageKey });
     await feishuSendLimit.acquire(address.chatId);
+    opts?.assertBeforeSend?.();
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -1970,9 +1974,11 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     file: OutboundFileSource,
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string; fileKey: string; fileName: string }> {
+    opts?.assertBeforeSend?.();
     const uploaded = await this.uploadOutboundFile(file);
     const content = JSON.stringify({ file_key: uploaded.fileKey });
     await feishuSendLimit.acquire(address.chatId);
+    opts?.assertBeforeSend?.();
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -2046,8 +2052,9 @@ export class FeishuIMAdapter implements IMChannelAdapter {
 
   async sendDirectToUser(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string },
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string; assertBeforeSend?:()=>void },
   ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }> {
+    payload.assertBeforeSend?.();
     let uploadedImageKey: string | undefined;
     let uploadedFile: { fileKey: string; fileName: string } | undefined;
     if (payload.file) {
@@ -2057,6 +2064,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       uploadedImageKey = await this.uploadOutboundImage(payload.image);
     }
     await feishuSendLimit.acquire(platformUserId);
+    payload.assertBeforeSend?.();
     try {
       const body = payload.card
         ? { msg_type: "interactive", content: JSON.stringify(buildFeishuCardJson(payload.card)) }

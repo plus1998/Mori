@@ -644,6 +644,9 @@ export class OperatorHost {
       authorizeSend: record => {
         const auth=record.payload.authority as TopicAuthority|undefined;
         if(auth&&!this.verifyTopicAuthority(auth))return false;
+        const destination=record.payload.address as ChannelAddress|undefined;
+        if(auth && [record.payload.sourceKey,destination?.replyToMessageId].some(id=>typeof id==="string"&&this.store.inbox.outboundHeld(auth.scopeId,auth.principalId,id)))
+          return "原请求人已暂停尚未发出的发送，已有送达状态须按原回执核对。";
         const channel=this.store.getChannelPublic(record.channelId);
         if(!channel||!channel.enabled||normalizeFeishuChannelConfig(channel.config).processingMode==="observe_only")return false;
         const address=record.payload.address as ChannelAddress|undefined;
@@ -2541,6 +2544,8 @@ export class OperatorHost {
   async executeMoriImTool(name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta, capturedAuthority?:TopicAuthority): Promise<unknown> {
     if(capturedAuthority&&!this.verifyTopicAuthority(capturedAuthority))throw new Error("原请求授权已变化");
     if(capturedAuthority && ["mori_im_send_message","mori_im_send_card","mori_im_update_card","mori_im_send_file","mori_im_send_image"].includes(name)){
+      if(meta?.platformMessageId&&this.store.inbox.outboundHeld(capturedAuthority.scopeId,capturedAuthority.principalId,meta.platformMessageId))
+        throw new Error("原请求人已暂停尚未发送的内容，必须重新确认，不得绕过发送。");
       const internalPattern=/\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|action|reply|subscription|lease|smsg|worker|execution|attempt)_[a-f\d-]{12,})\b/i;
       const textFields=["text","title","markdownBody","fileName"];
       const labels=Array.isArray(args.buttons)?args.buttons.map(b=>b&&typeof b==="object"?(b as Record<string,unknown>).label:undefined):[];
@@ -3854,7 +3859,9 @@ export class OperatorHost {
       try{attachmentSha256=createHash("sha256").update(fs.readFileSync(local)).digest("hex");}
       catch(error){throw markFeishuReplyNotDispatched(new Error("无法核验发送附件："+String(error)));}
     }
-    const payload={address,...data,opts,...(attachmentSha256?{attachmentSha256}:{}),...(authority?{authority}:{})};
+    if(authority && [sourceKey,address.replyToMessageId].some(id=>typeof id==="string"&&this.store.inbox.outboundHeld(authority.scopeId,authority.principalId,id)))
+      throw markFeishuReplyNotDispatched(new Error("原请求人已暂停尚未发送的内容，请重新确认。"));
+    const payload={address,...data,opts,sourceKey,...(attachmentSha256?{attachmentSha256}:{}),...(authority?{authority}:{})};
     const intentKey=createHash("sha256").update(JSON.stringify(fixedAction?[sourceKey,op,address]:[sourceKey,op,address,data,opts])).digest("hex");
     const queued=this.store.enqueueOutbox({channelId:address.channelId,opType:op,payload,intentKey});
     const receipt=await this.outboxWorker.deliverIntent(queued.id);
@@ -4293,6 +4300,22 @@ export class OperatorHost {
     const v=this.topicPrincipalVersion(principal,scope.channelId);
     return v===auth.authorityVersion&&auth.contextFingerprint===createHash("sha256").update(JSON.stringify([scope.id,principal.id,v])).digest("hex");
   }
+  private applyExactSendHold(message:NormalizedInboundMessage,auth:TopicAuthority,controlKey:string):boolean {
+    if(message.platform!=="feishu"||message.senderType==="app"||message.senderType==="unknown"||
+      !/^(?:(?:先|暂时)(?:别|不要)(?:发|发送)(?:了|出去)?|暂停发送|停止发送)[。！!，,\s]*$/u.test(message.text.trim())||!this.verifyTopicAuthority(auth))return false;
+    const parentId=typeof message.rawMeta.parentId==="string"?message.rawMeta.parentId.trim():"";
+    if(!parentId||parentId===message.platformMessageId)return false;
+    const original=this.store.findInboundEventByPlatformMessageId(message.channelId,parentId);
+    const request=original&&this.store.inbox.getBySourceRef(original.id);
+    const control=this.store.inbox.get(controlKey);
+    if(!original||!request||!control||control.scopeId!==auth.scopeId||control.principalId!==auth.principalId||control.recalledAt!==undefined||control.state==="cancelled"||control.state==="rejected"||
+      original.chatId!==message.address.chatId||request.scopeId!==auth.scopeId||request.principalId!==auth.principalId||
+      request.authorityVersion!==auth.authorityVersion||original.senderPlatformId!==message.senderPlatformId||
+      request.recalledAt!==undefined||["rejected","cancelled"].includes(request.state))return false;
+    this.store.inbox.holdOutbound(auth.scopeId,auth.principalId,parentId,controlKey);
+    this.notifyChanged();
+    return true;
+  }
   private stageIncoming(message:NormalizedInboundMessage) {
     const senderHuman = message.senderType === "user" || message.senderType === undefined;
     // Bot/unknown text is not an authorization token, even if it claims an owner.
@@ -4320,6 +4343,9 @@ export class OperatorHost {
       ...(typeof message.rawMeta.eventTenantKey==="string"?{tenantKey:message.rawMeta.eventTenantKey}:{}),priority:priorityForRole(principal.role),
       receivedAt:Date.now(),
     });
+    // Apply a precisely addressed, authenticated safety control before the
+    // assistant or preparatory queue can be blocked. Replay is harmless.
+    this.applyExactSendHold(message,auth,receipt.key);
     if(!receipt.eligible || !receipt.inserted)return false;
     return {key:receipt.key,scopeId:auth.scopeId};
   }
@@ -4417,6 +4443,7 @@ export class OperatorHost {
       settleWithoutExecution("rejected","原发送人或权限范围已变化");
       return;
     }
+    const exactSendHold=this.applyExactSendHold(message,auth,inbox.key);
     const isFeishu = message.platform === "feishu";
     const feishuConfig = isFeishu ? normalizeFeishuChannelConfig(channel?.config) : undefined;
 
@@ -4437,7 +4464,7 @@ export class OperatorHost {
           !feishuConfig.allowedChatIds.includes(message.address.chatId)
         ) {
           rejectedStatus = "ignored_chat_not_allowed";
-        } else if (feishuConfig.groupRequireMention && !message.mentionedBot &&
+        } else if (feishuConfig.groupRequireMention && !message.mentionedBot && !exactSendHold &&
             !(principal.role === "owner" && this.imDecision(message)) &&
             !(typeof message.rawMeta.parentId==="string" && this.store.isChatReplyTarget(message.channelId,message.address.chatId,message.rawMeta.parentId))) {
           rejectedStatus = "ignored_no_mention";
@@ -4765,10 +4792,10 @@ export class OperatorHost {
 
     // The optional bounded urgency hint can only prioritize an already authorized message.
     // Hardware/explicit card controls never depend on a model signal.
-    const hint=this.coordinator.busy&&message.mentionedBot
+    const hint=!exactSendHold&&this.coordinator.busy&&(message.mentionedBot||message.address.chatType!=="group")
       ? await this.classifyInboundJev(message.text)
       : undefined;
-    const urgent=hint?.status==="classified"&&(hint.urgent>=0.8||hint.correction>=0.85)&&hint.risk<0.9;
+    const urgent=exactSendHold||(hint?.status==="classified"&&(hint.urgent>=0.8||hint.correction>=0.85)&&hint.risk<0.9);
     if(this.store.inbox.get(inbox.key)?.state!=="pending")return;
     this.enqueuedInbound.add(inbox.key);
     const { batch, coalesced } = this.coordinator.submit({
@@ -5030,7 +5057,8 @@ export class OperatorHost {
     // Missing configuration must not turn a quiet group into a direct-response channel.
     const explicitReply=typeof message.rawMeta.parentId==="string" &&
       this.store.isChatReplyTarget(batch.channelId,batch.chatId,message.rawMeta.parentId);
-    if(ambient && !explicitReply && !singleApprovalId){
+    const holdControl=batch.eventIds.some(id=>{const receipt=this.store.inbox.getBySourceRef(id);return receipt&&this.store.inbox.isHoldControl(receipt.key);});
+    if(ambient && !explicitReply && !singleApprovalId && !holdControl){
       const signal=await this.classifyInboundJev(batch.combinedText);
       if(signal.status!=="classified" || signal.related<0.80 || signal.risk>=0.90){
         this.store.saveMessageBatch({...batch,status:"ignored",updatedAt:nowIso()});

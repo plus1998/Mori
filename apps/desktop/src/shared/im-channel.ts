@@ -29,6 +29,8 @@ export interface OutboundSendOptions {
   mentions?: OutboundMention[];
   /** Stable platform UUID for retries of the same outbox delivery intent. */
   deliveryUuid?: string;
+  /** Host-only synchronous fence, rechecked immediately before transport; never serialized. */
+  assertBeforeSend?: () => void;
 }
 
 export interface ChannelAddress {
@@ -255,7 +257,7 @@ export interface IMChannelAdapter {
   recallMessage?(messageId: string): Promise<void>;
   sendDirectToUser?(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string },
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string; assertBeforeSend?:()=>void },
   ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }>;
   syncMembers?(): Promise<MemberSyncResult>;
   listChats?(): Promise<ChannelChatSummary[]>;

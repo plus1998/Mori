@@ -267,6 +267,62 @@ describe("v3 channel intake",()=>{
     expect(captured.join(" ")).not.toContain("target_thread");
     expect((await classifyJevMessage({text:"普通请求"})).status).toBe("unavailable");
   });
+  test("exact quoted hold fences an active not-yet-sent effect and does not stop another scope",async()=>{
+    const temp=mkdtempSync(join(tmpdir(),"mori-send-hold-"));
+    const channelId=DEFAULT_FEISHU_CHANNEL_ID;
+    let handlers:IMChannelHandlers|undefined, release!:()=>void, entered!:()=>void;
+    const gate=new Promise<void>(r=>release=r), rateWait=new Promise<void>(r=>entered=r);
+    const actual:string[]=[];
+    const adapter:IMChannelAdapter={id:channelId,platform:"feishu",capabilities:FEISHU_CAPABILITIES,
+      start:async h=>{handlers=h;},stop:async()=>{},getStatus:()=>({channelId,platform:"feishu",state:"connected"}),
+      sendText:async(address,text,options)=>{
+        if(text==="held payload"){entered();await gate;}
+        options?.assertBeforeSend?.();
+        actual.push(text);return {messageId:"receipt-"+actual.length};
+      }};
+    const host=new OperatorHost({assistantId:"test-assistant",assistantKind:"work",dbPath:join(temp,"operator.db"),
+      dataDir:temp,desktopProjects:()=>[],secretCodec:{isAvailable:()=>true,encrypt:s=>s,decrypt:s=>s},
+      broadcastChanged:()=>{},createFeishuAdapter:()=>adapter,onAcceptedBatch:async()=>{}});
+    const original:NormalizedInboundMessage={platform:"feishu",channelId,platformEventId:"root-event",platformMessageId:"root-message",
+      senderType:"user",senderPlatformId:"verified-owner",mentionedBot:true,text:"请发送报告",attachments:[],occurredAt:new Date().toISOString(),
+      rawMeta:{},address:{platform:"feishu",channelId,chatId:"group-a",chatType:"group",threadKey:"main",replyToMessageId:"root-message"}};
+    const other={...original,platformEventId:"other-event",platformMessageId:"other-root",address:{...original.address,chatId:"group-b",replyToMessageId:"other-root"}};
+    const meta=(m:NormalizedInboundMessage)=>({platform:"feishu" as const,channelId,chatId:m.address.chatId,chatType:m.address.chatType,
+      platformMessageId:m.platformMessageId,senderPlatformId:m.senderPlatformId,inThread:false});
+    const send=(m:NormalizedInboundMessage,text:string)=>{
+      const auth=host.topicAuthority(m,host.store.findPrincipalByIdentity(channelId,"verified-owner")!);
+      return host.executeMoriImTool("mori_im_send_message",{channelId,chatId:m.address.chatId,chatType:m.address.chatType,
+        replyToMessageId:m.platformMessageId,text},meta(m),auth);
+    };
+    try{
+      await host.saveFeishuChannel({config:{appId:"fixture",domain:"feishu",processingMode:"active",
+        groupScopeMode:"allowlist",allowedChatIds:["group-a","group-b"],directMessageMode:"owner_only",groupRequireMention:true},appSecret:"fixture"});
+      host.bindOwnerIdentity({channelId,platformUserId:"verified-owner"});
+      await host.toggleChannel({channelId,enabled:true});
+      await handlers!.onMessage(original);await handlers!.onMessage(other);
+      const running=send(original,"held payload");void running.catch(()=>{});
+      await rateWait;
+      // A different audience and an unquoted phrase cannot acquire the root hold.
+      const hold={...original,platformEventId:"hold-1",platformMessageId:"hold-message",mentionedBot:false,text:"先别发送",
+        rawMeta:{parentId:original.platformMessageId}};
+      await handlers!.onMessage({...hold,platformEventId:"wrong-event",platformMessageId:"wrong-message",address:other.address});
+      await handlers!.onMessage({...hold,platformEventId:"ambiguous-event",platformMessageId:"ambiguous-message",rawMeta:{}});
+      const principal=host.store.findPrincipalByIdentity(channelId,"verified-owner")!;
+      const auth=host.topicAuthority(original,principal);
+      expect(host.store.inbox.outboundHeld(auth.scopeId,auth.principalId,original.platformMessageId)).toBe(false);
+      await handlers!.onMessage(hold);
+      expect(host.store.inbox.outboundHeld(auth.scopeId,auth.principalId,original.platformMessageId)).toBe(true);
+      const otherReceipt=await send(other,"safe other scope") as {messageId:string};
+      expect(otherReceipt.messageId).toBe("receipt-1");
+      release();
+      await expect(running).rejects.toThrow(/暂停/);
+      await expect(send(original,"different attempt")).rejects.toThrow(/暂停/);
+      expect(actual).toEqual(["safe other scope"]);
+      const records=host.store.listOutboxByStatus(["failed","unknown","sent"]);
+      expect(records.some(r=>r.payload.text==="held payload"&&r.status==="failed")).toBe(true);
+      expect(records.some(r=>r.payload.text==="safe other scope"&&r.status==="sent")).toBe(true);
+    }finally{release();await host.close();rmSync(temp,{recursive:true,force:true});}
+  });
   test("all app adapters share a destination rate budget",async()=>{
     const delayed:number[]=[];
     const limit=new SharedFeishuSendLimit(()=>1000,async ms=>{delayed.push(ms);});
@@ -278,6 +334,24 @@ describe("v3 channel intake",()=>{
 });
 
 describe("v3 original-address Outbox",()=>{
+  test("hold after an ambiguous prior platform effect preserves unknown and cannot retry",async()=>{
+    const store=new OperatorStore(":memory:",{isAvailable:()=>true,encrypt:s=>s,decrypt:s=>s});
+    let now=Date.now()+200,held=false,effects=0;
+    const registry=new IMChannelRegistry({onMessage:async()=>{},onCardAction:async()=>({}),onStatusChanged:()=>{}});
+    registry.register({id:"app",platform:"feishu",capabilities:FEISHU_CAPABILITIES,start:async()=>{},stop:async()=>{},
+      getStatus:()=>({channelId:"app",platform:"feishu",state:"connected"}),sendText:async()=>{effects++;throw Error("response lost after transport");}});
+    const worker=new OperatorOutboxWorker({store,registry,now:()=>now,authorizeSend:()=>held?"用户已暂停":true});
+    try{
+      const record=store.enqueueOutbox({channelId:"app",opType:"send_message",intentKey:"original-action",payload:{text:"result",
+        address:{channelId:"app",platform:"feishu",chatId:"group",chatType:"group",threadKey:"main",replyToMessageId:"root"}},nextAttemptAt:new Date(now).toISOString()});
+      await worker.deliverIntent(record.id);
+      expect(store.getOutboxRecord(record.id)?.status).toBe("pending");expect(effects).toBe(1);
+      held=true;now+=100000;
+      await worker.deliverIntent(record.id);
+      expect(store.getOutboxRecord(record.id)?.status).toBe("unknown");expect(effects).toBe(1);
+      await worker.deliverIntent(record.id);expect(effects).toBe(1);
+    }finally{worker.stop();store.close();}
+  });
   test("ambiguous first reply reuses same UUID and intent; after expiry stays unknown, never widens scope",async()=>{
     const temp=mkdtempSync(join(tmpdir(),"mori-ingress-fixture-"));
     const store=new OperatorStore(join(temp,"operator.db"),{isAvailable:()=>true,encrypt:s=>s,decrypt:s=>s});

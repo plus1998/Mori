@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { isFeishuReplyNotDispatchedError } from "./mori-feishu-reply";
+import { isFeishuReplyNotDispatchedError, markFeishuReplyNotDispatched } from "./mori-feishu-reply";
 import type {
   ChannelAddress,
   OutboundCardSpec,
@@ -33,7 +33,7 @@ export interface OperatorOutboxWorkerOptions {
   onPermanentFailure?: (record: OutboxRecord, errorMessage: string) => void;
   reportError?: (error: unknown) => void;
   /** Revalidates the original authority/subscription before network send. */
-  authorizeSend?: (record:OutboxRecord)=>boolean;
+  authorizeSend?: (record:OutboxRecord)=>boolean|string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -192,12 +192,16 @@ export class OperatorOutboxWorker {
     if(!record) return this.opts.store.getOutboxRecord(requested.id)?.status==="sent"?"sent":"retried";
     const nextAttempts=record.attempts;
     let started=false, messageId:string|undefined, fullReceipt:Record<string,unknown>|undefined;
-    let uuidSafe=false;
-    try {
-      if(this.opts.authorizeSend&&!this.opts.authorizeSend(record)){
-        this.opts.store.updateOutboxStatus(record.id,"failed",{lastError:"原请求或通知地址授权已失效"});
-        return "failed";
+    let uuidSafe=false, blockedReason:string|undefined;
+    const assertAuthorized=()=>{
+      const result=this.opts.authorizeSend?.(record);
+      if(result===false||typeof result==="string"){
+        blockedReason=typeof result==="string"?result:"原请求或通知地址授权已失效";
+        throw markFeishuReplyNotDispatched(new Error(blockedReason));
       }
+    };
+    try {
+      assertAuthorized();
       const adapter = this.opts.registry.get(record.channelId);
       if (!adapter) {
         throw new Error(`未找到通道适配器：${record.channelId}`);
@@ -227,6 +231,7 @@ export class OperatorOutboxWorker {
       const sendOpts:OutboundSendOptions={
         ...(isRecord(payload.opts)?payload.opts as OutboundSendOptions:{}),
         ...(adapter.platform==="feishu"&&record.intentKey?{deliveryUuid:createHash("sha256").update(record.id).digest("hex").slice(0,32)}:{}),
+        assertBeforeSend:assertAuthorized,
       };
       const jobId = typeof payload.jobId === "string" && payload.jobId.trim() ? payload.jobId.trim() : undefined;
 
@@ -293,6 +298,7 @@ export class OperatorOutboxWorker {
           ...(payload.image?{image:payload.image as OutboundImageSource}:{}),
           ...(payload.file?{file:payload.file as OutboundFileSource}:{}),
           ...(sendOpts.deliveryUuid?{deliveryUuid:sendOpts.deliveryUuid}:{}),
+          assertBeforeSend:assertAuthorized,
         });
         messageId=res.messageId;fullReceipt={...res};
         if(!messageId)throw new Error("私聊发送回执无消息 ID");
@@ -319,6 +325,14 @@ export class OperatorOutboxWorker {
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       const unknown=started && !isFeishuReplyNotDispatchedError(error);
+      // A hold/revocation forbids another effect. If any earlier attempt could
+      // have reached the platform, preserve uncertainty rather than say cancelled.
+      const live=this.opts.authorizeSend?.(record);
+      if(blockedReason||live===false||typeof live==="string"){
+        const reason=blockedReason??(typeof live==="string"?live:"原请求或通知地址授权已失效");
+        this.opts.store.updateOutboxStatus(record.id,unknown||nextAttempts>1?"unknown":"failed",{lastError:reason});
+        return "failed";
+      }
       // Only an intent that actually sent with the stable platform UUID may
       // retry ambiguous delivery within that API's documented window.
       if(unknown && (!uuidSafe || this.now()-Date.parse(record.firstAttemptAt??record.updatedAt)>=3600_000 || nextAttempts>=this.maxAttempts)){

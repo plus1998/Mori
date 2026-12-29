@@ -101,6 +101,11 @@ export class MoriAssistantInbox {
         platform TEXT NOT NULL, channel_id TEXT NOT NULL, target_id TEXT NOT NULL, source_id TEXT NOT NULL,
         chat_id TEXT NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY(platform,channel_id,target_id,source_id)
       );
+      CREATE TABLE IF NOT EXISTS assistant_send_holds (
+        scope_id TEXT NOT NULL, principal_id TEXT NOT NULL, source_id TEXT NOT NULL,
+        control_key TEXT NOT NULL, held_at INTEGER NOT NULL,
+        PRIMARY KEY(scope_id,principal_id,source_id)
+      );
       CREATE TABLE IF NOT EXISTS assistant_collaboration_grants (
         id TEXT PRIMARY KEY,source_key TEXT NOT NULL,action_key TEXT NOT NULL,target_id TEXT NOT NULL,
         state TEXT NOT NULL,expires_at INTEGER NOT NULL,payload_json TEXT NOT NULL,result TEXT,
@@ -116,6 +121,16 @@ export class MoriAssistantInbox {
       db.exec("ALTER TABLE assistant_inbox ADD COLUMN authority_version TEXT");
     if(!new Set(db.prepare("PRAGMA table_info(assistant_inbox)").all().map(r=>String(r.name))).has("classification"))
       db.exec("ALTER TABLE assistant_inbox ADD COLUMN classification TEXT");
+  }
+  holdOutbound(scopeId:string,principalId:string,sourceId:string,controlKey:string):void {
+    this.db.prepare("INSERT OR IGNORE INTO assistant_send_holds(scope_id,principal_id,source_id,control_key,held_at) VALUES(?,?,?,?,?)")
+      .run(scopeId,principalId,sourceId,controlKey,this.now());
+  }
+  outboundHeld(scopeId:string,principalId:string,sourceId:string):boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM assistant_send_holds WHERE scope_id=? AND principal_id=? AND source_id=?").get(scopeId,principalId,sourceId));
+  }
+  isHoldControl(controlKey:string):boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM assistant_send_holds WHERE control_key=?").get(controlKey));
   }
   getCollaboration<T>(id:string):CollaborationGrant<T>|undefined{
     const row=this.db.prepare("SELECT * FROM assistant_collaboration_grants WHERE id=?").get(id) as Row|undefined;
