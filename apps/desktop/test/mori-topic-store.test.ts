@@ -460,4 +460,132 @@ describe("persistent Topic catalog", () => {
     ).toBe(0);
     expect(s.listTopics(sc.id, owner)).toHaveLength(1);
   });
+  test("verified same-group original reply associates one Topic while isolating different principals' evidence", () => {
+    const { o, s, scope } = fixture();
+    const a = scope(),
+      b = scope({ principalId: "bob" }),
+      c = scope({ principalId: "charlie" });
+    const t = s.createTopic({
+      scopeId: a.sc.id,
+      title: "private title",
+      summary: "secret attachment",
+      auth: a.auth,
+      sourceKey: "verified-original",
+      actionKey: "topic",
+    });
+    const hidden = o.createTopicWorkItem({
+      topicId: t.id,
+      title: "private action",
+      objective: "secret resource content",
+      auth: a.auth,
+      sourceKey: "verified-original",
+      actionKey: "item",
+    });
+    s.bindSession({ topicId: t.id, threadId: "native-a", auth: a.auth });
+    expect(s.listTopics(b.sc.id, b.auth)).toHaveLength(0);
+    expect(s.grantTopicForGroupReference("unverified", b.auth)).toBeUndefined();
+    const shared = s.grantTopicForGroupReference("verified-original", b.auth)!;
+    expect(shared.id).toBe(t.id);
+    expect(shared.summary).toBe("");
+    expect(shared.title).toBe("已关联话题");
+    expect(s.listWorkItems(t.id, b.auth)).toHaveLength(0);
+    expect(s.canReadWorkItemEvidence(hidden.id, t.id, b.auth)).toBeFalse();
+    expect(s.currentSession(t.id, b.auth)).toBeUndefined();
+    s.bindSession({ topicId: t.id, threadId: "native-b", auth: b.auth });
+    const own = o.createTopicWorkItem({
+      topicId: t.id,
+      title: "my independent check",
+      objective: "public query",
+      auth: b.auth,
+      sourceKey: "b-reply",
+      actionKey: "new",
+    });
+    expect(s.listWorkItems(t.id, b.auth).map((x) => x.id)).toEqual([own.id]);
+    expect(s.grantTopicForGroupReference("verified-original", c.auth)?.id).toBe(t.id);
+    s.revokeScopePrincipal(a.sc.id, a.auth.principalId);
+    expect(s.listTopics(c.sc.id, c.auth)).toHaveLength(0);
+    expect(s.listWorkItems(t.id, b.auth).map((x) => x.id)).toEqual([own.id]); // own history survives, no A content
+  });
+  test("cross-group sharing needs exact dual approved summary, target original reply and live grants, without raw source data", () => {
+    const { o, s, scope } = fixture();
+    const a = scope(),
+      b = scope({ chatId: "chat-b", threadKey: "root-b", principalId: "bob" });
+    const ta = s.createTopic({
+      scopeId: a.sc.id,
+      title: "private A",
+      summary: "never disclose",
+      auth: a.auth,
+    });
+    const tb = s.createTopic({ scopeId: b.sc.id, title: "B", auth: b.auth });
+    const item = o.createTopicWorkItem({
+      topicId: ta.id,
+      title: "A private work",
+      objective: "secret detail",
+      auth: a.auth,
+      sourceKey: "origin",
+      actionKey: "item",
+    });
+    const targetAddress = {
+      platform: "feishu" as const,
+      channelId: b.sc.channelId,
+      chatId: b.sc.chatId,
+      threadKey: b.sc.threadKey,
+      replyToMessageId: "original-target",
+    };
+    const approval = {
+      actionKey: "dual-approval1",
+      sourceTopicId: ta.id,
+      targetTopicId: tb.id,
+      itemId: item.id,
+      expectedSpecRevision: 1,
+      sourceAuthority: a.auth,
+      targetAuthority: b.auth,
+      sourceApprovalRef: "original-a-approval",
+      targetApprovalRef: "original-b-approval",
+      approvedSummary: "Public outcome approved by both",
+      targetAddress,
+    };
+    expect(() =>
+      s.approveTopicShare({ ...approval, targetApprovalRef: approval.sourceApprovalRef }),
+    ).toThrow();
+    expect(() =>
+      s.approveTopicShare({ ...approval, targetAddress: { ...targetAddress, chatId: "private" } }),
+    ).toThrow();
+    const share = s.approveTopicShare(approval);
+    expect(s.approveTopicShare(approval).id).toBe(share.id);
+    expect(() => s.approveTopicShare({ ...approval, approvedSummary: "replace approved content" })).toThrow();
+    expect(s.listTopicSharedSummaries(tb.id, b.auth, () => true)).toEqual([
+      { shareId: share.id, summary: approval.approvedSummary, state: "approved" },
+    ]);
+    expect(s.listWorkItems(tb.id, b.auth)).toHaveLength(0);
+    expect(() => s.getTopic(ta.id, b.auth)).toThrow();
+    expect(s.listTopicSharedSummaries(tb.id, b.auth, (x) => x.principalId !== "alice")).toHaveLength(0);
+    expect(s.getTopicShare(share.id, a.auth, b.auth).targetAddress).toEqual(targetAddress);
+    s.recordTopicShareDelivery(share.id, "sent", { messageId: "actual-target-receipt" });
+    expect(s.recordTopicShareDelivery(share.id, "sent", { messageId: "actual-target-receipt" }).state).toBe(
+      "sent",
+    );
+    expect(() => s.recordTopicShareDelivery(share.id, "sent", { messageId: "not original" })).toThrow();
+    s.mutateWorkItem({
+      itemId: item.id,
+      topicId: ta.id,
+      expectedSpecRevision: 1,
+      objective: "new protected target",
+      auth: a.auth,
+      sourceKey: "change",
+      actionKey: "change",
+    });
+    expect(() => s.getTopicShare(share.id, a.auth, b.auth)).toThrow();
+    expect(s.listTopicSharedSummaries(tb.id, b.auth, () => true)).toHaveLength(0);
+    const second = s.approveTopicShare({
+      ...approval,
+      actionKey: "dual-approval2",
+      expectedSpecRevision: 2,
+      sourceApprovalRef: "fresh-a",
+      targetApprovalRef: "fresh-b",
+      approvedSummary: "New explicit approved summary",
+    });
+    s.revokeScopePrincipal(b.sc.id, b.auth.principalId);
+    expect(() => s.getTopicShare(second.id, a.auth, b.auth)).toThrow();
+  });
 });
