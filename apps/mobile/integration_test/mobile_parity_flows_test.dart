@@ -455,6 +455,7 @@ Future<void> _expectWebContent(WidgetTester tester) async {
 class _ModelRpc extends DesktopRpc {
   _ModelRpc() : super(fixtures.Client(), 'test');
   final saved = <ThreadRuntimeConfig>[];
+  final savedToolToggles = <ThreadToolToggle?>[];
   @override
   Future<List<CodexAccount>> listCodexAccounts() async => [];
   @override
@@ -465,8 +466,10 @@ class _ModelRpc extends DesktopRpc {
   Future<ThreadSummary> updateRuntimeConfig({
     required String threadId,
     required ThreadRuntimeConfigInput runtimeConfig,
+    ThreadToolToggle? toolToggle,
   }) async {
     saved.add(runtimeConfig);
+    savedToolToggles.add(toolToggle);
     return ThreadSummary.fromJson({
       ..._thread(threadId),
       'runtimeConfig': runtimeConfig.toJson(),
