@@ -4072,8 +4072,8 @@ export class OperatorStore {
         throw new Error(`无效的可见范围：${visibilityScope}`);
       }
 
-      if (existing?.topicId && status === "done" && existing.topicBusinessState !== "accepted") {
-        throw new Error("话题事项必须先由负责人验收最新目标。");
+      if (existing?.topicId) {
+        throw new Error("话题事项必须通过当前授权话题操作更新。");
       }
       const completedAt = isClosed ? (existing?.completedAt ?? now) : null;
       let targetId: string;
@@ -4167,9 +4167,6 @@ export class OperatorStore {
         }
       }
 
-      if (existing?.topicId && objective !== existing.objective) {
-        this.db.prepare("UPDATE assistant_work_items SET spec_revision=spec_revision+1,topic_business_state='open',topic_review_evidence=NULL,status=CASE WHEN status='done' THEN 'active' ELSE status END,completed_at=NULL WHERE id=?").run(targetId);
-      }
       this.syncWorkItemFts(targetId);
       return this.getWorkItem(targetId)!;
     });
@@ -4219,8 +4216,8 @@ export class OperatorStore {
         .run(logId, existing.id, actor, eventType, summary, sourceRefJson, now);
 
       const status: WorkItemStatus = input.status ?? existing.status;
-      if (existing.topicId && status === "done" && existing.topicBusinessState !== "accepted" && existing.status!=="done") {
-        throw new Error("话题事项必须先由负责人验收最新目标。");
+      if (existing.topicId && (status!==existing.status||input.nextFollowUpAt!==undefined||input.nextAction!==undefined||input.followUpPolicy!==undefined||input.deadlineAt!==undefined||input.waitingOnType!==undefined||input.waitingOnPrincipalId!==undefined||input.waitingOnLabel!==undefined)) {
+        throw new Error("话题事项的进展或规则必须通过当前授权话题操作更新。");
       }
       if (!WORK_ITEM_STATUSES.includes(status)) {
         throw new Error(`无效的事项状态：${status}`);

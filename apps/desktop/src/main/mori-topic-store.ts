@@ -319,6 +319,40 @@ export class MoriTopicStore {
     return this.rows("SELECT * FROM assistant_executions WHERE item_id=?",itemId).map(r=>({state:r.topic_execution_state??"unknown",specRevision:r.topic_spec_revision??0,executionKey:r.execution_key,...(r.topic_attempt?{attempt:r.topic_attempt}:{}),...(r.topic_receipt_json?{receipt:JSON.parse(r.topic_receipt_json)}:{})}));
   }
   listTopicWorkExecutions(itemId:string,topicId:string,auth:TopicAuthority) {return this.readExecutionFacts(itemId,topicId,auth);}
+  readReviewResult(itemId:string,topicId:string,auth:TopicAuthority):string|undefined {
+    if(!this.canReadWorkItemEvidence(itemId,topicId,auth))return;
+    const row=this.workRow(itemId,topicId,auth);
+    if(!row.topic_review_evidence)return;
+    const evidence=JSON.parse(row.topic_review_evidence);
+    if(typeof evidence==="string")return evidence;
+    return typeof evidence?.summary==="string"?evidence.summary:undefined;
+  }
+  updateWorkFollowUp(input:{itemId:string;topicId:string;expectedRevision:number;expectedSpecRevision:number;nextFollowUpAt:string|null;sourceKey:string;actionKey:string;auth:TopicAuthority}):TopicWorkItem {
+    return this.transaction(()=>{
+      const r=this.workRow(input.itemId,input.topicId,input.auth);assert(this.canReadWorkItemEvidence(r.id,input.topicId,input.auth),"无权设置事项后续安排");
+      assert(!["done","cancelled"].includes(r.status),"已结束事项不能新设跟进");
+      const next=input.nextFollowUpAt===null?null:new Date(input.nextFollowUpAt).toISOString();
+      const action=this.commitAction({scopeId:input.auth.scopeId,topicId:input.topicId,itemId:r.id,sourceKey:input.sourceKey,actionKey:input.actionKey,intent:"schedule_follow_up",targetRef:r.id,payload:{expectedRevision:input.expectedRevision,nextFollowUpAt:next},expectedSpecRevision:input.expectedSpecRevision,auth:input.auth});
+      if(action.status==="committed")return this.mapWork(r);
+      assert(action.status==="prepared"&&r.revision===input.expectedRevision&&r.spec_revision===input.expectedSpecRevision,"事项已更新，请重新确认");
+      this.run("UPDATE assistant_work_items SET next_follow_up_at=?,revision=revision+1,updated_at=? WHERE id=?",next,stamp(),r.id);
+      this.settleAction(action.id,"committed",{nextFollowUpAt:next});return this.mapWork(this.workRow(r.id,input.topicId,input.auth));
+    });
+  }
+  recordWorkProgress(input:{itemId:string;topicId:string;expectedRevision:number;expectedSpecRevision:number;summary:string;nextAction?:string;sourceKey:string;actionKey:string;auth:TopicAuthority}):TopicWorkItem {
+    return this.transaction(()=>{
+      const r=this.workRow(input.itemId,input.topicId,input.auth);assert(this.canReadWorkItemEvidence(r.id,input.topicId,input.auth),"无权记录事项进展");
+      assert(input.summary.trim().length>0&&input.summary.length<=2000,"进展摘要为空或过长");
+      const a=this.commitAction({scopeId:input.auth.scopeId,topicId:input.topicId,itemId:r.id,sourceKey:input.sourceKey,actionKey:input.actionKey,intent:"record_progress",targetRef:r.id,payload:{expectedRevision:input.expectedRevision,summary:input.summary,nextAction:input.nextAction??null},expectedSpecRevision:input.expectedSpecRevision,auth:input.auth});
+      if(a.status==="committed")return this.mapWork(r);
+      assert(a.status==="prepared"&&r.revision===input.expectedRevision&&r.spec_revision===input.expectedSpecRevision,"事项已更新，请重新确认");
+      const now=stamp(),logId=key("wlog");
+      this.run("INSERT INTO assistant_work_item_logs(id,work_item_id,actor,event_type,summary,source_ref_json,created_at) VALUES(?,?,'assistant','progress',?,?,?)",logId,r.id,input.summary.trim(),JSON.stringify({actionId:a.id}),now);
+      this.run("UPDATE assistant_work_items SET next_action=?,revision=revision+1,updated_at=? WHERE id=?",input.nextAction?.slice(0,1000)??r.next_action,now,r.id);
+      this.refreshWorkSearch?.(r.id);
+      this.settleAction(a.id,"committed",{logId});return this.mapWork(this.workRow(r.id,input.topicId,input.auth));
+    });
+  }
   cancelFutureFollowUp(input:{topicId:string;itemId:string;expectedRevision:number;expectedSpecRevision:number;sourceKey:string;actionKey:string;auth:TopicAuthority}):TopicWorkItem {
     return this.transaction(()=>{
       const r=this.workRow(input.itemId,input.topicId,input.auth);
