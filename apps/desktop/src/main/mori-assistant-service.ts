@@ -4741,6 +4741,7 @@ export class MoriAssistantService {
     if(!auth)return {actions:[]};
     try{
       const item=this.topicItem(topicId,itemId,auth);
+      if(item.businessState==="legacy_closed")return {actions:[]};
       const task=this.subtasks.workersForItem(item.id).find(t=>this.workerMatches(t,auth,topicId,itemId));
       if(!task){
         const project=this.projectForItem(item,auth),thread=project&&this.deps.conversations.getThread(project.id);

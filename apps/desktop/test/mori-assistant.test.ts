@@ -5708,6 +5708,37 @@ test("v3 background result wakes original authorized body and only the body send
   }finally{await f.close();}
 },35000);
 
+test("v3 migrated closed work stays historical after stale desktop IPC or model revision; original receipts remain readable",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const local=f.operator.saveWorkItem({title:"历史检查",objective:"保留原目标"});
+    f.operator.syncExecution({key:"subtask:old-closed",status:"running",sourceThreadId:f.threadId,subtaskId:"old-closed"},
+      {title:local.title,itemId:local.id});
+    f.operator.saveWorkItem({id:local.id,status:"done"});
+    const store=f.operator.topics;
+    store.applyLegacyMetadata({sessions:[{threadId:f.threadId,title:"原桌面会话"}]},f.auth.principalId,()=>f.auth);
+    const old=store.getCurrentWorkItem(local.id,f.auth)!;
+    expect(old).toMatchObject({businessState:"legacy_closed",status:"done",objective:"保留原目标"});
+    const {actOnTopicItem,listTopicActivity}=await import("../src/main/mori-topic-activity");
+    const view=listTopicActivity(f.operator,f.service,f.threadId);
+    expect(view.topics.flatMap(t=>t.items).find(i=>i.id===old.id)).toMatchObject({stage:"historical",actions:[]});
+    expect(f.service.getDesktopWorkItemControls(f.threadId,old.topicId,old.id).actions).toEqual([]);
+    const cmd={action:"revise",commandId:randomUUID(),threadId:f.threadId,itemId:old.id,topicId:old.topicId,
+      expectedRevision:old.revision,expectedSpecRevision:old.specRevision,text:"旧窗口中尚未提交的修改"};
+    await expect(actOnTopicItem(f.operator,f.service,cmd)).rejects.toThrow();
+    const modelInput={itemId:old.id,topicId:old.topicId,expectedSpecRevision:old.specRevision,objective:"旧模型修改",sourceKey:"no-new-edits",actionKey:"revise",auth:f.auth};
+    expect(()=>store.mutateWorkItem(modelInput)).toThrow("历史已关闭");
+    expect(store.findActionForSource(f.auth.scopeId,modelInput.sourceKey,modelInput.actionKey,f.auth)).toBeUndefined();
+    // A genuinely committed previous action is still retrievable idempotently, never re-executed.
+    const past={...modelInput,sourceKey:"old-confirmation",objective:old.objective};
+    const a=store.commitAction({...past,scopeId:f.auth.scopeId,intent:"revise_work",targetRef:old.id,payload:old.objective});
+    store.settleAction(a.id,"committed",{alreadyRecorded:true});
+    expect(store.mutateWorkItem(past)).toMatchObject({businessState:"legacy_closed",revision:old.revision,objective:old.objective});
+    expect(store.findActionForSource(f.auth.scopeId,past.sourceKey,past.actionKey,f.auth)?.receipt).toEqual({alreadyRecorded:true});
+    expect(f.db.prepare("SELECT count(*) AS n FROM session_messages").get()?.n).toBe(0);
+  }finally{await f.close();}
+},15000);
+
 test("v3 ordinary desktop revision closes V2 to Inbox gap without duplicating the original native input",async()=>{
   const f=await scopedWorkerFixture();
   try {

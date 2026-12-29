@@ -1502,7 +1502,8 @@ export class MoriTopicStore {
         targetRef: input.itemId,
         payload: input.objective,
       });
-      if (a.status === "committed") return this.mapWork(r);
+      if (a.status === "committed") return this.mapWork(r); // a prior receipt is read-only, even after migration
+      assert(r.topic_business_state !== "legacy_closed", "历史已关闭的事项不能修改目标。");
       assert(a.status === "prepared", "动作未确认");
       assert(r.spec_revision === input.expectedSpecRevision, "事项目标已更新，请重新确认");
       if (input.desktopDelivery) {
