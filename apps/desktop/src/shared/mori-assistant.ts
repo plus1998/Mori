@@ -109,7 +109,17 @@ export interface MoriAssistantSession {
 
 export type MoriAssistantMessageSource = "desktop" | "wechat" | "feishu" | "task" | "schedule";
 
+export interface MoriScheduledDelivery {
+  occurrenceKey:string;
+  itemId:string;
+  topicId:string;
+  specRevision:number;
+  primarySubscriptionId:string;
+  subscriptionIds:string[];
+}
 export interface MoriAssistantImMessageMeta {
+  /** Trusted host-only occurrence and exact reply subscriptions, never tool args. */
+  scheduledDelivery?:MoriScheduledDelivery;
   /** Verified at ingress: direct, standalone text with no quote or attachment. */
   standaloneFeishuText?: true;
   requireFeishuReply?: boolean;

@@ -2,12 +2,12 @@ import { currentPolicyInput } from "./mori-retired-settings";
 import fs from "node:fs";
 import { sanitizeInboundFileName } from "./feishu-im-adapter";
 import { dispatchRecommendation, recommendedToDispatchSelection, selectDispatch, type DispatchProbe } from "./operator-dispatch-selection";
-import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
+import type { MoriAssistantImMessageMeta,MoriScheduledDelivery } from "../shared/mori-assistant";
 import { randomUUID, createHash } from "node:crypto";
 import { inboxKey } from "./mori-assistant-inbox";
 import { MoriTopicShareHost, type TopicShareCandidateView } from "./mori-topic-share-host";
 import { classifyJevMessage, type JevSignal } from "./mori-jev-classifier";
-import type { TopicAuthority,TopicShareGrant,TopicRecord } from "../shared/mori-topic";
+import type { TopicAuthority,TopicShareGrant,TopicRecord,TopicReplySubscription } from "../shared/mori-topic";
 import path from "node:path";
 import { matchSubtaskCommand } from "../shared/assistant-subtask";
 import type { ApprovalModelSelection } from "../shared/approval-model";
@@ -342,7 +342,7 @@ export interface OperatorHostDeps {
       recentLogs: AssistantWorkItemLogRecord[];
     }>;
     trigger: "scheduled_scan" | "manual";
-  }) => Promise<{ replyText: string }>;
+  }) => Promise<{ replyText: string;attemptedItemIds?:string[] }>;
   /** Periodic SQL scan interval for due work-tracker items in ms (default 60_000; 0 disables timer). */
   workFollowUpScanIntervalMs?: number;
   /** Minimum cooldown between automatic follow-up scans for the same item in ms (default 600_000). */
@@ -627,6 +627,16 @@ export class OperatorHost {
         }
         const auth=record.payload.authority as TopicAuthority|undefined;
         if(auth&&!this.verifyTopicAuthority(auth))return false;
+        if(record.payload.scheduledDelivery && typeof record.payload.replySubscriptionId==="string"){
+          try{
+            if(!auth)return false;
+            const scheduled=record.payload.scheduledDelivery as MoriScheduledDelivery;
+            const verified=this.verifyScheduledReplySubscription(record.payload.replySubscriptionId,scheduled,auth);
+            const destination=record.payload.address as ChannelAddress|undefined;
+            if(!destination||destination.chatId!==verified.address.chatId||destination.channelId!==verified.address.channelId||
+              destination.replyToMessageId!==verified.address.replyToMessageId||destination.threadKey!==verified.address.threadKey)return false;
+          }catch{return "原定时回报事项或订阅授权已变化。";}
+        }
         const destination=record.payload.address as ChannelAddress|undefined;
         if(auth && [record.payload.sourceKey,destination?.replyToMessageId].some(id=>typeof id==="string"&&this.store.inbox.outboundHeld(auth.scopeId,auth.principalId,id)))
           return "原请求人已暂停尚未发出的发送，已有送达状态须按原回执核对。";
@@ -2511,10 +2521,12 @@ export class OperatorHost {
    */
   async executeMoriImTool(name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta, capturedAuthority?:TopicAuthority): Promise<unknown> {
     if(capturedAuthority&&!this.verifyTopicAuthority(capturedAuthority))throw new Error("原请求授权已变化");
+    if(meta?.scheduledDelivery&&["mori_im_send_card","mori_im_update_card","mori_im_send_image","mori_im_send_file"].includes(name))
+      throw new Error("定时事项请通过一次原址的简明文字回报，不自动复制卡片或附件。");
     if(capturedAuthority && ["mori_im_send_message","mori_im_send_card","mori_im_update_card","mori_im_send_file","mori_im_send_image"].includes(name)){
-      if(meta?.platformMessageId&&this.store.inbox.outboundHeld(capturedAuthority.scopeId,capturedAuthority.principalId,meta.platformMessageId))
+      if(!meta?.scheduledDelivery&&meta?.platformMessageId&&this.store.inbox.outboundHeld(capturedAuthority.scopeId,capturedAuthority.principalId,meta.platformMessageId))
         throw new Error("原请求人已暂停尚未发送的内容，必须重新确认，不得绕过发送。");
-      const internalPattern=/\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|action|reply|subscription|lease|smsg|worker|execution|attempt)_[a-f\d-]{12,})\b/i;
+      const internalPattern=/\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|action|reply|share|subscription|lease|smsg|worker|execution|attempt)_[a-f\d-]{12,})\b/i;
       const textFields=["text","title","markdownBody","fileName"];
       const labels=Array.isArray(args.buttons)?args.buttons.map(b=>b&&typeof b==="object"?(b as Record<string,unknown>).label:undefined):[];
       if([...textFields.map(k=>args[k]),...labels].some(value=>typeof value==="string"&&internalPattern.test(value)))
@@ -2823,6 +2835,14 @@ export class OperatorHost {
       const replyInThread = resolveReplyInThread(replyToMessageId, bool("replyInThread"));
       const platformUserId = str("platformUserId");
       const chatId = str("chatId");
+      if(meta?.scheduledDelivery){
+        if(!capturedAuthority||!replyToMessageId||platformUserId)
+          throw new Error("定时事项回报必须明确原授权回复地址。");
+        if(meta.channelId!==channelId||meta.chatId!==chatId||meta.platformMessageId!==replyToMessageId||
+          Boolean(meta.inThread)!==Boolean(replyInThread))
+          throw new Error("定时事项不能改发其他会话或原消息。");
+        return this.sendScheduledReport(meta.scheduledDelivery,capturedAuthority,text,"report");
+      }
 
       if (platformUserId && !chatId && !replyToMessageId) {
         const authority=capturedAuthority??this.authorityFromImMeta(meta);
@@ -3817,6 +3837,66 @@ export class OperatorHost {
     const cfg = normalizeFeishuChannelConfig(channel.config);
     if (cfg.processingMode === "observe_only") return false;
     return Boolean(cfg.appId);
+  }
+
+  /** Derive every occurrence destination from the currently authorized immutable
+   * original subscription; never from model text or currently selected room. */
+  verifyScheduledReplySubscription(id:string,item:Pick<MoriScheduledDelivery,"itemId"|"topicId"|"specRevision">,auth:TopicAuthority):
+    {subscription:TopicReplySubscription;address:ChannelAddress;platformUserId:string} {
+    if(!auth.isOwner||!this.verifyTopicAuthority(auth))throw Error("原回报权限已失效");
+    const work=this.store.topics.getCurrentWorkItem(item.itemId,auth);
+    if(!work||work.topicId!==item.topicId||work.specRevision!==item.specRevision||work.businessState==="cancelled")
+      throw Error("原定时事项的目标版本已变化");
+    const sub=this.store.topics.getReplySubscription(id,auth),scope=this.store.topics.getScope(auth.scopeId);
+    if(sub.itemId!==item.itemId||sub.topicId!==item.topicId||sub.address.platform!=="feishu"||
+      !scope||scope.platform!=="feishu"||!sub.address.replyToMessageId||sub.address.channelId!==scope.channelId||
+      sub.address.chatId!==scope.chatId||sub.address.threadKey!==scope.threadKey)
+      throw Error("原通知订阅或话题地址不可核验");
+    const original=this.store.findInboundEventByPlatformMessageId(scope.channelId,sub.address.replyToMessageId);
+    const receipt=original&&this.store.inbox.getBySourceRef(original.id);
+    const principal=original&&this.store.findPrincipalByIdentity(scope.channelId,original.senderPlatformId);
+    if(!original||!receipt||!principal||original.rawMeta.senderType!=="user"||original.chatId!==scope.chatId||
+      receipt.key!==sub.requestRef||receipt.scopeId!==auth.scopeId||receipt.principalId!==auth.principalId||
+      receipt.authorityVersion!==auth.authorityVersion||receipt.recalledAt!==undefined||
+      ["rejected","cancelled","unknown"].includes(receipt.state)||principal.id!==auth.principalId||
+      (sub.address.mentionPlatformUserId&&sub.address.mentionPlatformUserId!==original.senderPlatformId)||
+      (scope.threadKey!=="main"&&original.threadKey!==scope.threadKey))
+      throw Error("原订阅请求人、消息或回报地址已失效");
+    return {subscription:sub,address:{platform:"feishu",channelId:scope.channelId,chatId:scope.chatId,
+      chatType:scope.chatType==="group"?"group":"direct",threadKey:scope.threadKey,inThread:scope.threadKey!=="main",
+      replyToMessageId:sub.address.replyToMessageId},platformUserId:original.senderPlatformId};
+  }
+  async sendScheduledReport(delivery:MoriScheduledDelivery,auth:TopicAuthority,text:string,kind:"report"|"failure"="report") {
+    if(!text.trim()||!delivery.occurrenceKey||!delivery.subscriptionIds.includes(delivery.primarySubscriptionId))
+      throw Error("原定时回报意图无效");
+    const destinations=[];
+    for(const id of [...new Set(delivery.subscriptionIds)]){
+      try{
+        const verified=this.verifyScheduledReplySubscription(id,delivery,auth);
+        const opts:OutboundSendOptions={replyInThread:verified.address.inThread===true};
+        if(verified.address.chatType==="group")opts.mentions=[{platformUserId:verified.platformUserId}];
+        const intentKey=createHash("sha256").update(JSON.stringify(["work-followup",delivery.itemId,delivery.occurrenceKey,id,kind])).digest("hex");
+        destinations.push({channelId:verified.address.channelId,opType:"send_message" as const,intentKey,
+          payload:{address:verified.address,text,opts,sourceKey:verified.address.replyToMessageId,authority:auth,
+            scheduledDelivery:delivery,replySubscriptionId:id,reportKind:kind}});
+      }catch(error){this.deps.reportError?.(error);}
+    }
+    // Persist ALL authorized destinations before the first network request.
+    // Duplicate occurrence + subscription is one intent independent of runtime generations.
+    const intents=this.store.enqueueOutboxBatch(destinations);
+    const results=await Promise.all(intents.map(intent=>this.outboxWorker.deliverIntent(intent.id).catch(error=>{
+      this.deps.reportError?.(error);return this.store.getOutboxRecord(intent.id);
+    })));
+    const primary=results.find(r=>r?.payload.replySubscriptionId===delivery.primarySubscriptionId);
+    this.notifyChanged();
+    if(primary?.status!=="sent"||!primary.messageId)
+      throw Error("原定时通知尚无确认送达回执，其他原订阅按各自实际回执核对，不重做事项。");
+    return {sent:true,messageId:primary.messageId,chatId:(primary.payload.address as ChannelAddress).chatId,
+      replyToMessageId:(primary.payload.address as ChannelAddress).replyToMessageId,
+      channelId:primary.channelId,deliveries:{sent:results.filter(r=>r?.status==="sent").length,
+        pending:results.filter(r=>r?.status==="pending"||r?.status==="sending").length,
+        unknown:results.filter(r=>r?.status==="unknown").length,
+        failed:delivery.subscriptionIds.length-results.filter(r=>r&&r.status!=="failed").length}};
   }
 
   listTopicShareApprovals():TopicShareCandidateView[] {
@@ -7272,9 +7352,11 @@ export class OperatorHost {
         trigger,
       });
       this.notifyChanged();
+      const attempted=result.attemptedItemIds??contexts.map(c=>c.item.id);
       return {
-        triggered: true,
-        itemIds: contexts.map((c) => c.item.id),
+        triggered: attempted.length>0,
+        itemIds: attempted,
+        ...(attempted.length?{}:{reason:"原事项已有执行、授权或送达状态待核对，未重复启动。"}),
         ...(result.replyText ? { replyPreview: result.replyText.slice(0, 600) } : {}),
       };
     } finally {

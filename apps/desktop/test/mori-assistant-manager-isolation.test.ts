@@ -969,6 +969,98 @@ test("跟进巡检失败保留同一事项待核对，飞书原地址状态通�
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
 
+test("一次巡检按事项执行，同群不同平台话题隔离，每个原订阅单独可靠回报",async()=>{
+  const dataDir=makeTempDir("mori-topic-followup-fanout-");
+  const handles=new Map<string,MockFeishuAdapterHandle>();
+  const {manager}=createTestManager(dataDir,handles,{});
+  try{
+    await manager.initialize();
+    const {id}=await manager.createWorkAssistant({name:"工作助理",roleTitle:"跟进"});
+    const {service,operator}=manager.requireInstance(id);
+    Object.assign(service.settings,{enabled:true});
+    await configureVerifiedTestOwner(operator,"same-group","owner-a");
+    const ch=operator.defaultFeishuChannelId;
+    operator.store.bindIdentityToOwner(ch,"feishu","owner-b",{rawName:"另一授权账号"});
+    operator.store.upsertSyncedMembers(ch,"feishu",[{platformUserId:"colleague",rawName:"未授权执行同事",sourceChatIds:["same-group"],isExternalTenant:false}]);
+    const owner=operator.store.findPrincipalByIdentity(ch,"owner-a")!;
+    const outsider=operator.store.findPrincipalByIdentity(ch,"colleague")!;
+    const source=(id:string,thread:string,sender:string):NormalizedInboundMessage=>({platform:"feishu",channelId:ch,
+      senderType:"user",senderPlatformId:sender,platformMessageId:id,platformEventId:"event-"+id,mentionedBot:true,
+      text:"跟进该事项",attachments:[],occurredAt:new Date().toISOString(),rawMeta:{threadId:thread,inThread:true},
+      address:{channelId:ch,platform:"feishu",chatId:"same-group",chatType:"group",threadKey:thread,platformThreadId:thread,inThread:true,replyToMessageId:id}});
+    const capture=(id:string,thread:string,sender:string,principal=owner)=>{
+      const message=source(id,thread,sender);const auth=operator.topicAuthority(message,principal);
+      const receipt=operator.store.stageInbound(message,{platform:"feishu",channelId:ch,targetId:service.assistantId,
+        sourceId:id,scopeId:auth.scopeId,principalId:auth.principalId,authorityVersion:auth.authorityVersion});
+      const claim=operator.store.inbox.claim(receipt.key)!;operator.store.inbox.settle(receipt.key,claim.attemptId!,{state:"consumed"});
+      return {auth,receipt,address:{platform:"feishu" as const,channelId:ch,chatId:"same-group",threadKey:thread,
+        replyToMessageId:id,replyInThread:true,mentionPlatformUserId:sender}};
+    };
+    const due=new Date(Date.now()-1500).toISOString();
+    const create=async(origin:ReturnType<typeof capture>,title:string,secondary?:ReturnType<typeof capture>)=>{
+      const t=operator.store.topics.createTopic({scopeId:origin.auth.scopeId,title,auth:origin.auth,sourceKey:origin.receipt.key,actionKey:"topic"});
+      const thread=await service.resolveOrCreateImSession("fixture:"+origin.auth.scopeId+":"+origin.auth.contextFingerprint,title,"feishu");
+      operator.store.topics.bindSession({topicId:t.id,threadId:thread,auth:origin.auth});
+      const item=operator.store.createTopicWorkItem({topicId:t.id,title,objective:"核实实际状态",auth:origin.auth,
+        sourceKey:origin.receipt.key,actionKey:"item",reply:{requestRef:origin.receipt.key,address:origin.address}});
+      if(secondary)operator.store.topics.subscribeReply({topicId:t.id,itemId:item.id,requestRef:secondary.receipt.key,address:secondary.address,auth:secondary.auth});
+      operator.store.topics.updateWorkFollowUp({topicId:t.id,itemId:item.id,expectedRevision:item.revision,expectedSpecRevision:item.specRevision,
+        nextFollowUpAt:due,sourceKey:origin.receipt.key,actionKey:"initial-schedule",auth:origin.auth});
+      return {item,topic:t,thread,auth:origin.auth};
+    };
+    const a=capture("message-a","native-topic-a","owner-a");
+    const b=capture("message-b","native-topic-a","owner-b");
+    const c=capture("message-c","native-topic-b","owner-a");
+    const denied=capture("message-not-approved","native-topic-b","colleague",outsider);
+    const first=await create(a,"首事项",b);
+    const second=await create(c,"另一话题的事项");
+    const third=await create(denied,"同事未获自主巡检许可的事项");
+    const attempts:Array<{anchor:string;thread:string;uuid?:string;recipient?:string}>=[];
+    const effects=new Map<string,string>();
+    handles.get(ch)!.adapter.sendText=async(address,_text,opts)=>{
+      opts?.assertBeforeSend?.();
+      const anchor=address.replyToMessageId!,uuid=opts?.deliveryUuid;
+      const recipient=opts?.mentions?.[0];
+      attempts.push({anchor,thread:address.threadKey,uuid,recipient:recipient&&"platformUserId" in recipient?recipient.platformUserId:undefined});
+      if(!effects.has(uuid!))effects.set(uuid!,"actual-receipt-"+effects.size);
+      if(anchor==="message-b"&&attempts.filter(a=>a.anchor===anchor).length===1)throw Error("平台已接收但回执暂丢");
+      return {messageId:effects.get(uuid!)!};
+    };
+    const modelRuns:string[]=[];
+    service.getRunAnswerText=()=>"已检查";
+    service.send=async(_prompt,source,_id,_images,options)=>{
+      expect(source).toBe("feishu");
+      const delivery=options?.imMeta?.scheduledDelivery!;
+      expect(delivery).toBeDefined();
+      modelRuns.push(delivery.itemId);
+      expect(options?.targetThreadId).toBe(delivery.itemId===first.item.id?first.thread:second.thread);
+      const meta=options!.imMeta!;
+      await operator.executeMoriImTool("mori_im_send_message",{channelId:ch,chatId:meta.chatId,chatType:"group",
+        replyToMessageId:meta.platformMessageId,replyInThread:true,text:"真实巡检结论"},meta,options!.topicAuthority);
+    };
+    const sweep=await operator.runDueWorkFollowUpSweep("scheduled_scan");
+    expect(new Set(modelRuns)).toEqual(new Set([first.item.id,second.item.id]));
+    expect(modelRuns).toHaveLength(2);
+    expect(sweep.itemIds).not.toContain(third.item.id);
+    expect(attempts.map(x=>x.anchor).sort()).toEqual(["message-a","message-b","message-c"]);
+    expect(attempts.find(x=>x.anchor==="message-a")).toMatchObject({thread:"native-topic-a",recipient:"owner-a"});
+    expect(attempts.find(x=>x.anchor==="message-b")).toMatchObject({thread:"native-topic-a",recipient:"owner-b"});
+    expect(attempts.find(x=>x.anchor==="message-c")).toMatchObject({thread:"native-topic-b",recipient:"owner-a"});
+    const pending=operator.store.listOutboxByStatus(["pending"]).find(r=>(r.payload.address as {replyToMessageId:string}).replyToMessageId==="message-b")!;
+    expect(pending).toBeDefined();
+    operator.store.updateOutboxStatus(pending.id,"pending",{nextAttemptAt:new Date(Date.now()-10).toISOString()});
+    await operator.outboxWorker.deliverIntent(pending.id);
+    expect(operator.store.getOutboxRecord(pending.id)?.status).toBe("sent");
+    expect(attempts.filter(x=>x.anchor==="message-b")).toHaveLength(2);
+    expect(new Set(attempts.filter(x=>x.anchor==="message-b").map(x=>x.uuid)).size).toBe(1);
+    expect(effects.size).toBe(3);
+    const originalContexts=[first.item,second.item].map(item=>({item:operator.store.getWorkItemDetail(item.id)!.item,recentLogs:[]}));
+    await operator["deps"].runWorkTrackerFollowUp!({items:originalContexts,trigger:"scheduled_scan"});
+    expect(modelRuns).toHaveLength(2);
+    expect(effects.size).toBe(3);
+  }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
+});
+
 test("同事会话随工作助理切换引擎和模型，不能沿用旧会话或替换不支持的引擎", async () => {
   const dataDir = makeTempDir("mori-work-engine-");
   const { manager } = createTestManager(dataDir, new Map(), {}, true);

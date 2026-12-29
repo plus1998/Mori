@@ -2909,6 +2909,9 @@ export class OperatorStore {
     return change.changes ? this.getOutboxRecord(id) : undefined;
   }
 
+  enqueueOutboxBatch(inputs:Array<Parameters<OperatorStore["enqueueOutbox"]>[0]>):OutboxRecord[]{
+    return this.transaction(()=>inputs.map(input=>this.enqueueOutbox(input)));
+  }
   findOutboxByIntent(channelId:string,intentKey:string):OutboxRecord|undefined{
     const row=this.db.prepare("SELECT * FROM im_outbox WHERE channel_id=? AND intent_key=?").get(channelId,intentKey) as OutboxRow|undefined;
     return row?this.mapOutboxRow(row):undefined;
