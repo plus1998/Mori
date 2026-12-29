@@ -12,8 +12,11 @@ describe("scoped topic publication host",()=>{
     const temp=mkdtempSync(join(tmpdir(),"mori-share-fixture-"));
     const channelId=DEFAULT_FEISHU_CHANNEL_ID;
     const sent:Array<{address:ChannelAddress;text:string}>=[];
+    let entered!:()=>void,release!:()=>void;
+    const beforeEffect=new Promise<void>(r=>entered=r),held=new Promise<void>(r=>release=r);
     const adapter:IMChannelAdapter={id:channelId,platform:"feishu",capabilities:FEISHU_CAPABILITIES,start:async()=>{},stop:async()=>{},
       getStatus:()=>({channelId,platform:"feishu",state:"connected"}),sendText:async(address,text,opts)=>{
+        if(text==="暂停测试摘要"){entered();await held;}
         opts?.assertBeforeSend?.();sent.push({address,text});return {messageId:"actual-share-"+sent.length};
       }};
     const host=new OperatorHost({assistantId:"work",assistantKind:"work",dbPath:join(temp,"store.sqlite"),dataDir:temp,
@@ -66,10 +69,27 @@ describe("scoped topic publication host",()=>{
       expect(await host.approveAndSendTopicShare(c.candidateId)).toEqual(result);
       expect(sent).toHaveLength(1);
       expect(host.store.topics.listTopicSharedSummaries(topicB.id,authB,a=>host.verifyTopicAuthority(a)).map(s=>s.summary)).toEqual([summary]);
+      // A fresh destination consent cannot re-use or retarget the old source approval.
+      const freshTarget=message("approval-b2","group-b","同意接收来自「来源群」的摘要","root-b");
+      stage(freshTarget,authB);
+      expect(host.listTopicShareApprovals()[0]).toMatchObject({candidateId:c.candidateId,state:"sent"});
+      expect(await host.approveAndSendTopicShare(c.candidateId)).toEqual(result);
+      expect(sent).toHaveLength(1);
+      const freshSource=message("approval-a2","group-a","同意向「目标群」共享摘要：暂停测试摘要","root-a");
+      stage(freshSource,authA);
+      const second=host.listTopicShareApprovals().find(c=>c.summary==="暂停测试摘要")!;
+      expect(second.state).toBe("ready");
+      const secondGrant=host.approveTopicShare(second.candidateId);
+      const sending=host.sendApprovedTopicShare(secondGrant.id);
+      await beforeEffect;
+      await host.handleInboundRecall({platform:"feishu",channelId,platformMessageId:"approval-a2",chatId:"group-a",occurredAt:new Date().toISOString()});
+      release();
+      expect(await sending).toMatchObject({sent:false,state:"failed"});
+      expect(sent).toHaveLength(1);
       await host.handleInboundRecall({platform:"feishu",channelId,platformMessageId:"approval-b",chatId:"group-b",occurredAt:new Date().toISOString()});
       await expect(host.sendApprovedTopicShare(approved.id)).rejects.toThrow(/授权|变化/);
       expect(host.store.topics.listTopicSharedSummaries(topicB.id,authB,a=>host.verifyTopicAuthority(a))).toEqual([]);
       expect(sent).toHaveLength(1);
-    }finally{await host.close();rmSync(temp,{recursive:true,force:true});}
+    }finally{release();await host.close();rmSync(temp,{recursive:true,force:true});}
   });
 });

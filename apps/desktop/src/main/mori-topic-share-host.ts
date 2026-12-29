@@ -108,16 +108,40 @@ export class MoriTopicShareHost {
       const item=s.r.item!;
       const view:TopicShareCandidateView={candidateId:digest([s.r.ref,item.id,item.specRevision,s.summary,s.targetName]),
         sourceName:s.r.name,targetName:s.targetName,summary:s.summary,sourceTopicName:s.r.topicName,itemName:item.title,state:"awaiting_target"};
-      const candidateTargets=target.filter(t=>matches(s,t));
+      const existing=this.host.store.topics.findTopicShareByApprovalRef(s.r.ref);
+      if(existing){
+        if(existing.sourceApprovalRef!==s.r.ref || existing.state==="revoked")return {view:{...view,state:"failed"}};
+        // An old source consent always retains its original paired target.
+        // A newer target consent can never silently retarget/reissue it.
+        let live:TopicShareGrant;
+        try{live=this.getLiveShare(existing.id);}catch{return {view:{...view,state:"failed"}};}
+        const t=target.find(t=>t.r.ref===live.targetApprovalRef);
+        if(!t)return {view:{...view,state:"failed"}};
+        const actionKey=digest([live.sourceApprovalRef,live.targetApprovalRef,live.itemId,live.specRevision,
+          live.approvedSummary,live.sourceTopicId,live.targetTopicId,live.targetAddress]);
+        const approval:TopicShareApproval={actionKey,sourceTopicId:live.sourceTopicId,targetTopicId:live.targetTopicId,itemId:live.itemId,
+          expectedSpecRevision:live.specRevision,sourceAuthority:live.sourceAuthority,targetAuthority:live.targetAuthority,
+          sourceApprovalRef:live.sourceApprovalRef,targetApprovalRef:live.targetApprovalRef,
+          approvedSummary:live.approvedSummary,targetAddress:live.targetAddress};
+        // Reconcile a crash between the durable Outbox receipt and grant status.
+        const attempt=this.host.store.findOutboxByIntent(live.targetAddress.channelId,digest(["topic-share",live.id]));
+        if(attempt?.status==="sent"&&attempt.messageId&&live.state!=="sent")
+          live=this.host.store.topics.recordTopicShareDelivery(live.id,"sent",{messageId:attempt.messageId});
+        else if(attempt?.status==="unknown"&&live.state!=="sent")
+          live=this.host.store.topics.recordTopicShareDelivery(live.id,"unknown",{outboxId:attempt.id,state:"unknown"});
+        return {view:{...view,candidateId:actionKey,targetTopicName:t.r.topicName,
+          state:live.state==="sent"?"sent":live.state==="unknown"?"unknown":attempt?.status==="failed"?"failed":"ready"},approval};
+      }
+      const candidateTargets=target.filter(t=>matches(s,t)&&!this.host.store.topics.findTopicShareByApprovalRef(t.r.ref));
       if(!candidateTargets.length)return {view};
-      // Multiple real groups with the same display name, several distinct
-      // source items for a vague target consent, or multiple target topics
-      // require clarification. Never guess or combine groups.
+      // Multiple groups with the same display name, several unconsumed sources
+      // for a vague target consent, or distinct target topics require clarification.
       const distinct=new Set(candidateTargets.map(t=>digest([t.r.auth.scopeId,t.r.topicId])));
       const directoryNames=Object.values(this.host.store.listChatNames());
       const duplicated=directoryNames.filter(n=>n===s.targetName).length>1||
         directoryNames.filter(n=>n===s.r.name).length>1;
-      if(duplicated||distinct.size!==1||sources.filter(other=>candidateTargets.some(t=>matches(other,t))).length!==1){
+      if(duplicated||distinct.size!==1||sources.filter(other=>
+        !this.host.store.topics.findTopicShareByApprovalRef(other.r.ref)&&candidateTargets.some(t=>matches(other,t))).length!==1){
         return {view:{...view,state:"ambiguous"}};
       }
       const t=candidateTargets[0]!;
@@ -125,21 +149,7 @@ export class MoriTopicShareHost {
       const approval:TopicShareApproval={actionKey,sourceTopicId:s.r.topicId,targetTopicId:t.r.topicId,itemId:item.id,
         expectedSpecRevision:item.specRevision,sourceAuthority:s.r.auth,targetAuthority:t.r.auth,sourceApprovalRef:s.r.ref,
         targetApprovalRef:t.r.ref,approvedSummary:s.summary,targetAddress:t.r.address};
-      let prior=this.host.store.topics.findTopicShareByAction(s.r.auth.scopeId,actionKey);
-      if(prior?.state==="revoked")return {view:{...view,state:"awaiting_target"}};
-      let failed=false;
-      if(prior){
-        // Reconcile a crash between durable Outbox receipt and the separate
-        // grant status. This is a read of existing delivery, never a new send.
-        const attempt=this.host.store.findOutboxByIntent(t.r.address.channelId,digest(["topic-share",prior.id]));
-        if(attempt?.status==="sent"&&attempt.messageId&&prior.state!=="sent")
-          prior=this.host.store.topics.recordTopicShareDelivery(prior.id,"sent",{messageId:attempt.messageId});
-        else if(attempt?.status==="unknown"&&prior.state!=="sent")
-          prior=this.host.store.topics.recordTopicShareDelivery(prior.id,"unknown",{outboxId:attempt.id,state:"unknown"});
-        else if(attempt?.status==="failed")failed=true;
-      }
-      return {view:{...view,candidateId:actionKey,targetTopicName:t.r.topicName,
-        state:prior?.state==="sent"?"sent":prior?.state==="unknown"?"unknown":failed?"failed":"ready"},approval};
+      return {view:{...view,candidateId:actionKey,targetTopicName:t.r.topicName,state:"ready"},approval};
     });
   }
   listTopicShareApprovals():TopicShareCandidateView[]{return this.candidates().map(c=>c.view);}
