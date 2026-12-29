@@ -95,6 +95,9 @@ function ActivityItem({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const inflight = useRef(false);
+  const observed = useRef<
+    Pick<TopicActivityCommand, "expectedRevision" | "expectedSpecRevision" | "decisionToken"> | undefined
+  >(undefined);
   const attempt = useRef<{ shape: string; id: string } | null>(null);
   const sectionId = useId();
   const needsText = edit === "append" || edit === "revise" || edit === "answer" || edit === "recover";
@@ -108,8 +111,7 @@ function ActivityItem({
     const parameters = {
       itemId: item.id,
       topicId: topic.id,
-      expectedRevision: item.revision,
-      expectedSpecRevision: item.specRevision,
+      ...observed.current!,
       action,
       ...inputs,
     };
@@ -132,18 +134,29 @@ function ActivityItem({
   };
   const begin = (action: TopicActivityControl) => {
     setError("");
+    observed.current = {
+      expectedRevision: item.revision,
+      expectedSpecRevision: item.specRevision,
+      ...(["approve", "reject", "answer"].includes(action) && item.decision
+        ? { decisionToken: item.decision.token }
+        : {}),
+    };
     setEdit(action);
     setDraft(action === "revise" ? item.objective : "");
     setDest("");
   };
+  const current =
+    !!edit &&
+    actions.includes(edit) &&
+    observed.current?.expectedRevision === item.revision &&
+    observed.current.expectedSpecRevision === item.specRevision &&
+    (!["approve", "reject", "answer"].includes(edit) ||
+      observed.current.decisionToken === item.decision?.token);
   const save = () => {
-    if (!edit || !actions.includes(edit)) return;
+    if (!edit || !current) return;
     void send(edit, {
       ...(needsText && draft.trim() ? { text: draft.trim() } : {}),
       ...(edit === "move" && dest ? { targetTopicId: dest } : {}),
-      ...(["answer", "approve", "reject"].includes(edit) && item.decision
-        ? { decisionToken: item.decision.token }
-        : {}),
     });
   };
   const Icon =
@@ -227,7 +240,7 @@ function ActivityItem({
               ))}
             </div>
           )}
-          {edit && actions.includes(edit) && (
+          {edit && current && (
             <div className="ma-item-control">
               <label>
                 <strong>{ui(actionText[edit])}</strong>
@@ -283,7 +296,7 @@ function ActivityItem({
               </div>
             </div>
           )}
-          {edit && !actions.includes(edit) && (
+          {edit && !current && (
             <small>
               {ui("事项已更新，请重新选择操作。")}{" "}
               <button type="button" onClick={() => setEdit(undefined)}>
@@ -352,7 +365,7 @@ export function TopicActivityPanel({
                   topic={topic}
                   item={item}
                   submit={submit}
-                  destinations={view.topics.filter((t) => t.id !== topic.id && t.open)}
+                  destinations={view.topics.filter((t) => item.moveTargets?.includes(t.id))}
                 />
               ))}
             </section>

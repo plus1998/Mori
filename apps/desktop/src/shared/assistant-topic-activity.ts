@@ -55,6 +55,7 @@ export interface TopicActivityItem extends TopicActivityRuntimeFacts {
   specRevision: number;
   stage: TopicActivityStage;
   nextFollowUpAt?: string;
+  moveTargets?: string[];
   timeline: Array<{ at: string; summary: string }>;
 }
 export interface TopicActivityGroup {

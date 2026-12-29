@@ -119,16 +119,22 @@ export function listTopicActivity(
         const runtime = service.getDesktopWorkItemControls(threadId, topic.id, item.id);
         const reviewed = store.topics.readReviewResult(item.id, topic.id, auth);
         const row = activityItem(item, facts, reviewed ? { ...runtime, result: reviewed } : runtime, detail);
-        if (
-          topic.lifecycle === "open" &&
-          catalog.some(
-            (e) =>
-              e.topic.id !== topic.id &&
-              e.topic.lifecycle === "open" &&
-              e.topic.creatorPrincipalId === auth.principalId,
-          )
-        )
+        const candidates =
+          topic.lifecycle === "open"
+            ? catalog
+                .filter(
+                  ({ topic: t }) =>
+                    t.id !== topic.id &&
+                    t.lifecycle === "open" &&
+                    t.creatorPrincipalId === auth.principalId &&
+                    !t.needsClassification,
+                )
+                .map((e) => e.topic.id)
+            : [];
+        if (candidates.length) {
           row.actions.push("move");
+          row.moveTargets = candidates;
+        }
         if (detail?.item.nextFollowUpAt) row.actions.push("cancel_future");
         return row;
       }),
