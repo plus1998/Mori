@@ -31,6 +31,8 @@ export interface OutboundSendOptions {
   deliveryUuid?: string;
   /** Host-only synchronous fence, rechecked immediately before transport; never serialized. */
   assertBeforeSend?: () => void;
+  /** Digest of exact local bytes authorized for this outbound intent. */
+  approvedAttachmentSha256?:string;
 }
 
 export interface ChannelAddress {
@@ -257,7 +259,7 @@ export interface IMChannelAdapter {
   recallMessage?(messageId: string): Promise<void>;
   sendDirectToUser?(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string; assertBeforeSend?:()=>void },
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string; assertBeforeSend?:()=>void; approvedAttachmentSha256?:string },
   ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }>;
   syncMembers?(): Promise<MemberSyncResult>;
   listChats?(): Promise<ChannelChatSummary[]>;

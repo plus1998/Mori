@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { createHash } from "node:crypto";
 import {
   buildFeishuCardJson,
   checkSensitiveCredentialFilePath,
@@ -1036,8 +1037,15 @@ describe("Feishu outbound message formatting", () => {
         return { file_key: `file_v3_uploaded_${uploaded.length}` };
       };
 
+      // Approved snapshot digest belongs to the exact bytes, not a mutable
+      // path. Simulate replacement after approval/preflight but before upload.
+      const approved=createHash("sha256").update(xlsxBytes).digest("hex");
+      fs.writeFileSync(xlsxPath,Buffer.from("replacement actual bytes"));
+      await expect(adapter.sendFile(address,{path:xlsxPath},{approvedAttachmentSha256:approved})).rejects.toThrow(/实际上传附件内容/);
+      expect(uploaded).toHaveLength(0);
+      fs.writeFileSync(xlsxPath,xlsxBytes);
       // 1. Send .xlsx to group chat
-      const chatRes = await adapter.sendFile(address, { path: xlsxPath });
+      const chatRes = await adapter.sendFile(address, { path: xlsxPath },{approvedAttachmentSha256:approved});
       expect(chatRes).toEqual({
         messageId: "om_file_1",
         fileKey: "file_v3_uploaded_1",

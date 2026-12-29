@@ -224,7 +224,7 @@ export class IMChannelRegistry {
     }
     const replyInThread =
       (opts?.replyInThread ?? address.inThread === true) && adapter.capabilities.threads;
-    const res = await adapter.sendImage(address, image, { replyInThread, ...(opts?.deliveryUuid?{deliveryUuid:opts.deliveryUuid}:{}),...(opts?.assertBeforeSend?{assertBeforeSend:opts.assertBeforeSend}:{}) });
+    const res = await adapter.sendImage(address, image, { replyInThread, ...(opts?.deliveryUuid?{deliveryUuid:opts.deliveryUuid}:{}),...(opts?.assertBeforeSend?{assertBeforeSend:opts.assertBeforeSend}:{}),...(opts?.approvedAttachmentSha256?{approvedAttachmentSha256:opts.approvedAttachmentSha256}:{}) });
     if (res.messageId) {
       this.callbacks.onOutboundAudit?.({
         action: "send_image",
@@ -251,7 +251,7 @@ export class IMChannelRegistry {
     }
     const replyInThread =
       (opts?.replyInThread ?? address.inThread === true) && adapter.capabilities.threads;
-    const res = await adapter.sendFile(address, file, { replyInThread, ...(opts?.deliveryUuid?{deliveryUuid:opts.deliveryUuid}:{}),...(opts?.assertBeforeSend?{assertBeforeSend:opts.assertBeforeSend}:{}) });
+    const res = await adapter.sendFile(address, file, { replyInThread, ...(opts?.deliveryUuid?{deliveryUuid:opts.deliveryUuid}:{}),...(opts?.assertBeforeSend?{assertBeforeSend:opts.assertBeforeSend}:{}),...(opts?.approvedAttachmentSha256?{approvedAttachmentSha256:opts.approvedAttachmentSha256}:{}) });
     if (res.messageId) {
       this.callbacks.onOutboundAudit?.({
         action: "send_file",
@@ -301,7 +301,7 @@ export class IMChannelRegistry {
   async sendDirectToUser(
     channelId: string,
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string; assertBeforeSend?:()=>void },
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string; assertBeforeSend?:()=>void; approvedAttachmentSha256?:string },
   ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }> {
     const adapter = this.require(channelId);
     if (!adapter.capabilities.directMessageByUser || !adapter.sendDirectToUser) {

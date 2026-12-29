@@ -4,7 +4,7 @@ import MarkdownIt from "markdown-it";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID,createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { PROMPT_IMAGE_UPLOAD_MAX_BYTES } from "./prompt-image-file-store";
 import { markFeishuReplyNotDispatched } from "./mori-feishu-reply";
@@ -1076,9 +1076,24 @@ function validateFeishuDisplayFileName(rawName: string): string {
   return trimmed;
 }
 
+/** Capture and authenticate exactly the bounded bytes that will be uploaded.
+ * Never validate one file handle and then reopen its mutable pathname. */
+async function snapshotUploadBytes(handle:fsp.FileHandle,size:number,label:string):Promise<Buffer>{
+  const bytes=Buffer.allocUnsafe(size+1);
+  let offset=0;
+  while(offset<bytes.length){
+    const {bytesRead}=await handle.read(bytes,offset,bytes.length-offset,offset);
+    if(!bytesRead)break;
+    offset+=bytesRead;
+  }
+  if(offset!==size)throw new Error(`发送飞书${label}失败：附件读取时内容已变化，需重新确认。`);
+  return bytes.subarray(0,size);
+}
+function snapshotDigest(bytes:Buffer):string{return createHash("sha256").update(bytes).digest("hex");}
+
 async function prepareFeishuOutboundFileStream(
   source: OutboundFileSource,
-): Promise<{ stream: Readable; fileName: string; fileType: FeishuUploadFileType; cleanup?: () => void }> {
+): Promise<{ stream: Readable; digest:string; fileName: string; fileType: FeishuUploadFileType; cleanup?: () => void }> {
   const localPath = source.path?.trim() || "";
   if (!localPath) {
     throw new Error("发送飞书文件失败：请提供本地文件绝对路径（filePath）。");
@@ -1117,7 +1132,7 @@ async function prepareFeishuOutboundFileStream(
     throw new Error(`发送飞书文件已拦截：出于安全考虑禁止外发密钥或敏感凭据文件（${canonicalBlock}）。`);
   }
 
-  let handle: fsp.FileHandle | undefined;
+  let handle: fsp.FileHandle | undefined,bytes:Buffer;
   try {
     handle = await fsp.open(canonicalPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     const stat = await handle.stat();
@@ -1130,10 +1145,8 @@ async function prepareFeishuOutboundFileStream(
     if (stat.size > FEISHU_FILE_UPLOAD_MAX_BYTES) {
       throw new Error("发送飞书文件失败：文件大小超过飞书 30 MB 限制。");
     }
-    const scanLen = Math.min(stat.size, 64 * 1024);
-    const headerBuf = Buffer.alloc(scanLen);
-    const { bytesRead } = await handle.read(headerBuf, 0, scanLen, 0);
-    const contentBlock = detectSensitiveCredentialContent(headerBuf.subarray(0, bytesRead));
+    bytes=await snapshotUploadBytes(handle,stat.size,"文件");
+    const contentBlock = detectSensitiveCredentialContent(bytes.subarray(0,64*1024));
     if (contentBlock) {
       throw new Error(`发送飞书文件已拦截：出于安全考虑禁止外发密钥或敏感凭据文件（${contentBlock}）。`);
     }
@@ -1147,9 +1160,10 @@ async function prepareFeishuOutboundFileStream(
   }
 
   const fileType = resolveFeishuFileType(fileName);
-  const stream = fs.createReadStream(canonicalPath);
+  const stream = Readable.from(bytes!);
   return {
     stream,
+    digest:snapshotDigest(bytes!),
     fileName,
     fileType,
     cleanup: () => {
@@ -1220,20 +1234,9 @@ function isSupportedFeishuImageContentType(contentType: string | undefined): boo
   );
 }
 
-async function readLocalFileHeaderBytes(filePath: string, maxBytes = 32): Promise<Buffer> {
-  const handle = await fsp.open(filePath, "r");
-  try {
-    const buf = Buffer.alloc(maxBytes);
-    const { bytesRead } = await handle.read(buf, 0, maxBytes, 0);
-    return buf.subarray(0, bytesRead);
-  } finally {
-    await handle.close();
-  }
-}
-
 async function prepareFeishuOutboundImageStream(
   source: OutboundImageSource,
-): Promise<{ stream: Readable; cleanup?: () => void }> {
+): Promise<{ stream: Readable; digest:string; cleanup?: () => void }> {
   const localPath = source.path?.trim() || "";
   const remoteUrl = source.url?.trim() || "";
   if ((localPath ? 1 : 0) + (remoteUrl ? 1 : 0) !== 1) {
@@ -1244,33 +1247,30 @@ async function prepareFeishuOutboundImageStream(
     if (!path.isAbsolute(localPath)) {
       throw new Error("发送飞书图片失败：imagePath 必须是绝对路径。");
     }
-    let stat: fs.Stats;
-    try {
-      stat = await fsp.stat(localPath);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      if (code === "ENOENT") {
-        throw new Error(`发送飞书图片失败：找不到图片文件（${localPath}）。`);
-      }
-      throw new Error(`发送飞书图片失败：无法读取图片文件（${error instanceof Error ? error.message : String(error)}）。`);
-    }
-    if (!stat.isFile()) {
-      throw new Error(`发送飞书图片失败：指定路径不是文件（${localPath}）。`);
-    }
-    if (stat.size <= 0) {
-      throw new Error("发送飞书图片失败：图片文件为空（0 字节）。");
-    }
-    if (stat.size > FEISHU_IMAGE_UPLOAD_MAX_BYTES) {
-      throw new Error("发送飞书图片失败：图片大小超过飞书 10 MB 限制。");
-    }
-    const ext = path.extname(localPath).toLowerCase();
-    const headerBytes = await readLocalFileHeaderBytes(localPath);
-    if (!isSupportedFeishuImageMagic(headerBytes) && !FEISHU_SUPPORTED_IMAGE_EXTENSIONS.has(ext)) {
-      throw new Error("发送飞书图片失败：仅支持 JPG、JPEG、PNG、WEBP、GIF、BMP、ICO、TIFF 或 HEIC 格式的图片。");
-    }
-    const stream = fs.createReadStream(localPath);
+    let handle:fsp.FileHandle|undefined,bytes:Buffer;
+    try{
+      const resolved=path.resolve(localPath),canonical=await fsp.realpath(resolved);
+      const block=checkSensitiveCredentialFilePath(resolved)||checkSensitiveCredentialFilePath(canonical);
+      if(block)throw Error("发送飞书图片失败：禁止外发敏感凭据路径。");
+      handle=await fsp.open(canonical,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+      const stat=await handle.stat();
+      if(!stat.isFile())throw Error("发送飞书图片失败：指定路径不是文件。");
+      if(stat.size<=0)throw Error("发送飞书图片失败：图片文件为空（0 字节）。");
+      if(stat.size>FEISHU_IMAGE_UPLOAD_MAX_BYTES)throw Error("发送飞书图片失败：图片大小超过飞书 10 MB 限制。");
+      bytes=await snapshotUploadBytes(handle,stat.size,"图片");
+      if(detectSensitiveCredentialContent(bytes.subarray(0,64*1024)))throw Error("发送飞书图片失败：禁止外发敏感凭据内容。");
+      const ext=path.extname(localPath).toLowerCase();
+      if(!isSupportedFeishuImageMagic(bytes)&&!FEISHU_SUPPORTED_IMAGE_EXTENSIONS.has(ext))
+        throw Error("发送飞书图片失败：仅支持 JPG、JPEG、PNG、WEBP、GIF、BMP、ICO、TIFF 或 HEIC 格式的图片。");
+    }catch(error){
+      if(error instanceof Error&&error.message.startsWith("发送飞书图片失败"))throw error;
+      if((error as NodeJS.ErrnoException)?.code==="ENOENT")throw Error("发送飞书图片失败：找不到图片文件。");
+      throw Error("发送飞书图片失败：无法读取图片文件。");
+    }finally{await handle?.close();}
+    const stream=Readable.from(bytes!);
     return {
       stream,
+      digest:snapshotDigest(bytes!),
       cleanup: () => {
         if (stream.listenerCount("error") === 0) {
           stream.on("error", () => {});
@@ -1342,7 +1342,7 @@ async function prepareFeishuOutboundImageStream(
     throw new Error("发送飞书图片失败：远程资源不是飞书支持的图片格式（仅支持 JPG、JPEG、PNG、WEBP、GIF、BMP、ICO、TIFF 或 HEIC）。");
   }
 
-  return { stream: Readable.from(bytes) };
+  return { stream: Readable.from(bytes),digest:snapshotDigest(bytes) };
 }
 
 export function buildFeishuCardJson(spec: OutboundCardSpec): Record<string, unknown> {
@@ -1798,8 +1798,8 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     }
   }
 
-  private async uploadOutboundImage(source: OutboundImageSource,assertBeforeSend?:()=>void): Promise<string> {
-    let prepared: { stream: Readable; cleanup?: () => void };
+  private async uploadOutboundImage(source: OutboundImageSource,assertBeforeSend?:()=>void,approvedDigest?:string): Promise<string> {
+    let prepared: { stream: Readable; digest:string; cleanup?: () => void };
     try {
       prepared = await prepareFeishuOutboundImageStream(source);
     } catch (error) {
@@ -1808,6 +1808,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       );
     }
     try {
+      if(approvedDigest&&prepared.digest!==approvedDigest)throw Error("发送飞书图片失败：实际上传附件内容与授权摘要不同，需重新确认。");
       assertBeforeSend?.();
       const res = (await this.client.im.v1.image.create({
         data: {
@@ -1865,7 +1866,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string; imageKey: string }> {
     opts?.assertBeforeSend?.();
-    const imageKey = await this.uploadOutboundImage(image,opts?.assertBeforeSend);
+    const imageKey = await this.uploadOutboundImage(image,opts?.assertBeforeSend,opts?.approvedAttachmentSha256);
     const content = JSON.stringify({ image_key: imageKey });
     await feishuSendLimit.acquire(address.chatId);
     opts?.assertBeforeSend?.();
@@ -1902,8 +1903,9 @@ export class FeishuIMAdapter implements IMChannelAdapter {
   private async uploadOutboundFile(
     source: OutboundFileSource,
     assertBeforeSend?:()=>void,
+    approvedDigest?:string,
   ): Promise<{ fileKey: string; fileName: string; fileType: FeishuUploadFileType }> {
-    let prepared: { stream: Readable; fileName: string; fileType: FeishuUploadFileType; cleanup?: () => void };
+    let prepared: { stream: Readable; digest:string; fileName: string; fileType: FeishuUploadFileType; cleanup?: () => void };
     try {
       prepared = await prepareFeishuOutboundFileStream(source);
     } catch (error) {
@@ -1912,6 +1914,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       );
     }
     try {
+      if(approvedDigest&&prepared.digest!==approvedDigest)throw Error("发送飞书文件失败：实际上传附件内容与授权摘要不同，需重新确认。");
       assertBeforeSend?.();
       const res = (await this.client.im.v1.file.create({
         data: {
@@ -1978,7 +1981,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string; fileKey: string; fileName: string }> {
     opts?.assertBeforeSend?.();
-    const uploaded = await this.uploadOutboundFile(file,opts?.assertBeforeSend);
+    const uploaded = await this.uploadOutboundFile(file,opts?.assertBeforeSend,opts?.approvedAttachmentSha256);
     const content = JSON.stringify({ file_key: uploaded.fileKey });
     await feishuSendLimit.acquire(address.chatId);
     opts?.assertBeforeSend?.();
@@ -2055,16 +2058,16 @@ export class FeishuIMAdapter implements IMChannelAdapter {
 
   async sendDirectToUser(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string; assertBeforeSend?:()=>void },
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string; assertBeforeSend?:()=>void; approvedAttachmentSha256?:string },
   ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }> {
     payload.assertBeforeSend?.();
     let uploadedImageKey: string | undefined;
     let uploadedFile: { fileKey: string; fileName: string } | undefined;
     if (payload.file) {
-      const res = await this.uploadOutboundFile(payload.file,payload.assertBeforeSend);
+      const res = await this.uploadOutboundFile(payload.file,payload.assertBeforeSend,payload.approvedAttachmentSha256);
       uploadedFile = { fileKey: res.fileKey, fileName: res.fileName };
     } else if (payload.image) {
-      uploadedImageKey = await this.uploadOutboundImage(payload.image,payload.assertBeforeSend);
+      uploadedImageKey = await this.uploadOutboundImage(payload.image,payload.assertBeforeSend,payload.approvedAttachmentSha256);
     }
     await feishuSendLimit.acquire(platformUserId);
     payload.assertBeforeSend?.();

@@ -237,6 +237,7 @@ export class OperatorOutboxWorker {
         ...(isRecord(payload.opts)?payload.opts as OutboundSendOptions:{}),
         ...(adapter.platform==="feishu"&&record.intentKey?{deliveryUuid:createHash("sha256").update(record.id).digest("hex").slice(0,32)}:{}),
         assertBeforeSend:assertAuthorized,
+        ...(typeof payload.attachmentSha256==="string"?{approvedAttachmentSha256:payload.attachmentSha256}:{}),
       };
       const jobId = typeof payload.jobId === "string" && payload.jobId.trim() ? payload.jobId.trim() : undefined;
 
@@ -304,6 +305,7 @@ export class OperatorOutboxWorker {
           ...(payload.file?{file:payload.file as OutboundFileSource}:{}),
           ...(sendOpts.deliveryUuid?{deliveryUuid:sendOpts.deliveryUuid}:{}),
           assertBeforeSend:assertAuthorized,
+          ...(sendOpts.approvedAttachmentSha256?{approvedAttachmentSha256:sendOpts.approvedAttachmentSha256}:{}),
         });
         messageId=res.messageId;fullReceipt={...res};
         if(!messageId)throw new Error("私聊发送回执无消息 ID");
