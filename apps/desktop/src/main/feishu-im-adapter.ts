@@ -1798,7 +1798,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     }
   }
 
-  private async uploadOutboundImage(source: OutboundImageSource): Promise<string> {
+  private async uploadOutboundImage(source: OutboundImageSource,assertBeforeSend?:()=>void): Promise<string> {
     let prepared: { stream: Readable; cleanup?: () => void };
     try {
       prepared = await prepareFeishuOutboundImageStream(source);
@@ -1808,6 +1808,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       );
     }
     try {
+      assertBeforeSend?.();
       const res = (await this.client.im.v1.image.create({
         data: {
           image_type: "message",
@@ -1864,7 +1865,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string; imageKey: string }> {
     opts?.assertBeforeSend?.();
-    const imageKey = await this.uploadOutboundImage(image);
+    const imageKey = await this.uploadOutboundImage(image,opts?.assertBeforeSend);
     const content = JSON.stringify({ image_key: imageKey });
     await feishuSendLimit.acquire(address.chatId);
     opts?.assertBeforeSend?.();
@@ -1900,6 +1901,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
 
   private async uploadOutboundFile(
     source: OutboundFileSource,
+    assertBeforeSend?:()=>void,
   ): Promise<{ fileKey: string; fileName: string; fileType: FeishuUploadFileType }> {
     let prepared: { stream: Readable; fileName: string; fileType: FeishuUploadFileType; cleanup?: () => void };
     try {
@@ -1910,6 +1912,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       );
     }
     try {
+      assertBeforeSend?.();
       const res = (await this.client.im.v1.file.create({
         data: {
           file_type: prepared.fileType,
@@ -1975,7 +1978,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string; fileKey: string; fileName: string }> {
     opts?.assertBeforeSend?.();
-    const uploaded = await this.uploadOutboundFile(file);
+    const uploaded = await this.uploadOutboundFile(file,opts?.assertBeforeSend);
     const content = JSON.stringify({ file_key: uploaded.fileKey });
     await feishuSendLimit.acquire(address.chatId);
     opts?.assertBeforeSend?.();
@@ -2058,10 +2061,10 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     let uploadedImageKey: string | undefined;
     let uploadedFile: { fileKey: string; fileName: string } | undefined;
     if (payload.file) {
-      const res = await this.uploadOutboundFile(payload.file);
+      const res = await this.uploadOutboundFile(payload.file,payload.assertBeforeSend);
       uploadedFile = { fileKey: res.fileKey, fileName: res.fileName };
     } else if (payload.image) {
-      uploadedImageKey = await this.uploadOutboundImage(payload.image);
+      uploadedImageKey = await this.uploadOutboundImage(payload.image,payload.assertBeforeSend);
     }
     await feishuSendLimit.acquire(platformUserId);
     payload.assertBeforeSend?.();
