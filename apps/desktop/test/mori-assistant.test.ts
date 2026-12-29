@@ -436,7 +436,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    send({method:'item/completed',params:{threadId:thread,item:{id:'reason-'+turn,type:'reasoning',summary:['先分析问题','再组织回答']}}});
    complete();
   }
-  else if(text==='activity-chat'){
+  else if(text==='activity-chat'||text.startsWith('activity-block-original-main')){
    send({method:'item/started',params:{threadId:thread,item:{id:'reasoning-'+turn,type:'reasoning'}}});
    void finish();
   }
@@ -6061,3 +6061,82 @@ test("v3 later request cannot fresh-start an active worker's unchanged goal",asy
     expect(f.operator.topics.getCurrentWorkItem(original.item.id,f.auth)?.specRevision).toBe(1);
   }finally{await f.close();}
 },35000);
+
+
+test("v3 Codex result wakes the exact Main after a busy turn with a stale native fingerprint; only a proved pre-run queue can recover",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const {sessionEndpointControlId}=await import("../src/main/session-endpoint-record");
+    const v2=f.conversations.conversationV2(), store=f.service["store"];
+    const control=sessionEndpointControlId({assistantId:f.service.assistantId,scopeId:f.auth.scopeId},{kind:"assistant",id:f.topic.id});
+    f.bus.setMuted(control,true);
+    const r=await f.start("real-result-wake","synthetic worker completed");
+    const direct=await f.start("live-result-wake","another synthetic worker completed");
+    const until=async(check:()=>boolean)=>{for(let i=0;i<1000&&!check();i++)await Bun.sleep(10);expect(check()).toBe(true);};
+    let resultId="";
+    await until(()=>{
+      const row=f.db.prepare("SELECT bus_message_id FROM session_messages WHERE meta_kind='endpoint.result' AND endpoint_state='deferred' AND json_extract(endpoint_request,'$.subjectId')=?").get(r.item.id);
+      if(typeof row?.bus_message_id==="string")resultId=row.bus_message_id;
+      return !!resultId;
+    });
+    let directId="";
+    await until(()=>{
+      const row=f.db.prepare("SELECT bus_message_id FROM session_messages WHERE meta_kind='endpoint.result' AND endpoint_state='deferred' AND json_extract(endpoint_request,'$.subjectId')=?").get(direct.item.id);
+      if(typeof row?.bus_message_id==="string")directId=row.bus_message_id;
+      return !!directId;
+    });
+    const oldNative=f.conversations.getThreadCoreSession(f.threadId)?.externalSessionId;
+    expect(oldNative).toBeTruthy();
+    const main=await f.service.enqueue("activity-block-original-main","desktop","holding-main",f.threadId,undefined,[],
+      {topicAuthority:f.auth,topicId:f.topic.id,sourceKey:"holding-main"});
+    let heldError:unknown,heldSettled=false;
+    void main.completion.then(()=>{heldSettled=true;},e=>{heldError=e;heldSettled=true;});
+    await until(()=>heldSettled||v2.getRun(f.threadId,"mori-run-holding-main")?.status==="running");
+    if(heldSettled)throw Error("Holding Main settled: "+String(heldError)+" run="+String(v2.getRun(f.threadId,"mori-run-holding-main")?.status));
+    // Exact shape observed in real Codex dev: Topic is authorised to this physical
+    // thread, but its prior native connection was captured under another fingerprint.
+    store.state.topicContextsByThread![f.threadId]="previous-authorized-native-context";
+    await store.save();
+    f.bus.setMuted(control,false);
+    await f.bus.drainEndpoints(f.service.assistantId);
+    expect(v2.getMessage(f.threadId,"mori-user-"+resultId)).toBeUndefined();
+    expect(v2.getRun(f.threadId,"mori-run-"+resultId)).toBeUndefined();
+    expect(v2.getMessage(f.threadId,"mori-user-"+directId)).toBeUndefined();
+    // Isolate the previously persisted V2-before-run crash/failed-preflight boundary.
+    // The exact original task message is persisted by the real acceptMessage writer.
+    const saved=f.db.prepare("SELECT endpoint_request,body FROM session_messages WHERE bus_message_id=?").get(resultId)!;
+    const original={...JSON.parse(String(saved.endpoint_request)),body:String(saved.body)};
+    await f.service["acceptMessage"](f.service["bodyResultPrompt"](original),"task",resultId,f.threadId,[],undefined,true);
+    f.db.prepare("UPDATE session_messages SET endpoint_state='unknown',status='unknown',endpoint_receipt=?,endpoint_after_ms=0 WHERE bus_message_id=?")
+      .run(JSON.stringify({busMessageId:resultId,state:"unknown",nativeId:f.threadId,turnId:"mori-run-"+resultId}),resultId);
+    expect(v2.getMessage(f.threadId,"mori-user-"+resultId)?.status).toBe("queued");
+    await f.bus.drainEndpoints(f.service.assistantId);
+    expect(v2.getRun(f.threadId,"mori-run-"+resultId)).toBeUndefined();
+    await fs.writeFile(path.join(f.root,"activity-reply"),"ok");
+    await fs.writeFile(path.join(f.root,"activity-complete"),"ok");
+    await main.completion;
+    await until(()=>{
+      void f.bus.drainEndpoints(f.service.assistantId);
+      return [resultId,directId].every(id=>f.db.prepare("SELECT endpoint_state FROM session_messages WHERE bus_message_id=?").get(id)?.endpoint_state==="consumed");
+    });
+    expect(v2.getRun(f.threadId,"mori-run-"+directId)?.status).toBe("completed");
+    expect(f.db.prepare("SELECT count(*) n FROM conversation_messages_v2 WHERE message_id=?").get("mori-user-"+directId)?.n).toBe(1);
+    expect(v2.getRun(f.threadId,"mori-run-"+resultId)?.status).toBe("completed");
+    expect(v2.getMessage(f.threadId,"mori-user-"+resultId)?.status).toBe("final");
+    expect(f.db.prepare("SELECT count(*) n FROM conversation_runs_v2 WHERE run_id=?").get("mori-run-"+resultId)?.n).toBe(1);
+    expect(f.db.prepare("SELECT count(*) n FROM conversation_messages_v2 WHERE message_id=?").get("mori-user-"+resultId)?.n).toBe(1);
+    // Fresh scoped runtime did not resume or retroactively bless the prior native.
+    expect(store.state.topicContextsByThread![f.threadId]).toBe("previous-authorized-native-context");
+    expect(f.conversations.getThreadCoreSession(f.threadId)?.externalSessionId).toBe(oldNative);
+    const existing=await f.bus.dispatchEndpoint(original);
+    expect(existing.state).toBe("consumed");
+    expect(existing.busMessageId).toBe(resultId);
+    // A lost final Bus receipt after a real native turn must reconcile that same
+    // run, never execute it again.
+    f.db.prepare("UPDATE session_messages SET endpoint_state='unknown',status='unknown',endpoint_receipt=?,endpoint_after_ms=0 WHERE bus_message_id=?")
+      .run(JSON.stringify({busMessageId:resultId,state:"unknown",nativeId:f.threadId,turnId:"mori-run-"+resultId}),resultId);
+    await f.bus.drainEndpoints(f.service.assistantId);
+    expect((await f.bus.dispatchEndpoint(original)).state).toBe("consumed");
+    expect(f.db.prepare("SELECT count(*) n FROM conversation_runs_v2 WHERE run_id=?").get("mori-run-"+resultId)?.n).toBe(1);
+  }finally{await f.close();}
+},30000);

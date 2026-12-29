@@ -1597,7 +1597,7 @@ export class SessionMessageBus {
       }
       if (r.state==="accepted" || r.state==="unknown") {
         if (allowReconcile && adapter.reconcile) {
-          const evidence=await adapter.reconcile(structuredClone(c),{busMessageId:id});
+          const evidence=await adapter.reconcile(structuredClone(c),{busMessageId:id,receipt:structuredClone(r)});
           if (evidence) return this.finishEndpoint(record,evidence);
         }
         this.store.delayEndpointInspection(record,this.now()+5000);

@@ -48,7 +48,7 @@ export interface SessionEndpointAdapter {
   /** Optional read-only lookup of real receipts for an interrupted dispatch. Never starts work. */
   reconcile?(
     command: SessionEndpointCommand,
-    attempt: { busMessageId: string },
+    attempt: { busMessageId: string; receipt?: SessionEndpointReceipt },
   ): Promise<SessionEndpointAck | undefined>;
   onReceipt?(command: SessionEndpointCommand, receipt: SessionEndpointReceipt): void;
 }
