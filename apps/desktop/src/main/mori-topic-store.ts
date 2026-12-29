@@ -209,7 +209,7 @@ export class MoriTopicStore {
   private mapTopic(row:Row,auth:TopicAuthority):TopicRecord {
     // Summary/title can be derived from private resources; only disclose under the exact original context.
     const sameContext=row.creator_principal_id===auth.principalId && row.summary_fingerprint===auth.contextFingerprint;
-    return {id:row.id,scopeId:row.scope_id,title:sameContext?row.title:"已关联话题",summary:sameContext?row.summary:"",creatorPrincipalId:row.creator_principal_id,lifecycle:row.lifecycle,revision:row.revision,createdAt:row.created_at,updatedAt:row.updated_at,...(row.legacy_thread_id?{legacyThreadId:row.legacy_thread_id}:{}),needsClassification:Boolean(row.needs_classification)};
+    return {id:row.id,scopeId:row.scope_id,title:sameContext?row.title:"已关联话题",summary:sameContext?row.summary:"",creatorPrincipalId:row.creator_principal_id,lifecycle:row.lifecycle,revision:row.revision,createdAt:row.created_at,updatedAt:row.updated_at,...(row.legacy_thread_id?{legacyThreadId:row.legacy_thread_id}:{}),needsClassification:Boolean(row.needs_classification)||!sameContext};
   }
   listTopics(scopeId:string,auth:TopicAuthority):TopicRecord[] {
     this.verify(auth,scopeId); return this.rows("SELECT * FROM assistant_topics WHERE scope_id=? ORDER BY updated_at DESC,id",scopeId).filter(r=>r.creator_principal_id===auth.principalId || auth.allowedTopicIds?.includes(r.id) || auth.isOwner).map(r=>this.mapTopic(r,auth));
