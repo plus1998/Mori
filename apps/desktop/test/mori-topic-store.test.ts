@@ -278,6 +278,12 @@ describe("persistent Topic catalog", () => {
     expect(s.legacyMapping("work_item", local.id)?.mappedId).toBe(local.id);
     expect(s.legacyMapping("work_item", unknown.id)?.disposition).toBe("quarantined");
     expect(s.legacyMapping("session", "im-1")?.disposition).toBe("quarantined");
+    expect(s.candidateReplySubscriptions(local.id)[0]?.address).toMatchObject({
+      platform: "desktop",
+      chatId: "desktop-1",
+      threadKey: "desktop-1",
+    });
+    expect(s.candidateReplySubscriptions(unknown.id)).toHaveLength(0);
     const saved = o.getWorkItem(local.id);
     expect(saved?.title).toBe(local.title);
     expect(saved?.executions?.[0]?.status).toBe("running");
