@@ -34,6 +34,7 @@ interface PendingDebounceBucket {
 }
 
 interface QueuedBatchItem {
+  urgent?:boolean;
   batch: MessageBatchRecord;
   principal: PrincipalRecord;
   latestMessage: NormalizedInboundMessage;
@@ -79,6 +80,8 @@ export class OperatorInboundCoordinator {
   private closed = false;
 
   constructor(private readonly deps: OperatorInboundCoordinatorDeps) {}
+
+  get busy():boolean{return this.activeTotal>0||this.queue.length>0||this.controlRunning;}
 
   private nowMs(): number {
     return this.deps.now ? this.deps.now() : Date.now();
@@ -135,6 +138,7 @@ export class OperatorInboundCoordinator {
     message: NormalizedInboundMessage;
     principal: PrincipalRecord;
     batchId?: string;
+    urgent?:boolean;
   }): { batch: MessageBatchRecord; coalesced: boolean } {
     if (this.closed) {
       throw new Error("OperatorInboundCoordinator 已关闭。");
@@ -224,6 +228,7 @@ export class OperatorInboundCoordinator {
         batch,
         principal: input.principal,
         latestMessage: input.message,
+        ...(input.urgent?{urgent:true}:{}),
       });
       return { batch, coalesced: false };
     }
@@ -298,6 +303,7 @@ export class OperatorInboundCoordinator {
   private enqueueReady(item: QueuedBatchItem): void {
     this.queue.push(item);
     this.queue.sort((a, b) => {
+      if(Boolean(a.urgent)!==Boolean(b.urgent))return a.urgent?-1:1;
       if (a.batch.priority !== b.batch.priority) {
         return a.batch.priority - b.batch.priority;
       }

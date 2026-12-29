@@ -16,6 +16,7 @@ export type InboxAcceptInput = InboxIdentity & {
   scopeId: string;
   principalId: string;
   sourceRef: string;
+  authorityVersion?: string;
   priority?: number;
   receivedAt?: number;
   contentVersion?: number;
@@ -27,6 +28,7 @@ export interface InboxReceipt {
   scopeId: string;
   principalId: string;
   sourceRef: string;
+  authorityVersion?: string;
   contentVersion: number;
   priority: number;
   state: InboxState;
@@ -62,6 +64,7 @@ function map(row: Row): InboxReceipt {
     identity: { platform: String(row.platform), channelId: String(row.channel_id), targetId: String(row.target_id),
       sourceId: String(row.source_id), ...(row.tenant_key ? { tenantKey: String(row.tenant_key) } : {}) },
     scopeId: String(row.scope_id), principalId: String(row.principal_id), sourceRef: String(row.source_ref),
+    ...(row.authority_version?{authorityVersion:String(row.authority_version)}:{}),
     contentVersion: Number(row.content_version), priority: Number(row.priority), state: String(row.state) as InboxState,
     receivedAt: Number(row.received_at), updatedAt: Number(row.updated_at), attemptCount: Number(row.attempt_count),
     ...(row.attempt_id ? { attemptId: opt("attempt_id")! } : {}),
@@ -84,7 +87,7 @@ export class MoriAssistantInbox {
       CREATE TABLE IF NOT EXISTS assistant_inbox (
         inbox_key TEXT PRIMARY KEY, platform TEXT NOT NULL, tenant_key TEXT NOT NULL,
         channel_id TEXT NOT NULL, target_id TEXT NOT NULL, source_id TEXT NOT NULL,
-        scope_id TEXT NOT NULL, principal_id TEXT NOT NULL, source_ref TEXT NOT NULL,
+        scope_id TEXT NOT NULL, principal_id TEXT NOT NULL, source_ref TEXT NOT NULL, authority_version TEXT,
         priority INTEGER NOT NULL DEFAULT 3,
         content_version INTEGER NOT NULL DEFAULT 1,
         state TEXT NOT NULL, received_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
@@ -104,6 +107,8 @@ export class MoriAssistantInbox {
         state TEXT NOT NULL, receipt TEXT, reason TEXT
       );
     `);
+    if(!new Set(db.prepare("PRAGMA table_info(assistant_inbox)").all().map(row=>String(row.name))).has("authority_version"))
+      db.exec("ALTER TABLE assistant_inbox ADD COLUMN authority_version TEXT");
   }
   get(key: string): InboxReceipt | undefined {
     const row = this.db.prepare("SELECT * FROM assistant_inbox WHERE inbox_key=?").get(key) as Row | undefined;
@@ -129,12 +134,12 @@ export class MoriAssistantInbox {
     const state = recalled ? "cancelled" : input.disposition ?? "pending";
     const result = this.db.prepare(`
       INSERT OR IGNORE INTO assistant_inbox(
-        inbox_key,platform,tenant_key,channel_id,target_id,source_id,scope_id,principal_id,source_ref,
+        inbox_key,platform,tenant_key,channel_id,target_id,source_id,scope_id,principal_id,source_ref,authority_version,
         priority,content_version,state,received_at,updated_at,recalled_at,reason
-      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
     ).run(key,input.platform,input.tenantKey??"",input.channelId,input.targetId,input.sourceId,
       requireField(input.scopeId,"scopeId"),requireField(input.principalId,"principalId"),
-      requireField(input.sourceRef,"sourceRef"),input.priority??3,input.contentVersion??1,state,
+      requireField(input.sourceRef,"sourceRef"),input.authorityVersion??null,input.priority??3,input.contentVersion??1,state,
       input.receivedAt??now,now,recalled?.received_at??null,recalled?"原消息已撤回":null);
     const record=this.get(key);
     if (!record) throw new Error("收件来源引用冲突");

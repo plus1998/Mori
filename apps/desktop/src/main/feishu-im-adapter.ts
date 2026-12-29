@@ -2046,7 +2046,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
 
   async sendDirectToUser(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource },
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string },
   ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }> {
     let uploadedImageKey: string | undefined;
     let uploadedFile: { fileKey: string; fileName: string } | undefined;
@@ -2056,6 +2056,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     } else if (payload.image) {
       uploadedImageKey = await this.uploadOutboundImage(payload.image);
     }
+    await feishuSendLimit.acquire(platformUserId);
     try {
       const body = payload.card
         ? { msg_type: "interactive", content: JSON.stringify(buildFeishuCardJson(payload.card)) }
@@ -2066,7 +2067,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
             : feishuMessageBody(payload.text ?? "");
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "open_id" },
-        data: { receive_id: platformUserId, ...body },
+        data: { receive_id: platformUserId, ...body, ...(payload.deliveryUuid?{uuid:payload.deliveryUuid}:{}) },
       });
       return {
         messageId: res?.data?.message_id ?? "",
@@ -2074,7 +2075,9 @@ export class FeishuIMAdapter implements IMChannelAdapter {
         ...(uploadedFile ? { fileKey: uploadedFile.fileKey, fileName: uploadedFile.fileName } : {}),
       };
     } catch (error) {
-      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+      const e=new Error(formatFeishuApiError(error,[this.config.appSecret]));
+      const code=(error as {response?:{data?:{code?:number}}})?.response?.data?.code;
+      throw typeof code==="number"&&code!==0?markFeishuReplyNotDispatched(e):e;
     }
   }
 

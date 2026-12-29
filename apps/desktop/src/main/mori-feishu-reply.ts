@@ -33,7 +33,7 @@ export function sanitizeFeishuFailureReason(error: unknown): string {
 
 export function formatFeishuAssistantFailureNotice(error: unknown): string {
   const reason = sanitizeFeishuFailureReason(error);
-  return `本轮处理异常中断：${reason}\n你可以直接再次发送消息继续触发。`;
+  return `本轮处理异常中断：${reason}\n原消息已保留；执行或投递结果未确认时请先核对事项状态，无需重复发送。`;
 }
 
 export function formatFeishuTaskSummaryFailureNotice(
@@ -42,12 +42,12 @@ export function formatFeishuTaskSummaryFailureNotice(
   error: unknown,
 ): string {
   const reason = sanitizeFeishuFailureReason(error);
-  return `工作会话「${taskTitle}」${statusText}，但助理整理结果时异常中断：${reason}\n你可以直接在这里回复继续触发，或到桌面端查看详情。`;
+  return `工作会话「${taskTitle}」${statusText}，但助理整理结果时异常中断：${reason}\n请在原事项查看待核对状态；不要自动重做已执行的动作。`;
 }
 
 export function formatFeishuFollowUpFailureNotice(codes: string, error: unknown): string {
   const reason = sanitizeFeishuFailureReason(error);
-  return `跟进事项 ${codes} 检查时异常中断：${reason}\n你可以直接在这里回复继续触发，或到桌面端查看详情。`;
+  return `跟进事项 ${codes} 检查时异常中断：${reason}\n请在原事项查看待核对状态；不要自动重做已执行的动作。`;
 }
 
 // Only inspect the owner's actual message, never quotes, recalled history or tool output.

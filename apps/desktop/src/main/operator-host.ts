@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { sanitizeInboundFileName } from "./feishu-im-adapter";
 import { dispatchRecommendation, recommendedToDispatchSelection, selectDispatch, type DispatchProbe } from "./operator-dispatch-selection";
 import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
@@ -23,6 +24,7 @@ import type {
   OutboundCardSpec,
   OutboundCardTone,
   OutboundMention,
+  OutboundSendOptions,
 } from "../shared/im-channel";
 import type {
   ExternalDocumentWriteRequest,
@@ -602,7 +604,10 @@ export class OperatorHost {
           }
           try {
             const live = this.store.findPrincipalByIdentity(message.channelId,message.senderPlatformId);
-            if (!live || live.id !== principal.id || live.role !== principal.role) {
+            const auth=live && this.topicAuthority(message,live);
+            if (!live || !auth || live.id!==principal.id || live.role!==principal.role ||
+                attempts.some(entry=>entry.scopeId!==auth.scopeId||entry.principalId!==auth.principalId||
+                (entry.authorityVersion&&entry.authorityVersion!==auth.authorityVersion))) {
               for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{state:"rejected",reason:"原发送人授权已变更"});
               return;
             }
@@ -630,6 +635,25 @@ export class OperatorHost {
     this.outboxWorker = new OperatorOutboxWorker({
       store: this.store,
       registry: this.registry,
+      authorizeSend: record => {
+        const auth=record.payload.authority as TopicAuthority|undefined;
+        if(auth&&!this.verifyTopicAuthority(auth))return false;
+        const channel=this.store.getChannelPublic(record.channelId);
+        if(!channel||!channel.enabled||normalizeFeishuChannelConfig(channel.config).processingMode==="observe_only")return false;
+        const address=record.payload.address as ChannelAddress|undefined;
+        if(auth&&address){
+          const scope=this.store.topics.getScope(auth.scopeId);
+          if(!scope||scope.platform==="feishu"&&(scope.channelId!==address.channelId||scope.chatId!==address.chatId))return false;
+          if(scope?.platform==="feishu"&&scope.threadKey!=="main"){
+            if(!address.inThread && !(record.payload.opts as OutboundSendOptions|undefined)?.replyInThread)return false;
+            const origin=address.replyToMessageId?this.store.findInboundEventByPlatformMessageId(address.channelId,address.replyToMessageId):undefined;
+            if(!origin||origin.threadKey!==scope.threadKey||origin.chatId!==scope.chatId)return false;
+          }
+        }
+        const cfg=normalizeFeishuChannelConfig(channel.config);
+        if(address?.chatType==="group"&&cfg.groupScopeMode==="allowlist"&&!cfg.allowedChatIds.includes(address.chatId))return false;
+        return true;
+      },
       onCardSentForJob: (jobId, messageId) => {
         const job = this.store.getDispatchJob(jobId);
         if (job && !job.statusCardMessageId) {
@@ -2498,7 +2522,8 @@ export class OperatorHost {
    * Allows Mori to actively list chats/members/messages, reply with @mentions,
    * create/update interactive cards, and recall messages sent by the bot.
    */
-  async executeMoriImTool(name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta): Promise<unknown> {
+  async executeMoriImTool(name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta, capturedAuthority?:TopicAuthority): Promise<unknown> {
+    if(capturedAuthority&&!this.verifyTopicAuthority(capturedAuthority))throw new Error("原请求授权已变化");
     if (!this.store.getActivationState().enabled) {
       throw new Error("接线员功能尚未开通，请先在 Mori 界面点击「接线员」开通后再使用 IM 机器人工具。");
     }
@@ -2804,7 +2829,10 @@ export class OperatorHost {
       const chatId = str("chatId");
 
       if (platformUserId && !chatId && !replyToMessageId) {
-        const res = await this.registry.sendDirectToUser(channelId, platformUserId, { text });
+        const authority=capturedAuthority??this.authorityFromImMeta(meta);
+        if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
+        const res=await this.sendViaOutbox({channelId,platform:channel.platform,chatType:"direct",chatId:platformUserId,threadKey:platformUserId},
+          "send_direct",{text,platformUserId},{},meta?.platformMessageId??randomUUID(),authority);
         return {
           sent: true,
           channelId,
@@ -2826,10 +2854,10 @@ export class OperatorHost {
         threadKey: replyToMessageId ? `reply:${replyToMessageId}` : `${chatType}:${chatId}`,
         ...(replyToMessageId ? { replyToMessageId } : {}),
       };
-      const res = await this.registry.sendText(address, text, {
-        replyInThread,
-        ...(mentions.length > 0 ? { mentions } : {}),
-      });
+      const authority=capturedAuthority??this.authorityFromImMeta(meta);
+      if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
+      const res=await this.sendViaOutbox(address,"send_message",{text},{replyInThread,
+        ...(mentions.length?{mentions}:{})},meta?.platformMessageId??randomUUID(),authority);
       return {
         sent: true,
         channelId,
@@ -2861,7 +2889,10 @@ export class OperatorHost {
       const chatId = str("chatId");
 
       if (platformUserId && !chatId && !replyToMessageId) {
-        const res = await this.registry.sendDirectToUser(channelId, platformUserId, { card });
+        const authority=capturedAuthority??this.authorityFromImMeta(meta);
+        if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
+        const res=await this.sendViaOutbox({channelId,platform:channel.platform,chatType:"direct",chatId:platformUserId,threadKey:platformUserId},
+          "send_direct",{card,platformUserId},{},meta?.platformMessageId??randomUUID(),authority);
         return {
           sent: true,
           channelId,
@@ -2884,10 +2915,10 @@ export class OperatorHost {
         threadKey: replyToMessageId ? `reply:${replyToMessageId}` : `${chatType}:${chatId}`,
         ...(replyToMessageId ? { replyToMessageId } : {}),
       };
-      const res = await this.registry.sendCard(address, card, {
-        replyInThread,
-        ...(mentions.length > 0 ? { mentions } : {}),
-      });
+      const authority=capturedAuthority??this.authorityFromImMeta(meta);
+      if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
+      const res=await this.sendViaOutbox(address,"send_card",{card},{replyInThread,
+        ...(mentions.length?{mentions}:{})},meta?.platformMessageId??randomUUID(),authority);
       return {
         sent: true,
         channelId,
@@ -2915,7 +2946,10 @@ export class OperatorHost {
       const chatId = str("chatId");
 
       if (platformUserId && !chatId && !replyToMessageId) {
-        const res = await this.registry.sendDirectToUser(channelId, platformUserId, { image });
+        const authority=capturedAuthority??this.authorityFromImMeta(meta);
+        if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
+        const res=await this.sendViaOutbox({channelId,platform:channel.platform,chatType:"direct",chatId:platformUserId,threadKey:platformUserId},
+          "send_direct",{image,platformUserId},{},meta?.platformMessageId??randomUUID(),authority);
         return {
           sent: true,
           channelId,
@@ -2938,7 +2972,9 @@ export class OperatorHost {
         threadKey: replyToMessageId ? `reply:${replyToMessageId}` : `${chatType}:${chatId}`,
         ...(replyToMessageId ? { replyToMessageId } : {}),
       };
-      const res = await this.registry.sendImage(address, image, { replyInThread });
+      const authority=capturedAuthority??this.authorityFromImMeta(meta);
+      if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
+      const res=await this.sendViaOutbox(address,"send_image",{image},{replyInThread},meta?.platformMessageId??randomUUID(),authority);
       return {
         sent: true,
         channelId,
@@ -2965,7 +3001,10 @@ export class OperatorHost {
       const chatId = str("chatId");
 
       if (platformUserId && !chatId && !replyToMessageId) {
-        const res = await this.registry.sendDirectToUser(channelId, platformUserId, { file });
+        const authority=capturedAuthority??this.authorityFromImMeta(meta);
+        if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
+        const res=await this.sendViaOutbox({channelId,platform:channel.platform,chatType:"direct",chatId:platformUserId,threadKey:platformUserId},
+          "send_direct",{file,platformUserId},{},meta?.platformMessageId??randomUUID(),authority);
         return {
           sent: true,
           channelId,
@@ -2989,7 +3028,9 @@ export class OperatorHost {
         threadKey: replyToMessageId ? `reply:${replyToMessageId}` : `${chatType}:${chatId}`,
         ...(replyToMessageId ? { replyToMessageId } : {}),
       };
-      const res = await this.registry.sendFile(address, file, { replyInThread });
+      const authority=capturedAuthority??this.authorityFromImMeta(meta);
+      if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
+      const res=await this.sendViaOutbox(address,"send_file",{file},{replyInThread},meta?.platformMessageId??randomUUID(),authority);
       return {
         sent: true,
         channelId,
@@ -3782,9 +3823,51 @@ export class OperatorHost {
     return Boolean(cfg.appId);
   }
 
+  private async sendViaOutbox(address:ChannelAddress,op:"send_message"|"send_card"|"send_image"|"send_file"|"send_direct",data:{text?:string;card?:OutboundCardSpec;image?:{path?:string;url?:string};file?:{path:string;fileName?:string};platformUserId?:string},
+    opts:OutboundSendOptions, sourceKey:string, authority?:TopicAuthority):Promise<{messageId:string;imageKey?:string;fileKey?:string;fileName?:string}> {
+    const local=data.file?.path??data.image?.path;
+    let attachmentSha256:string|undefined;
+    if(local){
+      try{attachmentSha256=createHash("sha256").update(fs.readFileSync(local)).digest("hex");}
+      catch(error){throw markFeishuReplyNotDispatched(new Error("无法核验发送附件："+String(error)));}
+    }
+    const payload={address,...data,opts,...(attachmentSha256?{attachmentSha256}:{}),...(authority?{authority}:{})};
+    const intentKey=createHash("sha256").update(JSON.stringify([sourceKey,op,address,data,opts])).digest("hex");
+    const queued=this.store.enqueueOutbox({channelId:address.channelId,opType:op,payload,intentKey});
+    const receipt=await this.outboxWorker.deliverIntent(queued.id);
+    if(receipt?.status!=="sent"||!receipt.messageId){
+      // Even a queued send has a durable delivery intent; callers must not
+      // compensate by sending another message via direct adapter.
+      throw new Error(receipt?.status==="unknown"?"发送状态待核对，请勿重复发送":receipt?.status==="failed"?
+        `原地址发送失败：${receipt.lastError??""}`:"发送意图已入队，尚无平台送达回执"+(receipt?.lastError?`：${receipt.lastError}`:""));
+    }
+    return {messageId:receipt.messageId,
+      ...(typeof receipt.receipt?.imageKey==="string"?{imageKey:receipt.receipt.imageKey}:{}),
+      ...(typeof receipt.receipt?.fileKey==="string"?{fileKey:receipt.receipt.fileKey}:{}),
+      ...(typeof receipt.receipt?.fileName==="string"?{fileName:receipt.receipt.fileName}:{}),
+    };
+  }
+  private authorityFromImMeta(meta?:MoriAssistantImMessageMeta):TopicAuthority|undefined {
+    if(!meta?.channelId||!meta.chatId||!meta.senderPlatformId)return;
+    const principal=this.store.findPrincipalByIdentity(meta.channelId,meta.senderPlatformId);
+    if(!principal)return;
+    const event=meta.platformMessageId?this.store.findInboundEventByPlatformMessageId(meta.channelId,meta.platformMessageId):undefined;
+    if(meta.platform!=="feishu"&&meta.platform!=="wechat")return;
+    const platform=meta.platform;
+    const threadKey=event?.threadKey??meta.chatId;
+    const eventTenantKey=event?.rawMeta.eventTenantKey;
+    const authority=this.topicAuthority({
+      platform,channelId:meta.channelId,platformEventId:meta.platformMessageId??threadKey,
+      platformMessageId:meta.platformMessageId??threadKey,senderPlatformId:meta.senderPlatformId,mentionedBot:true,text:"",attachments:[],
+      occurredAt:nowIso(),rawMeta:{...(typeof eventTenantKey==="string"?{eventTenantKey}:{})},
+      address:{platform,channelId:meta.channelId,chatType:meta.chatType,chatId:meta.chatId,threadKey,inThread:meta.inThread===true},
+    },principal);
+    return this.verifyTopicAuthority(authority)?authority:undefined;
+  }
   async sendFeishuScheduledNotification(
     target: MoriScheduledFeishuTarget,
     text: string,
+    sourceKey?:string,
   ): Promise<{ messageId?: string }> {
     const channel = this.assertImChannelReadyForOutbound(target.channelId);
     const address: ChannelAddress = {
@@ -3806,22 +3889,14 @@ export class OperatorHost {
             },
           ]
         : [];
-    const res = await this.registry.sendText(address, text, {
-      replyInThread: target.replyInThread === true,
-      ...(mentions.length > 0 ? { mentions } : {}),
-    });
-    if (res.messageId) {
-      this.store.recordOutboundMessage({
-        channelId: target.channelId,
-        platformMessageId: res.messageId,
-        chatType: target.chatType,
-        chatId: target.chatId,
-        ...(target.replyToMessageId ? { replyToMessageId: target.replyToMessageId } : {}),
-        msgType: "text",
-        contentPreview: text,
-      });
-    }
-    return res;
+    if(target.replyInThread && !target.replyToMessageId)throw new Error("原飞书话题锚点不可用，未发送。");
+    const meta:MoriAssistantImMessageMeta={platform:"feishu",channelId:target.channelId,chatId:target.chatId,chatType:target.chatType,
+      ...(target.replyToMessageId?{platformMessageId:target.replyToMessageId}:{}),inThread:target.replyInThread===true,
+      ...(target.mentionPlatformUserId?{senderPlatformId:target.mentionPlatformUserId}:{})};
+    const authority=this.authorityFromImMeta(meta);
+    if(!authority)throw new Error("无法核验原通知受众及请求人授权，未发送。");
+    return this.sendViaOutbox(address,"send_message",{text},{replyInThread:target.replyInThread===true,
+      ...(mentions.length?{mentions}:{})},sourceKey??randomUUID(),authority);
   }
 
   private parseMoriImMentions(raw: unknown, channelId: string): OutboundMention[] {
@@ -4302,12 +4377,7 @@ export class OperatorHost {
    * one scope even when the platform generates a different message/root ID.
    */
   topicAuthority(message: NormalizedInboundMessage, principal: PrincipalRecord): TopicAuthority {
-    const authorityVersion=createHash("sha256").update(JSON.stringify([
-      principal.id,principal.role,[...principal.allowedProjects].sort(),[...principal.allowedDocScopes].sort(),
-      principal.identities.map(i=>[i.channelId,i.platformUserId]).sort(),
-      this.store.getPublishedPolicy().revision,
-      this.store.getChannelPublic(message.channelId)?.config??null,
-    ])).digest("hex");
+    const authorityVersion=this.topicPrincipalVersion(principal,message.channelId);
     const scope=this.store.topics.resolveScope({platform:message.platform,channelId:message.channelId,
       chatId:message.address.chatId,threadKey:message.address.inThread ? (message.address.platformThreadId??message.address.threadKey) : "main",
       chatType:message.address.chatType,principalId:principal.id,authorityVersion,
@@ -4317,6 +4387,30 @@ export class OperatorHost {
       contextFingerprint:createHash("sha256").update(JSON.stringify([scope.id,principal.id,authorityVersion])).digest("hex"),
       ...(principal.role==="owner"?{isOwner:true}:{}),
     };
+  }
+  private topicPrincipalVersion(principal:PrincipalRecord,channelId:string):string {
+    return createHash("sha256").update(JSON.stringify([
+      principal.id,principal.role,[...principal.allowedProjects].sort(),[...principal.allowedDocScopes].sort(),
+      principal.identities.map(i=>[i.channelId,i.platformUserId,i.tenantKey??null,i.sourceChatIds.slice().sort()]).sort(),
+      this.store.getPublishedPolicy().revision,this.store.getChannelPublic(channelId)?.config??null,
+    ])).digest("hex");
+  }
+  verifyTopicAuthority(auth:TopicAuthority):boolean {
+    if(!this.store.topics.verifyAuthority(auth))return false;
+    const scope=this.store.topics.getScope(auth.scopeId);
+    if(!scope)return false;
+    const principal=this.store.getPrincipal(auth.principalId);
+    if(!principal)return false;
+    if(scope.platform==="desktop"||scope.platform==="wechat")return principal.role==="owner" && auth.isOwner===true;
+    if(scope.platform!=="feishu")return false;
+    const channel=this.store.getChannelPublic(scope.channelId);
+    if(!channel||!channel.enabled||!principal.identities.some(i=>i.channelId===scope.channelId))return false;
+    const cfg=normalizeFeishuChannelConfig(channel.config);
+    if(cfg.processingMode!=="active")return false;
+    if(scope.chatType==="group"&&cfg.groupScopeMode==="allowlist"&&!cfg.allowedChatIds.includes(scope.chatId))return false;
+    if(scope.chatType==="direct"&&(cfg.directMessageMode==="disabled"||(cfg.directMessageMode==="owner_only"&&principal.role!=="owner")))return false;
+    const v=this.topicPrincipalVersion(principal,scope.channelId);
+    return v===auth.authorityVersion&&auth.contextFingerprint===createHash("sha256").update(JSON.stringify([scope.id,principal.id,v])).digest("hex");
   }
   private stageIncoming(message:NormalizedInboundMessage) {
     const senderHuman = message.senderType === "user" || message.senderType === undefined;
@@ -4329,6 +4423,7 @@ export class OperatorHost {
     const principal=this.store.resolveOrCreatePrincipalForInbound(message.channelId,message.platform,message.senderPlatformId,{
       ...(message.senderTenantKey?{tenantKey:message.senderTenantKey}:{}),chatId:message.address.chatId,
     });
+    if(message.address.chatType==="group")void this.resolveChatName(message.channelId,message.address.chatId);
     const channel=this.store.getChannelPublic(message.channelId);
     const cfg=message.platform==="feishu" ? normalizeFeishuChannelConfig(channel?.config) : undefined;
     const denied=this.assistantKind==="personal"
@@ -4340,7 +4435,7 @@ export class OperatorHost {
     const auth=this.topicAuthority(message,principal);
     const receipt=this.store.stageInbound(message,{
       platform:message.platform,channelId:message.channelId,targetId:this.assistantId,
-      sourceId:message.platformMessageId,scopeId:auth.scopeId,principalId:principal.id,
+      sourceId:message.platformMessageId,scopeId:auth.scopeId,principalId:principal.id,authorityVersion:auth.authorityVersion,
       ...(typeof message.rawMeta.eventTenantKey==="string"?{tenantKey:message.rawMeta.eventTenantKey}:{}),priority:priorityForRole(principal.role),
       receivedAt:Date.now(),
     });
@@ -4420,6 +4515,12 @@ export class OperatorHost {
       },
     );
 
+    const auth=this.topicAuthority(message,principal);
+    if(auth.principalId!==inbox.principalId||auth.scopeId!==inbox.scopeId||
+      (inbox.authorityVersion&&auth.authorityVersion!==inbox.authorityVersion)){
+      settleWithoutExecution("rejected","原发送人或权限范围已变化");
+      return;
+    }
     const isFeishu = message.platform === "feishu";
     const feishuConfig = isFeishu ? normalizeFeishuChannelConfig(channel?.config) : undefined;
 
@@ -4766,12 +4867,19 @@ export class OperatorHost {
     if (message.address.chatType !== "group" || message.mentionedBot)
       this.acknowledgeInbound(message, principal, message.text);
 
-    // 5. Submit into debounce coalescing & P0-P3 priority queue
+    // The optional bounded urgency hint can only prioritize an already authorized message.
+    // Hardware/explicit card controls never depend on a model signal.
+    const hint=this.coordinator.busy&&message.mentionedBot
+      ? await this.classifyInboundJev(message.text)
+      : undefined;
+    const urgent=hint?.status==="classified"&&(hint.urgent>=0.8||hint.correction>=0.85)&&hint.risk<0.9;
+    if(this.store.inbox.get(inbox.key)?.state!=="pending")return;
     const { batch, coalesced } = this.coordinator.submit({
       eventId: recorded.record.id,
       message,
       principal,
       batchId: pendingBatchId,
+      ...(urgent?{urgent:true}:{}),
     });
 
     if (!coalesced) {
@@ -4923,7 +5031,7 @@ export class OperatorHost {
     ) {
       return { sent: false };
     }
-    const chatKey = `${message.channelId}::${message.address.chatId}`;
+    const chatKey=JSON.stringify([message.channelId,message.address.chatId,message.platformMessageId,message.address.inThread]);
     if (error instanceof Error) {
       let repliedChats = this.repliedOwnerFailureChatsByError.get(error);
       if (repliedChats?.has(chatKey)) {
@@ -4936,11 +5044,12 @@ export class OperatorHost {
       repliedChats.add(chatKey);
     }
     try {
-      const res = await this.registry.sendText(
-        message.address,
-        formatFeishuAssistantFailureNotice(error),
-        { replyInThread: Boolean(message.address.inThread) },
-      );
+      const principal=this.store.findPrincipalByIdentity(message.channelId,message.senderPlatformId);
+      if(!principal)return {sent:false};
+      const auth=this.topicAuthority(message,principal);
+      if(!this.verifyTopicAuthority(auth))return {sent:false};
+      const res=await this.sendViaOutbox(message.address,"send_message",{text:formatFeishuAssistantFailureNotice(error)},
+        {replyInThread:Boolean(message.address.inThread)},`failure:${message.channelId}:${message.platformMessageId}`,auth);
       return { sent: true, ...(res.messageId ? { messageId: res.messageId } : {}) };
     } catch (sendErr) {
       if (error instanceof Error) {
@@ -4956,12 +5065,16 @@ export class OperatorHost {
 
   /** Admin manual diagnostics use exactly the same bounded, non-business JEV path. */
   async classifyInboundJev(text:string,context?:string):Promise<JevSignal> {
+    if(this.triageCircuit.openUntilMs>Date.now())return {status:"unavailable",reason:"轻分类临时熔断"};
     const selection=this.store.getPublishedPolicy().bundle.triageModel;
     try {
       const route=selection && this.deps.resolveTriageModelRoute?.(selection);
-      return await classifyJevMessage({...(route?{route}:{}),text,...(context?{context}:{}),
+      const result=await classifyJevMessage({...(route?{route}:{}),text,...(context?{context}:{}),
         ...(this.deps.triageFetcher?{fetcher:this.deps.triageFetcher}:{}),
       });
+      if(result.status==="classified"){this.triageCircuit.consecutiveFailures=0;this.triageCircuit.openUntilMs=0;}
+      else if(route&&++this.triageCircuit.consecutiveFailures>=3){this.triageCircuit.openUntilMs=Date.now()+60_000;}
+      return result;
     } catch{return {status:"unavailable",reason:"轻分类服务未就绪"};}
   }
 
@@ -5026,18 +5139,15 @@ export class OperatorHost {
       if(signal.status!=="classified" || signal.related<0.80 || signal.risk>=0.90){
         this.store.saveMessageBatch({...batch,status:"ignored",updatedAt:nowIso()});
         this.store.appendTraceStep({batchId:batch.id,stage:"gate1_triage",status:"skipped",summary:"未明确指向的群消息：轻分类未确认相关，保持静默。",detail:{classification:signal.status}});
+        this.store.appendTraceStep({batchId:batch.id,stage:"gate2_operator",status:"skipped",summary:"群消息未交助理处理",detail:{}});
         this.notifyChanged();return;
       }
     }
     // The old full business triage (project/thread selection + fast dispatch)
     // is never invoked for normal intake. Owner chooses via the assistant.
     // Retain isolated external reception and explicit approval flow.
-    const triage=false;
-    const control = principal.role === "owner" && !batch.attachments.length && matchSubtaskCommand(
-      batch.combinedText, typeof message.rawMeta.quotedText === "string" ? message.rawMeta.quotedText : undefined,
-    );
     // Explicit owner calls and subtask controls must not get dropped by an intent classifier.
-    if (principal.role === "owner" && this.deps.runOwnerOperator && (!ambient || !triage || control)) {
+    if (principal.role === "owner" && this.deps.runOwnerOperator) {
       try {
         assertOwnerStillBound();
         acknowledgeAmbient();
@@ -5179,7 +5289,7 @@ export class OperatorHost {
 
     // Non-owner direct isolated reception when no optional triage model is configured (or routingMode === "direct"):
     // strictly enforces SQL visibility isolation and never touches Owner's privileged runtime.
-    if (principal.role !== "owner" && !triage) {
+    if (principal.role !== "owner") {
       try {
         acknowledgeAmbient();
         const startedAt = nowIso();
@@ -5262,203 +5372,7 @@ export class OperatorHost {
       return;
     }
 
-    if (!triage) {
-      this.store.saveMessageBatch({...batch,status:"failed",error:"未配置受授权的助理入口",updatedAt:nowIso()});
-      return;
-    }
-    const triagingBatch: MessageBatchRecord = {
-      ...batch,
-      status: "triaging",
-      updatedAt: nowIso(),
-    };
-    this.store.saveMessageBatch(triagingBatch);
-    let operatorBatch: MessageBatchRecord | undefined;
-    this.notifyChanged();
-
-    try {
-      assertOwnerStillBound();
-      const { policy, policyRevision, route, providerId, modelId } =
-        this.resolveValidatedPolicyAndRoute();
-
-      const attachmentSummary = batch.attachments.map(
-        (att) => att.fileName || att.unsupportedReason || att.kind,
-      );
-      const state = await this.assembleTriageState({
-        memoryCaller,
-        ambientGroup: ambient,
-        policyRevision,
-        platform: message.platform,
-        chatType: batch.chatType,
-        chatId: batch.chatId,
-        threadKey: batch.threadKey,
-        principal,
-        batchId: batch.id,
-        combinedText: batch.combinedText,
-        attachmentSummary,
-      });
-
-      const group = this.groupContext(batch, message);
-      if (group) state.message.groupContext = group;
-      this.store.appendTraceStep({
-        batchId: batch.id,
-        stage: "context_assemble",
-        status: "ok",
-        summary: `已组装第一关状态上下文（可见项目 ${state.projects.length} 个，候选会话 ${state.candidateThreads.length} 条）`,
-        detail: {
-          policyRevision,
-          visibleProjectCount: state.projects.length,
-          candidateThreadCount: state.candidateThreads.length,
-          senderRole: principal.role,
-        },
-      });
-
-      const nowMs = Date.now();
-      if (nowMs < this.triageCircuit.openUntilMs) {
-        const remainSec = Math.max(1, Math.ceil((this.triageCircuit.openUntilMs - nowMs) / 1000));
-        const circuitError = `第一关分诊模型连续失败，熔断保护中（剩余 ${remainSec} 秒后自动恢复）。`;
-        this.store.appendTraceStep({
-          batchId: batch.id,
-          stage: "gate1_triage",
-          status: "error",
-          summary: circuitError,
-          detail: {
-            consecutiveFailures: this.triageCircuit.consecutiveFailures,
-            openUntil: new Date(this.triageCircuit.openUntilMs).toISOString(),
-          },
-          error: circuitError,
-        });
-        this.store.saveMessageBatch({ ...batch, status: "failed", updatedAt: nowIso() });
-        this.notifyChanged();
-        return;
-      }
-
-      const run = await runTriageOnce({
-        route,
-        providerId,
-        modelId,
-        state,
-        policy,
-        policyRevision,
-        batchId: batch.id,
-        isDryRun: false,
-        ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
-      });
-      this.store.saveTriageRun(run);
-
-      if (run.error) {
-        this.triageCircuit.consecutiveFailures += 1;
-        if (this.triageCircuit.consecutiveFailures >= 3) {
-          this.triageCircuit.openUntilMs = Date.now() + 60_000;
-          if (Date.now() - this.triageCircuit.alertedAtMs >= 60_000) {
-            this.triageCircuit.alertedAtMs = Date.now();
-            void this.notifyOwnerAlert({
-              originChannelId: message.channelId,
-              title: "第一关分诊模型熔断告警",
-              body: `第一关分诊模型连续 ${this.triageCircuit.consecutiveFailures} 次异常，已开启 60 秒短时熔断保护（避免雪崩重试）。最近错误：${run.error}`,
-              jobId: batch.id,
-            }).catch((error) => this.deps.reportError?.(error));
-          }
-        }
-      } else {
-        this.triageCircuit.consecutiveFailures = 0;
-        this.triageCircuit.openUntilMs = 0;
-      }
-
-      this.store.appendTraceStep({
-        batchId: batch.id,
-        stage: "gate1_triage",
-        status: run.gateOutcome === "error" ? "error" : run.gateOutcome === "block_injection" ? "blocked" : "ok",
-        summary: `[${run.backend}] ${run.gateOutcome} — ${run.gateReason}`,
-        detail: {
-          triageRunId: run.id,
-          backend: run.backend,
-          providerId: run.providerId,
-          modelId: run.modelId,
-          gateOutcome: run.gateOutcome,
-          workScope: run.decision?.workScope,
-          workScopeConfidence: run.decision?.workScopeConfidence,
-          targetProjectPath: run.decision?.targetProjectPath,
-          targetProjectConfidence: run.decision?.targetProjectConfidence,
-          latencyMs: run.latencyMs,
-        },
-        durationMs: run.latencyMs,
-        ...(run.error ? { error: run.error } : {}),
-      });
-
-      const updatedBatch: MessageBatchRecord = {
-        ...triagingBatch,
-        triageRunId: run.id,
-        policyRevision,
-        status:
-          run.gateOutcome === "error"
-            ? "failed"
-            : run.gateOutcome === "drop_ignore" || run.gateOutcome === "block_injection"
-              ? "ignored"
-              : this.deps.onGate1Decision
-                ? "operating"
-                : this.deps.colleagueHome && principal.role !== "owner" ? "operating" : "awaiting_owner",
-        ...(run.error ? { error: run.error } : {}),
-        updatedAt: nowIso(),
-      };
-      this.store.saveMessageBatch(updatedBatch);
-
-      if (run.gateOutcome === "drop_ignore") {
-        for (const id of this.pendingMentionGets.get(batch.id) ?? [])
-          void this.addMentionGet(message.channelId, id).catch(error => this.deps.reportError?.(error));
-      }
-      if (run.gateOutcome !== "error" && run.gateOutcome !== "drop_ignore" && run.gateOutcome !== "block_injection") {
-        assertOwnerStillBound();
-        acknowledgeAmbient();
-        // Never run memory retrieval for ignored group discussions.
-        if (ambient && (!this.deps.colleagueHome || principal.role === "owner")) {
-          run.state.recalledMemories = await this.memory.recallForTriage(PUBLIC_MEMORY_PREVIEW, batch.combinedText);
-          assertOwnerStillBound();
-          run.state.recalledKnowledge = await this.knowledge.recallForTriage(
-            this.groupKnowledgeCaller(memoryCaller),
-            batch.combinedText,
-          );
-          assertOwnerStillBound();
-        }
-        operatorBatch = updatedBatch;
-        if (this.deps.onGate1Decision) {
-          await this.deps.onGate1Decision(updatedBatch, run, message, principal);
-        } else {
-          await this.handleGate1Outcome(updatedBatch, run, message, principal, policy);
-        }
-      }
-      this.notifyChanged();
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      this.store.saveMessageBatch({
-        ...(operatorBatch ?? triagingBatch),
-        status: "failed",
-        error: msg,
-        updatedAt: nowIso(),
-      });
-      const errorReply =
-        principal.role === "owner" && operatorBatch
-          ? await this.replyOwnerFailureToIm(operatorBatch, message, error)
-          : undefined;
-      this.store.appendTraceStep({
-        batchId: batch.id,
-        stage: operatorBatch ? "gate2_operator" : "gate1_triage",
-        status: "error",
-        summary: operatorBatch ? "助理处理或回复消息失败" : "第一关分诊执行失败",
-        detail: {
-          ...(errorReply
-            ? {
-                errorReplySent: errorReply.sent,
-                ...(errorReply.deduplicated ? { errorReplyDeduplicated: true } : {}),
-                ...(errorReply.messageId ? { errorReplyMessageId: errorReply.messageId } : {}),
-                ...(errorReply.sendError ? { errorReplyError: errorReply.sendError } : {}),
-              }
-            : {}),
-        },
-        error: msg,
-      });
-      this.deps.reportError?.(error);
-      this.notifyChanged();
-    }
+    this.store.saveMessageBatch({...batch,status:"failed",error:"未配置受授权的助理入口",updatedAt:nowIso()});
   }
 
   private async handleGate1Outcome(
@@ -5471,141 +5385,11 @@ export class OperatorHost {
     const decision = run.decision;
     if (!decision) return;
 
-    // 1. Owner high-confidence fast-dispatch shortcut
-    if (run.gateOutcome === "fast_dispatch_owner" && principal.role === "owner") {
-      if (!this.dispatcher) {
-        this.store.appendTraceStep({
-          batchId: batch.id,
-          stage: "dispatch",
-          status: "error",
-          summary: "项目调度器尚未接入，无法执行主人直发任务。",
-          detail: { targetProjectPath: decision.targetProjectPath },
-          error: "OperatorDispatchService 未初始化",
-        });
-        return;
-      }
-      const mode = decision.workScope === "project_agent_mutate" ? "execute" : "readonly";
-      const job = await this.dispatcher.enqueueAndMaybeStart({
-        batchId: batch.id,
-        principal,
-        approvedByPrincipalId: OWNER_PRINCIPAL_ID,
-        ownerIdentity: { channelId: message.channelId, platformUserId: message.senderPlatformId },
-        originChannelId: message.channelId,
-        originAddress: message.address,
-        projectPath: decision.targetProjectPath,
-        ...(decision.targetThreadId !== "new_thread" && decision.targetThreadId !== "none"
-          ? { targetThreadId: decision.targetThreadId }
-          : {}),
-        mode,
-        promptBrief: batch.combinedText,
-        autoDeliverReply: true,
-      });
-      this.store.saveMessageBatch({
-        ...batch,
-        dispatchJobId: job.id,
-        status: "dispatched",
-        updatedAt: nowIso(),
-      });
-      return;
-    }
-
-    // 2. Ambiguous project -> interactive project picker card (or text fallback)
-    if (run.gateOutcome === "ask_project_picker") {
-      const candidates = run.state.projects.slice(0, 6);
-      const adapter = this.registry.get(message.channelId);
-      if (adapter?.capabilities.interactiveCards && candidates.length > 0) {
-        await this.registry.sendCard(
-          message.address,
-          {
-            title: "请选择目标项目",
-            tone: "blue",
-            markdownBody: `这条消息匹配到多个候选项目，请点选要派发的项目：\n\n> ${batch.combinedText.slice(0, 200)}`,
-            buttons: candidates.map((proj) => ({
-              label: proj.displayName,
-              style: "default",
-              actionName: "pick_project",
-              value: {
-                batchId: batch.id,
-                projectPath: proj.projectPath,
-                mode: decision.workScope === "project_agent_mutate" ? "execute" : "readonly",
-              },
-            })),
-          },
-          { replyInThread: Boolean(message.address.inThread) },
-        );
-      } else if (adapter) {
-        const lines = candidates.map((p, idx) => `${idx + 1}. ${p.displayName} (${p.projectPath})`);
-        await this.registry.sendText(
-          message.address,
-          `这条消息可能对应多个项目，请回复具体项目名：\n${lines.join("\n")}`,
-          { replyInThread: Boolean(message.address.inThread) },
-        );
-      }
-      this.store.saveMessageBatch({
-        ...batch,
-        status: "awaiting_owner",
-        updatedAt: nowIso(),
-      });
-      this.store.appendTraceStep({
-        batchId: batch.id,
-        stage: "gate2_operator",
-        status: "waiting",
-        summary: `已发送项目选择交互（候选 ${candidates.length} 个项目），等待确认。`,
-        detail: { candidates: candidates.map((c) => c.projectPath) },
-      });
-      return;
-    }
-
-    // 3. Physically isolated Gate 2 handling: Owner vs External Reception Pool
-    if (principal.role === "owner") {
-      if (this.deps.runOwnerOperator) {
-        const startedAt = nowIso();
-        const desktopSummary = await this.deps.runOwnerOperator({
-          batch,
-          triageRun: run,
-          message,
-          principal,
-        });
-        // IM replies are actively executed by Mori via mori_im_* tools (never auto-echoed by program).
-        const sentOutbound = this.store.listRecentOutboundMessages({
-          channelId: message.channelId,
-          chatId: message.address.chatId,
-          sinceIso: startedAt,
-          limit: 20,
-        }).filter((outbound) => outbound.replyToMessageId
-          ? outbound.replyToMessageId === message.platformMessageId
-          : !message.address.inThread);
-        this.store.saveMessageBatch({
-          ...batch,
-          status: sentOutbound.length > 0 ? "replied" : "ignored",
-          updatedAt: nowIso(),
-        });
-        this.store.appendTraceStep({
-          batchId: batch.id,
-          stage: "gate2_operator",
-          status: "ok",
-          summary:
-            sentOutbound.length > 0
-              ? `Mori 已主动向 IM 发送 ${sentOutbound.length} 条消息/卡片（未由程序自动转发桌面文本）。`
-              : "Mori 已完成处理（本轮主动选择不向 IM 发送回复）。",
-          detail: {
-            runtime: "owner",
-            activeOutboundCount: sentOutbound.length,
-            outboundMessageIds: sentOutbound.map((item) => item.platformMessageId),
-            desktopSummaryLength: desktopSummary.length,
-          },
-        });
-        return;
-      }
-      this.store.appendTraceStep({
-        batchId: batch.id,
-        stage: "gate2_operator",
-        status: "waiting",
-        summary: `第一关判定为 ${run.gateOutcome}，主人 Mori 对话桥接未配置，已保留在白盒控制台。`,
-        detail: { gateOutcome: run.gateOutcome },
-      });
-      return;
-    }
+    if(principal.role==="owner" || run.gateOutcome!=="to_operator")throw new Error("旧业务分诊结果不可触发新工作");
+    const auth=this.topicAuthority(message,principal);
+    if(!this.verifyTopicAuthority(auth))throw new Error("原请求授权已失效");
+    const replyToOrigin=async(text:string)=>this.sendViaOutbox(message.address,"send_message",{text},
+      {replyInThread:Boolean(message.address.inThread)},`reception:${message.platformMessageId}`,auth);
 
     const engineering = decision.workScope === "project_agent_mutate" || decision.workScope === "project_agent_readonly";
     const useAgent = Boolean(this.deps.colleagueHome);
@@ -5623,9 +5407,7 @@ export class OperatorHost {
         });
         this.deps.reportError?.(error);
         if ((!useAgent || this.colleagueChannelEnabled(message)) && this.registry.get(message.channelId)) {
-          await this.registry.sendText(message.address, error instanceof ColleagueImageError || error instanceof UnsupportedIsolationError ? error.message : "抱歉，这次处理消息时出错了，请稍后重试。", {
-            replyInThread: Boolean(message.address.inThread),
-          });
+          await replyToOrigin(error instanceof ColleagueImageError || error instanceof UnsupportedIsolationError ? error.message : "抱歉，这次处理消息时出错了，请稍后重试。");
         }
         return;
       }
@@ -5665,11 +5447,7 @@ export class OperatorHost {
       await this.patchOwnerRequestCard(updatedCard, patchedSpec);
 
       if (this.registry.get(message.channelId)) {
-        await this.registry.sendText(
-          message.address,
-          `已将你的补充说明合并到需求 ${updatedCard.id}，并已同步更新给负责人等待确认。`,
-          { replyInThread: Boolean(message.address.inThread) },
-        );
+        await replyToOrigin("已将补充说明同步到原需求，等待负责人确认。");
       }
       this.store.saveMessageBatch({
         ...batch,
@@ -5708,9 +5486,7 @@ export class OperatorHost {
           summary: `触发非主人每小时建需求卡上限（${recentCardsBySender.length}/${hourlyLimit}），已拦截建卡。`,
           detail: { principalId: principal.id, hourlyLimit, recentCount: recentCardsBySender.length },
         });
-        await this.registry.sendText(message.address, limitMsg, {
-          replyInThread: Boolean(message.address.inThread),
-        });
+        await replyToOrigin(limitMsg);
         this.store.saveMessageBatch({ ...batch, status: "ignored", updatedAt: nowIso() });
         return;
       }
@@ -5782,11 +5558,9 @@ export class OperatorHost {
         });
       }
 
-      const ackText = `已登记需求 ${cardRecord.id}，等待负责人确认。`;
+      const ackText = "已登记需求，等待负责人确认。";
       if (this.registry.get(message.channelId)) {
-        await this.registry.sendText(message.address, ackText, {
-          replyInThread: Boolean(message.address.inThread),
-        });
+        await replyToOrigin(ackText);
       }
       this.store.saveMessageBatch({
         ...batch,
@@ -5832,9 +5606,7 @@ export class OperatorHost {
     } else {
       reply = result.reply;
     }
-    await this.registry.sendText(message.address, reply, {
-      replyInThread: Boolean(message.address.inThread),
-    });
+    await replyToOrigin(reply);
     const failed = "ownerRequest" in result && !notified;
     const summary = failed ? "未能通知主人确认同事请求" : notified ? "已私信主人，等待确认" : "已回复同事消息";
     this.store.saveMessageBatch({

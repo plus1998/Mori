@@ -327,6 +327,7 @@ interface OutboxRow {
   coalesce_key: string | null;
   intent_key: string | null;
   message_id: string | null;
+  receipt_json: string | null;
   first_attempt_at: string | null;
   op_type: OutboxOpType;
   payload_json: string;
@@ -502,7 +503,7 @@ export class OperatorStore {
       if(typeof dbOrPath==="string"&&dbOrPath!==":memory:")backupBeforeTopicUpgrade(this.db,dbOrPath);
       this.initializeSchema();
       const outboxColumns = new Set(this.db.prepare("PRAGMA table_info(im_outbox)").all().map(r=>String(r.name)));
-      for (const col of ["intent_key","message_id","first_attempt_at"]) {
+      for (const col of ["intent_key","message_id","first_attempt_at","receipt_json"]) {
         if (!outboxColumns.has(col)) this.db.exec(`ALTER TABLE im_outbox ADD COLUMN ${col} TEXT`);
       }
       this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_im_outbox_intent ON im_outbox(channel_id,intent_key) WHERE intent_key IS NOT NULL");
@@ -2883,7 +2884,7 @@ export class OperatorStore {
   updateOutboxStatus(
     id: string,
     status: OutboxStatus,
-    options?: { attempts?: number; nextAttemptAt?: string; lastError?: string | null; messageId?:string },
+    options?: { attempts?: number; nextAttemptAt?: string; lastError?: string | null; messageId?:string;receipt?:Record<string,unknown> },
   ): void {
     const now = nowIso();
     this.db
@@ -2893,10 +2894,12 @@ export class OperatorStore {
              attempts = COALESCE(?, attempts),
              next_attempt_at = COALESCE(?, next_attempt_at),
              last_error = ?,
+             message_id=COALESCE(?,message_id),
+             receipt_json=COALESCE(?,receipt_json),
              updated_at = ?
          WHERE id = ?`,
       )
-      .run(status, options?.attempts ?? null, options?.nextAttemptAt ?? null, options?.lastError ?? null, now, id);
+      .run(status, options?.attempts ?? null, options?.nextAttemptAt ?? null, options?.lastError ?? null,options?.messageId??null,options?.receipt?JSON.stringify(options.receipt):null, now, id);
   }
 
   claimOutbox(id:string,now=nowIso()):OutboxRecord|undefined {
@@ -3657,6 +3660,7 @@ export class OperatorStore {
       ...(row.coalesce_key ? { coalesceKey: row.coalesce_key } : {}),
       ...(row.intent_key ? { intentKey: row.intent_key } : {}),
       ...(row.message_id ? { messageId: row.message_id } : {}),
+      ...(row.receipt_json?{receipt:parseJsonRecord(row.receipt_json)}:{}),
       ...(row.first_attempt_at ? { firstAttemptAt: row.first_attempt_at } : {}),
       opType: row.op_type,
       payload: parseJsonRecord(row.payload_json),

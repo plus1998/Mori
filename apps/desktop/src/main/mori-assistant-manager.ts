@@ -1,6 +1,6 @@
 import { knowledgeLines } from "./operator-knowledge-service";
 import fs from "node:fs";
-import { formatFeishuFollowUpFailureNotice, requestsNoFeishuReply } from "./mori-feishu-reply";
+import { requestsNoFeishuReply } from "./mori-feishu-reply";
 import { readFeishuRooms } from "./feishu-rooms";
 import { pickNextBuiltinMascot } from "../shared/mori-avatar";
 import { parseAssistantSettings } from "./mori-assistant-store";
@@ -15,7 +15,8 @@ import {
   type MoriTrayPersistedState,
   type MoriTrayState,
 } from "../shared/mori-tray";
-import { randomUUID } from "node:crypto";
+import { randomUUID,createHash } from "node:crypto";
+import type { TopicAuthority } from "../shared/mori-topic";
 import path from "node:path";
 import type {
   AssistantChangedEvent,
@@ -365,7 +366,7 @@ export class MoriAssistantManager {
 
     const { searchConversationHistory: baseSearchHistory, ...restOperatorBase } = operatorBase;
 
-    const operator = new OperatorHost({
+    const operator:OperatorHost = new OperatorHost({
       ...restOperatorBase,
       assistantId: profile.id,
       assistantKind: profile.kind,
@@ -400,14 +401,18 @@ export class MoriAssistantManager {
             },
           }
         : {}),
-      runOwnerOperator: async ({ batch, triageRun, message, principal, singleApprovalId }) => {
+      runOwnerOperator: async ({ batch, triageRun, message, principal, singleApprovalId }):Promise<string> => {
         if (!service.settings.enabled) {
           throw new Error(`助理「${service.settings.name}」尚未启用，请先在桌面端启用该助理。`);
         }
         const senderDisplayName = principal.identities.find(identity =>
           identity.channelId === message.channelId && identity.platformUserId === message.senderPlatformId
         )?.rawName.trim() || (principal.displayName !== "主人" ? principal.displayName.trim() : "") || message.senderPlatformId;
-        const commandId = `op-owner-${profile.id}-${batch.id}`;
+        const accepted=operator.store.inbox.getBySourceRef(batch.eventIds[0]??"");
+        const sourceKey=accepted?.key??`op-owner-${profile.id}-${batch.id}`;
+        const commandId=`op-owner-${profile.id}-${sourceKey}`;
+        const topicAuthority=operator.topicAuthority(message,principal);
+        if(!operator.verifyTopicAuthority(topicAuthority))throw new Error("当前请求人的授权已失效");
         const targetProjectPath = triageRun.decision?.targetProjectPath ?? "none";
         const targetProjectName =
           targetProjectPath && targetProjectPath !== "none" && targetProjectPath !== "ambiguous"
@@ -684,25 +689,13 @@ export class MoriAssistantManager {
                 : isPureMergeForward
                   ? "[飞书合并转发消息（读取失败）]"
                   : "[飞书消息]");
-        if (!singleApprovalId && message.platform === "feishu" && !batch.attachments.length) {
-          const handled = await service.directFeishuSubtask(targetThreadId, imMeta, displayBody, commandId, quotedMessageId ? quotedText : undefined);
-          if (handled) return handled;
-        }
-        await service.send(
-          prompt,
-          message.platform === "feishu" ? "feishu" : "desktop",
-          commandId,
-          historyImages.length ? [] : persistedImages,
-          {
-            ...(historyImages.length ? { contextImages: persistedImages } : {}),
-            knowledgeRefs: triageRun.state.recalledKnowledge.flatMap((k) =>
-              k.reference ? [k.reference] : [],
-            ),
-            targetThreadId,
-            displayBody,
-            imMeta,
-          },
-        );
+        const sendOptions={
+          ...(historyImages.length ? { contextImages: persistedImages } : {}),
+          knowledgeRefs:triageRun.state.recalledKnowledge.flatMap((k)=>k.reference?[k.reference]:[]),
+          targetThreadId,displayBody,imMeta,topicAuthority,sourceKey,
+        };
+        await service.send(prompt,message.platform==="feishu"?"feishu":"desktop",commandId,
+          historyImages.length?[]:persistedImages,sendOptions);
         const runReply = service.getRunAnswerText(commandId);
         if (runReply) return runReply;
         const snap = await service.snapshot();
@@ -714,7 +707,8 @@ export class MoriAssistantManager {
       },
       isAssistantEnabledForFollowUp: () => service.settings.enabled,
       runWorkTrackerFollowUp: async ({ items, trigger }) => {
-        // Group due items by origin notification channel & chat so every reminder goes back to where it was created.
+        // Each item/occurrence has its own original recipient and thread anchor.
+        // Do not merge same-chat items from different requesters or topics.
         const groups = new Map<
           string,
           {
@@ -726,7 +720,7 @@ export class MoriAssistantManager {
         for (const entry of items) {
           const ch = entry.item.notifyChannel ?? "desktop";
           const feishu = ch === "feishu" ? entry.item.notifyTarget?.feishu : undefined;
-          const key = feishu ? `feishu:${feishu.channelId}:${feishu.chatId}` : ch;
+          const key = JSON.stringify([entry.item.id,ch,feishu??entry.item.notifyTarget??null]);
           const existing = groups.get(key);
           if (existing) {
             existing.entries.push(entry);
@@ -742,8 +736,14 @@ export class MoriAssistantManager {
         const replies: string[] = [];
         for (const group of groups.values()) {
           const prefix = trigger === "scheduled_scan" ? SCHEDULED_FOLLOW_UP_PREFIX : "work-followup-manual-";
-          const commandId = prefix + randomUUID().slice(0, 12);
-          const codes = group.entries.map((entry) => entry.item.code).join("、");
+          const item=group.entries[0]!.item;
+          const live=operator.store.getWorkItemDetail(item.id)?.item;
+          if(!live||live.revision!==item.revision||live.status==="done"||live.status==="cancelled")continue;
+          const occurrence=trigger==="scheduled_scan" ? item.nextFollowUpAt : randomUUID();
+          if(!occurrence)continue;
+          const occurrenceKey=createHash("sha256").update(JSON.stringify([item.id,occurrence,group.channel,group.feishu??item.notifyTarget??null])).digest("hex");
+          const commandId=prefix+occurrenceKey;
+          const codes=group.entries.map(entry=>entry.item.title).join("、");
           const displayBody =
             trigger === "manual"
               ? `「手动触发跟进」检查 ${codes}（共 ${group.entries.length} 项）`
@@ -754,7 +754,33 @@ export class MoriAssistantManager {
           });
 
           if (group.channel === "feishu" && group.feishu) {
-            const chatKey = `${group.feishu.channelId}::${group.feishu.chatId}`;
+            if(!group.feishu.mentionPlatformUserId || (group.feishu.replyInThread&&!group.feishu.replyToMessageId))
+              throw new Error("原事项通知人的身份或话题锚点不完整，待核对");
+            const requester=operator.store.findPrincipalByIdentity(group.feishu.channelId,group.feishu.mentionPlatformUserId);
+            if(!requester||requester.role!=="owner")throw new Error("原定时授权已失效");
+            const source=group.feishu.replyToMessageId?operator.store.findInboundEventByPlatformMessageId(group.feishu.channelId,group.feishu.replyToMessageId):undefined;
+            if(group.feishu.replyInThread && (!source||source.chatId!==group.feishu.chatId))
+              throw new Error("原话题不可核验，不改发群主线");
+            const topicAuthority=operator.topicAuthority({
+              platform:"feishu",channelId:group.feishu.channelId,platformEventId:commandId,platformMessageId:group.feishu.replyToMessageId??commandId,
+              senderPlatformId:group.feishu.mentionPlatformUserId,text:"",attachments:[],occurredAt:new Date().toISOString(),mentionedBot:true,rawMeta:source?.rawMeta??{},
+              address:{platform:"feishu",channelId:group.feishu.channelId,chatType:group.feishu.chatType,chatId:group.feishu.chatId,
+                threadKey:source?.threadKey??"main",inThread:group.feishu.replyInThread===true},
+            },requester);
+            if(!operator.verifyTopicAuthority(topicAuthority))throw new Error("原定时通知授权已失效");
+            if(item.topicId){
+              const subscriptions=operator.store.topics.listReplySubscriptions(item.id,item.topicId,topicAuthority);
+              const matching=subscriptions.some(sub=>sub.address.platform==="feishu"&&sub.address.channelId===group.feishu!.channelId&&sub.address.chatId===group.feishu!.chatId&&
+                sub.address.replyToMessageId===group.feishu!.replyToMessageId&&sub.address.replyInThread===group.feishu!.replyInThread);
+              if(!matching)throw new Error("事项原通知订阅无可验证匹配，未派发");
+            }
+            const chatKey=group.feishu.replyInThread ? JSON.stringify([group.feishu.channelId,group.feishu.chatId,source!.threadKey])
+               : `${group.feishu.channelId}::${group.feishu.chatId}`;
+            const receipt=operator.store.inbox.accept({platform:"scheduled",channelId:group.feishu.channelId,targetId:profile.id,
+              sourceId:occurrenceKey,sourceRef:`followup:${occurrenceKey}`,scopeId:topicAuthority.scopeId,principalId:requester.id,authorityVersion:topicAuthority.authorityVersion,priority:3});
+            if(!receipt.inserted)continue;
+            const claimed=operator.store.inbox.claim(receipt.record.key);
+            if(!claimed)continue;
             const sessionTitle =
               group.feishu.chatType === "group"
                 ? `飞书群 · ${group.feishu.chatName || group.feishu.chatId}`
@@ -770,43 +796,20 @@ export class MoriAssistantManager {
               ...(group.feishu.replyInThread ? { inThread: true } : {}),
               ...(group.feishu.mentionPlatformUserId ? { senderPlatformId: group.feishu.mentionPlatformUserId } : {}),
               ...(group.feishu.mentionDisplayName ? { senderDisplayName: group.feishu.mentionDisplayName } : {}),
+              senderIsOwner:true,
             };
             try {
-              await service.send(prompt, "feishu", commandId, [], {
-                targetThreadId,
-                displayBody,
-                imMeta,
-              });
-            } catch (error) {
-              if (operator.canSendFeishuNotification(group.feishu.channelId)) {
-                try {
-                  await operator.sendFeishuScheduledNotification(
-                    group.feishu,
-                    formatFeishuFollowUpFailureNotice(codes, error),
-                  );
-                } catch (notifyError) {
-                  this.deps.reportError?.(notifyError);
-                }
-              }
+              const sendOptions={targetThreadId,displayBody,imMeta,topicAuthority,sourceKey:occurrenceKey};
+              await service.send(prompt,"feishu",commandId,[],sendOptions);
+              operator.store.inbox.settle(claimed.key,claimed.attemptId!,{state:"consumed",receipt:commandId});
+            } catch(error) {
+              operator.store.inbox.settle(claimed.key,claimed.attemptId!,{state:"unknown",reason:String(error)});
+              // No direct failure message or automatic rerun when action/send effect is uncertain.
+              this.deps.reportError?.(error);
               throw error;
             }
           } else if (group.channel === "wechat") {
-            try {
-              await service.send(prompt, "wechat", commandId, [], { displayBody });
-            } catch (error) {
-              if (service.onWechatReply && service.canNotifyWechat?.()) {
-                try {
-                  await service.onWechatReply(
-                    formatFeishuFollowUpFailureNotice(codes, error),
-                    undefined,
-                    `${commandId}-error`,
-                  );
-                } catch (notifyError) {
-                  this.deps.reportError?.(notifyError);
-                }
-              }
-              throw error;
-            }
+            await service.send(prompt,"wechat",commandId,[],{displayBody});
           } else {
             await service.send(prompt, "desktop", commandId, [], { displayBody });
           }
@@ -829,6 +832,14 @@ export class MoriAssistantManager {
       broadcastChanged: notifyOperatorChanged,
     });
     operatorRef = operator;
+    Object.assign(service,{
+      topicStore:operator.store.topics,
+      inbox:operator.store.inbox,
+      verifyTopicAuthority:(auth:TopicAuthority)=>operator.verifyTopicAuthority(auth),
+      createTopicWorkItem:(input:Parameters<OperatorHost["store"]["createTopicWorkItem"]>[0])=>operator.store.createTopicWorkItem(input),
+    });
+    const endpointService=service as MoriAssistantService & {attachSessionBus?:(bus:unknown)=>void};
+    if(restOperatorBase.sessionMessageBus)endpointService.attachSessionBus?.(restOperatorBase.sessionMessageBus);
 
     // Wire this assistant's service ONLY to its own isolated operator/memory/knowledge/work-tracker instance.
     service.isOperatorActivated = () => operator.getActivation().enabled;
@@ -840,7 +851,7 @@ export class MoriAssistantManager {
       if (!receipt.messageId) throw new Error("飞书未返回消息编号，请核对原聊天。");
     };
     service.canNotifyFeishu = (channelId) => operator.canSendFeishuNotification(channelId);
-    service.onImToolCall = (name, args, meta) => operator.executeMoriImTool(name, args, meta);
+    service.onImToolCall = (name, args, meta, auth?:TopicAuthority) => operator.executeMoriImTool(name, args, meta,auth);
     service.onMemoryToolCall = (caller, name, args) => operator.executeMoriMemoryTool(caller, name, args);
     service.verifyKnowledge = (caller, refs) => operator.knowledge.verifyReferences(caller, refs);
     service.bindKnowledgeCitation = (messageId, ref) => operator.knowledge.bindCitation(messageId, ref);
@@ -1995,7 +2006,7 @@ function buildWorkTrackerFollowUpPrompt(
       : `[助理跟进清单 · 到期主动巡检] 当前时间：${now}`;
   const deliveryRule =
     delivery.channel === "feishu" && delivery.feishu
-      ? `4. 回传渠道（必读）：本批事项来自飞书（${JSON.stringify(delivery.feishu)}）。仅对需要通知的事项调用 mori_im_send_message 或 mori_im_send_card 发回原飞书会话（channelId="${delivery.feishu.channelId}"、chatId="${delivery.feishu.chatId}"、chatType="${delivery.feishu.chatType}"${delivery.feishu.chatType === "group" && delivery.feishu.mentionPlatformUserId ? `，群聊中通过 mentions=[{"platformUserId":"${delivery.feishu.mentionPlatformUserId}"}] 提醒发起人` : ""}${delivery.feishu.replyInThread && delivery.feishu.replyToMessageId ? `、replyToMessageId="${delivery.feishu.replyToMessageId}"、replyInThread=true` : "，勿新建话题"}），不要只在桌面端输出！`
+      ? `4. 回传渠道（必读）：本批事项来自飞书（${JSON.stringify(delivery.feishu)}）。仅对需要通知的事项通过现有助理回复工具发送（程序以统一 Outbox 和真实回执送达）发回原飞书会话（channelId="${delivery.feishu.channelId}"、chatId="${delivery.feishu.chatId}"、chatType="${delivery.feishu.chatType}"${delivery.feishu.chatType === "group" && delivery.feishu.mentionPlatformUserId ? `，群聊中通过 mentions=[{"platformUserId":"${delivery.feishu.mentionPlatformUserId}"}] 提醒发起人` : ""}${delivery.feishu.replyInThread && delivery.feishu.replyToMessageId ? `、replyToMessageId="${delivery.feishu.replyToMessageId}"、replyInThread=true` : "，勿新建话题"}），不要只在桌面端输出！`
       : delivery.channel === "wechat"
         ? "4. 回传渠道（必读）：本批事项来自微信。仅对需要通知的事项通过 mori_send_wechat 将结果发回微信，不要只在桌面端输出！"
         : "4. 回传渠道：本批事项来自桌面端，在当前对话清晰汇报即可。";
@@ -2012,7 +2023,7 @@ function buildWorkTrackerFollowUpPrompt(
             .join("\n")
         : "  - （暂无历史跟进记录）";
     return [
-      `### ${item.code} ${item.title} (${item.kind === "goal" ? "大目标" : "事项"} | id=${item.id} | revision=${item.revision})`,
+      `### ${item.title} (${item.kind === "goal" ? "大目标" : "事项"} | id=${item.id} | revision=${item.revision})`,
       ...(parent ? [`- 所属大目标：${parent.code} ${parent.title}${parent.objective ? `（${parent.objective}）` : ""}`] : []),
       ...(item.objective ? [`- 目标/完成标准：${item.objective}`] : []),
       `- 当前状态：${item.status} | 优先级：${item.priority}`,

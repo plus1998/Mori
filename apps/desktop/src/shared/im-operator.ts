@@ -498,7 +498,7 @@ export interface DispatchJobRecord {
   completedAt?: string;
 }
 
-export type OutboxOpType = "reaction" | "send_message" | "send_card" | "patch_card";
+export type OutboxOpType = "reaction" | "send_message" | "send_card" | "send_image" | "send_file" | "send_direct" | "patch_card";
 export type OutboxStatus = "pending" | "sending" | "sent" | "failed" | "unknown";
 
 export interface OutboxRecord {
@@ -507,6 +507,7 @@ export interface OutboxRecord {
   coalesceKey?: string;
   intentKey?: string;
   messageId?: string;
+  receipt?: Record<string,unknown>;
   firstAttemptAt?: string;
   opType: OutboxOpType;
   payload: Record<string, unknown>;

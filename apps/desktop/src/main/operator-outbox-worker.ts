@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { isFeishuReplyNotDispatchedError } from "./mori-feishu-reply";
 import type {
   ChannelAddress,
   OutboundCardSpec,
+  OutboundImageSource,
+  OutboundFileSource,
   OutboundSendOptions,
   ReactionEmoji,
 } from "../shared/im-channel";
@@ -146,7 +149,7 @@ export class OperatorOutboxWorker {
     this.flushing = true;
     const summary: OutboxFlushSummary = { processed: 0, sent: 0, retried: 0, failed: 0 };
     try {
-      this.recoverStaleSending();
+      if(this.deliveries.size===0)this.recoverStaleSending();
       const asOf = new Date(this.now()).toISOString();
       const due = this.opts.store.listDueOutbox(limit, asOf);
       for (const record of due) {
@@ -188,7 +191,7 @@ export class OperatorOutboxWorker {
     const record=this.opts.store.claimOutbox(requested.id,new Date(this.now()).toISOString());
     if(!record) return this.opts.store.getOutboxRecord(requested.id)?.status==="sent"?"sent":"retried";
     const nextAttempts=record.attempts;
-    let started=false, messageId:string|undefined;
+    let started=false, messageId:string|undefined, fullReceipt:Record<string,unknown>|undefined;
     let uuidSafe=false;
     try {
       if(this.opts.authorizeSend&&!this.opts.authorizeSend(record)){
@@ -205,7 +208,17 @@ export class OperatorOutboxWorker {
       }
 
       const payload = record.payload;
-      uuidSafe=adapter.platform==="feishu" && ["send_message","send_card"].includes(record.opType) && Boolean(record.intentKey);
+      uuidSafe=adapter.platform==="feishu" && (["send_message","send_card"].includes(record.opType)||
+        (record.opType==="send_direct"&&!payload.image&&!payload.file)) && Boolean(record.intentKey);
+      const attachment=(payload.image??payload.file) as {path?:string}|undefined;
+      if(attachment?.path&&typeof payload.attachmentSha256==="string"){
+        try{
+          if(createHash("sha256").update(readFileSync(attachment.path)).digest("hex")!==payload.attachmentSha256)
+            throw new Error("附件内容已变化，需重新审核");
+        }catch(error){
+          this.opts.store.updateOutboxStatus(record.id,"failed",{lastError:String(error)});return "failed";
+        }
+      }
       const age=this.now()-Date.parse(record.firstAttemptAt??record.updatedAt);
       if(uuidSafe && age>=3600_000 && record.attempts>1){
         this.opts.store.updateOutboxStatus(record.id,"unknown",{lastError:"超出飞书 UUID 去重窗口，须核对原消息送达"});
@@ -213,7 +226,7 @@ export class OperatorOutboxWorker {
       }
       const sendOpts:OutboundSendOptions={
         ...(isRecord(payload.opts)?payload.opts as OutboundSendOptions:{}),
-        ...(uuidSafe?{deliveryUuid:createHash("sha256").update(record.id).digest("hex").slice(0,32)}:{}),
+        ...(adapter.platform==="feishu"&&record.intentKey?{deliveryUuid:createHash("sha256").update(record.id).digest("hex").slice(0,32)}:{}),
       };
       const jobId = typeof payload.jobId === "string" && payload.jobId.trim() ? payload.jobId.trim() : undefined;
 
@@ -261,6 +274,28 @@ export class OperatorOutboxWorker {
           messageId=(await this.opts.registry.sendText(address, fallbackText, sendOpts)).messageId;
           if(!messageId)throw new Error("发送回执没有消息 ID");
         }
+      } else if(record.opType==="send_image"||record.opType==="send_file"){
+        const address=asChannelAddress(payload.address,record.channelId);
+        if(!address)throw new Error("附件缺原发送地址");
+        started=true;
+        const res=record.opType==="send_image"
+          ? await this.opts.registry.sendImage(address,payload.image as OutboundImageSource,sendOpts)
+          : await this.opts.registry.sendFile(address,payload.file as OutboundFileSource,sendOpts);
+        messageId=res.messageId;fullReceipt={...res};
+        if(!messageId)throw new Error("附件发送回执无消息 ID");
+      } else if(record.opType==="send_direct"){
+        const platformUserId=String(payload.platformUserId??"");
+        if(!platformUserId)throw new Error("私聊缺原收件人");
+        started=true;
+        const res=await this.opts.registry.sendDirectToUser(record.channelId,platformUserId,{
+          ...(payload.text?{text:String(payload.text)}:{}),
+          ...(payload.card?{card:payload.card as OutboundCardSpec}:{}),
+          ...(payload.image?{image:payload.image as OutboundImageSource}:{}),
+          ...(payload.file?{file:payload.file as OutboundFileSource}:{}),
+          ...(sendOpts.deliveryUuid?{deliveryUuid:sendOpts.deliveryUuid}:{}),
+        });
+        messageId=res.messageId;fullReceipt={...res};
+        if(!messageId)throw new Error("私聊发送回执无消息 ID");
       } else if (record.opType === "send_message") {
         const address = asChannelAddress(payload.address, record.channelId);
         const text = typeof payload.text === "string" ? payload.text : "";
@@ -278,6 +313,7 @@ export class OperatorOutboxWorker {
         attempts: nextAttempts,
         lastError: null,
         ...(messageId?{messageId}:{}),
+        ...(fullReceipt?{receipt:fullReceipt}:{}),
       });
       return "sent";
     } catch (error) {

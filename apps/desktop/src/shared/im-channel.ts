@@ -255,7 +255,7 @@ export interface IMChannelAdapter {
   recallMessage?(messageId: string): Promise<void>;
   sendDirectToUser?(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource },
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string },
   ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }>;
   syncMembers?(): Promise<MemberSyncResult>;
   listChats?(): Promise<ChannelChatSummary[]>;
