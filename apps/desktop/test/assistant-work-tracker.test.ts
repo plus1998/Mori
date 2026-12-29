@@ -13,7 +13,7 @@ import { MoriAssistantService } from "../src/main/mori-assistant-service";
 import { MoriScheduledActions } from "../src/main/mori-scheduled-actions";
 import { ConversationStore } from "../src/main/conversation-store";
 import { SchedulingStore } from "../src/main/scheduling-store";
-import type { IMChannelAdapter, OutboundMention } from "../src/shared/im-channel";
+import type { IMChannelAdapter, OutboundMention, NormalizedInboundMessage } from "../src/shared/im-channel";
 import type { MoriScheduledNotification } from "../src/shared/mori-scheduled-action";
 
 function createTestSecretCodec(): OperatorSecretCodec {
@@ -348,7 +348,7 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
 
   test("origin-channel reminder routing: Feishu reminders & work items stay on Feishu instead of desktop", async () => {
     const dir = makeTempDir("mori-feishu-origin-");
-    const sentTexts: Array<{ chatId: string; text: string; mentions?: OutboundMention[]; replyInThread?: boolean }> = [];
+    const sentTexts: Array<{ chatId: string; text: string; replyToMessageId?:string; mentions?: OutboundMention[]; replyInThread?: boolean }> = [];
 
     const mockFeishuAdapter: IMChannelAdapter = {
       id: "feishu:work_dev",
@@ -372,6 +372,7 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
         sentTexts.push({
           chatId: address.chatId,
           text,
+          ...(address.replyToMessageId?{replyToMessageId:address.replyToMessageId}:{}),
           ...(options?.mentions ? { mentions: options.mentions } : {}),
           ...(options?.replyInThread !== undefined ? { replyInThread: options.replyInThread } : {}),
         });
@@ -406,7 +407,7 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
 
     try {
       // Save active Feishu channel
-      host.saveFeishuChannel({
+      await host.saveFeishuChannel({
         channelId: "feishu:work_dev",
         displayName: "研发飞书",
         appSecret: "secret_123",
@@ -505,14 +506,42 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
         actions.assert("thr_feishu_chat", { type: "reminder" }, { channel: "feishu" }),
       ).toThrow(/缺少目标会话信息/);
 
-      // 3. Delivering scheduled reminder sends directly to Feishu group and @mentions requester
+      // 3. A legacy destination fragment alone is not an authenticated
+      // original request. Verify no fallback send, then stage the exact fake
+      // platform human event and current owner authorization.
+      await expect(host.sendFeishuScheduledNotification(feishuTarget,"未核验来源的提醒","legacy-unverified")).rejects.toThrow(/无法核验/);
+      expect(sentTexts).toHaveLength(0);
+      host.store.upsertSyncedMembers(feishuTarget.channelId,"feishu",[{
+        platformUserId:feishuTarget.mentionPlatformUserId,rawName:feishuTarget.mentionDisplayName,
+        isExternalTenant:false,sourceChatIds:[feishuTarget.chatId],
+      }]);
+      const requester=host.bindOwnerIdentity({channelId:feishuTarget.channelId,platformUserId:feishuTarget.mentionPlatformUserId});
+      const original:NormalizedInboundMessage={platform:"feishu",channelId:feishuTarget.channelId,
+        platformEventId:"ev_original_remind_001",platformMessageId:feishuTarget.replyToMessageId,
+        senderType:"user",senderPlatformId:feishuTarget.mentionPlatformUserId,text:"提醒我提交订单图工作台的代码",
+        mentionedBot:true,attachments:[],occurredAt:new Date().toISOString(),rawMeta:{},
+        address:{platform:"feishu",channelId:feishuTarget.channelId,chatType:"group",chatId:feishuTarget.chatId,
+          threadKey:"main",replyToMessageId:feishuTarget.replyToMessageId}};
+      const authority=host.topicAuthority(original,requester);
+      const inbox=host.store.stageInbound(original,{platform:"feishu",channelId:feishuTarget.channelId,targetId:"work_dev",
+        sourceId:original.platformMessageId,scopeId:authority.scopeId,principalId:authority.principalId,authorityVersion:authority.authorityVersion});
+      const consumed=host.store.inbox.claim(inbox.key)!;
+      host.store.inbox.settle(inbox.key,consumed.attemptId!,{state:"consumed"});
+      expect(host.verifyTopicAuthority(authority)).toBe(true);
+
+      // Actual authorized original Feishu reply, same occurrence intent.
       const deliveryRes = await host.sendFeishuScheduledNotification(
         feishuTarget,
         "提交订单图工作台代码\n提醒你提交“订单图工作台”的代码",
+        "verified-occurrence-1",
       );
       expect(deliveryRes.messageId).toBe("om_sent_1");
       expect(sentTexts.length).toBe(1);
       expect(sentTexts[0]?.chatId).toBe("oc_group_orders");
+      expect(sentTexts[0]?.replyToMessageId).toBe("om_orig_001");
+      expect(await host.sendFeishuScheduledNotification(feishuTarget,
+        "提交订单图工作台代码\n提醒你提交“订单图工作台”的代码","verified-occurrence-1")).toEqual(deliveryRes);
+      expect(sentTexts).toHaveLength(1);
       expect(sentTexts[0]?.replyInThread).toBe(false);
       expect(sentTexts[0]?.mentions).toEqual([
         { platformUserId: "ou_requester_1", displayName: "黎家亮" },
