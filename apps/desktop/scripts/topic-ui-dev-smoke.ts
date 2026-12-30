@@ -51,7 +51,8 @@ const modelComposer=process.argv.includes("--composer-model");
 const workGroupMode=process.argv.includes("--work-group");
 const webSidebarMode=process.argv.includes("--web-sidebar");
 const topicOverlayMode=process.argv.includes("--topic-overlay");
-const nativeRounds = projectOrigin || modelComposer || process.argv.includes("--native-rounds");
+const branchControls=process.argv.includes("--branch-controls");
+const nativeRounds = projectOrigin || modelComposer || branchControls || process.argv.includes("--native-rounds");
 const threadId = "topic-fixture-" + randomUUID();
 const otherThreadId="topic-other-"+randomUUID(), otherHistoryId="topic-history-"+randomUUID();
 async function seedCards() {
@@ -566,7 +567,7 @@ try {
     out("PASS real Mori welcome portrait and dock stay separated in normal, compact and scrolled viewport.");
 
   } else if (nativeRounds) {
-    await runNativeTopicScenario(page, root, profile, await allocatePort(), projectOrigin,modelComposer);
+    await runNativeTopicScenario(page, root, profile, await allocatePort(), projectOrigin,modelComposer,branchControls);
   } else {
     const { selected, target, source, subscription, sqlite,pendingReview,oldActive,legacy } = cards!;
     const sidebar=page.locator(".mori-codex-sidebar");

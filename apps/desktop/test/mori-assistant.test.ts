@@ -7349,7 +7349,7 @@ test("v3 private internal review surfaces genuine explicit owner decision in the
 },20000);
 
 test("v3 parallel work item keeps an earlier approval and addresses exact branches; stop-all uses each actual native receipt",async()=>{
- for(const mode of ["approve","stop_all","unknown"] as const){
+ for(const mode of ["approve","stop_all","unknown","stale","revoked"] as const){
  const f=await scopedWorkerFixture(undefined,async service=>{await service.saveSettings({...service.settings,computerUseEnabled:true});});
  try{
    await f.service.send("audit-parallel-branches","desktop","parallel-native-"+mode,[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
@@ -7399,6 +7399,27 @@ test("v3 parallel work item keeps an earlier approval and addresses exact branch
      expect(commands).toHaveLength(2);
      expect(commands.map(x=>x.endpoint_state)).toEqual(["stopped","stopped"]);
      expect(read().branches?.every(x=>x.stage==="stopped")).toBe(true);
+   }else if(mode==="stale"){
+     const original=f.operator.topics.getCurrentWorkItem(item.id,f.auth)!;
+     // Older persisted data may have revised the objective before the new gate.
+     f.operator.topics.mutateWorkItem({topicId:group.topic.id,itemId:item.id,expectedSpecRevision:original.specRevision,
+       objective:"已变化的新目标",auth:f.auth,sourceKey:"legacy-revision",actionKey:"revise"});
+     const stale=read(),old=stale.branches!.find(x=>x.title===early.title)!;
+     expect(old.previousVersion).toBe(true);expect(old.actions).not.toContain("approve");expect(old.actions).toContain("reject");
+     expect(old.decision?.token).not.toBe(a.decision?.token);
+     await expect(command("approve",{branchToken:a.token,decisionToken:a.decision!.token})).rejects.toThrow();
+     await expect(command("reject",{branchToken:old.token,decisionToken:a.decision!.token})).rejects.toThrow();
+     await command("reject",{branchToken:old.token,decisionToken:old.decision!.token});
+     await command("stop",{branchToken:b.token});
+     for(let n=0;n<700&&later.status!=="cancelled";n++)await Bun.sleep(10);
+     expect(later.status).toBe("cancelled");expect(f.computerCalls).toEqual([]);
+   }else if(mode==="revoked"){
+     f.operator.topics.revokeScopePrincipal(f.auth.scopeId,f.auth.principalId);
+     expect(f.service.getDesktopWorkItemControls(f.threadId,group.topic.id,item.id).actions).toEqual([]);
+     const latest={threadId:f.threadId,topicId:group.topic.id,itemId:item.id,expectedRevision:row.revision,expectedSpecRevision:row.specRevision,commandId:randomUUID()};
+     await expect(f.service.controlWorkItem({...latest,action:"approve",branchToken:a.token,decisionToken:a.decision!.token})).rejects.toThrow();
+     await expect(f.service.controlWorkItem({...latest,action:"stop",stopAllToken:row.stopAllToken})).rejects.toThrow();
+     expect(f.computerCalls).toEqual([]);
    }else {
      // Simulate a separately persisted unresolved write receipt. It remains visible
      // and cannot be promoted into a stoppable native target or invalidated by revise.

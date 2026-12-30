@@ -5491,7 +5491,16 @@ export class MoriAssistantService {
     if(!w||w.itemId!==item.id||this.topicPermissionKey(w.auth)!==c.permissionKey||
        auth.scopeId!==c.scopeId||c.assistantId!==this.assistantId)
       throw new Error("无权访问此工作会话。");
-    this.topicStore!.getReplySubscription(w.subscriptionId,auth);
+    if(this.topicPermissionKey(auth)!==c.permissionKey||this.topicStore!.getReplySubscription(w.subscriptionId,auth).itemId!==item.id)
+      throw new Error("原工作会话授权已变化。");
+    if(c.operation!=="start"&&c.operation!=="result"&&c.payload?.projectAttempt!==undefined){
+      const target=this.deps.conversations.getThread(c.to.id),v2=this.deps.conversations.conversationV2();
+      const request=entry?.requestId,run=request?v2.runForAcceptedInput(c.to.id,request):undefined,latest=v2.latestRun(c.to.id);
+      const current=!!target&&!!request&&this.projects().includes(path.resolve(target.workspacePath))&&
+        (!!run&&run.runId===latest?.runId&&v2.latestUserMessageId(c.to.id)===request||
+         !run&&!latest&&v2.latestUserMessageId(c.to.id)===request&&["queued","running"].includes(target.status));
+      if(!current)throw new Error("原工作会话轮次已变化。");
+    }
     if(c.operation==="result"?(c.from.kind!=="project"||c.to.kind!=="assistant"||c.to.id!==topicId||w.specRevision!==c.revision):
        (c.from.kind!=="assistant"||c.from.id!==topicId||c.to.kind!=="project"||c.operation==="start"&&c.to.id!==item.id))
       throw new Error("工作会话方向或目标错误。");
@@ -5623,8 +5632,9 @@ export class MoriAssistantService {
   }
   private workerMatches(task:Readonly<WorkerTask>,auth:TopicAuthority,topicId:string,itemId:string):boolean {
     const w=task.origin.topicWork;
-    return !!w&&w.itemId===itemId&&this.topicPermissionKey(w.auth)===this.topicPermissionKey(auth)&&
-      this.topicStore?.getCurrentWorkItem(itemId,auth)?.topicId===topicId;
+    if(!w||w.itemId!==itemId||this.topicPermissionKey(w.auth)!==this.topicPermissionKey(auth)||
+      this.topicStore?.getCurrentWorkItem(itemId,auth)?.topicId!==topicId)return false;
+    try{return this.topicStore?.getReplySubscription(w.subscriptionId,auth).itemId===itemId;}catch{return false;}
   }
   private endpointContext(c:SessionEndpointCommand) {
     const auth=c.payload?.auth as TopicAuthority|undefined, topicId=c.payload?.topicId;
@@ -6119,7 +6129,7 @@ export class MoriAssistantService {
       const fact=facts.find(f=>f.executionKey===record.executionKey&&f.attempt===record.attempt);
       const active=!!thread&&["running","queued","blocked","awaiting_plan"].includes(thread.status);
       const exact=!!thread&&!!record.requestId&&!!fact&&this.projects().includes(path.resolve(thread.workspacePath))&&
-        (!!run&&run.runId===latest?.runId||!run&&!latest&&fact.state==="queued"&&
+        (!!run&&run.runId===latest?.runId&&v2.latestUserMessageId(id)===record.requestId||!run&&!latest&&fact.state==="queued"&&
           v2.latestUserMessageId(id)===record.requestId&&["queued","running"].includes(thread.status));
       const settledFact=!!fact&&["succeeded","failed","cancelled"].includes(fact.state);
       const unknown=(!exact&&!settledFact)||fact?.state==="unknown"||fact?.state==="interrupted";
@@ -6158,8 +6168,10 @@ export class MoriAssistantService {
     }
     // Revising the whole objective may not silently invalidate other live
     // branches (including unknown writes and old-generation questions).
-    for(const branch of branches)if(branches.some(other=>other!==branch&&other.unsettled))
-      branch.view.actions=branch.view.actions.filter(a=>a!=="revise");
+    for(const branch of branches){
+      if(branches.some(other=>other!==branch&&other.unsettled))branch.view.actions=branch.view.actions.filter(a=>a!=="revise");
+      if(item.businessState==="cancelled")branch.view.actions=branch.view.actions.filter(a=>a==="stop"||a==="reject");
+    }
     return branches;
   }
   private desktopStopSetToken(item:TopicWorkItem,auth:TopicAuthority,branches:ReturnType<MoriAssistantService["desktopWorkBranches"]>):string|undefined {

@@ -108,7 +108,7 @@ async function call(name, args) {
   const payload = result.result,
     text = payload?.content?.[0]?.text;
   if (result.error || payload?.isError) {
-    log("tool_error", { name, reason: String(result.error?.message ?? text).slice(0, 255) });
+    log("tool_error", { name, worker:active?.worker, reason: String(result.error?.message ?? text).slice(0, 255) });
     throw Error(name + ": " + (result.error?.message ?? text));
   }
   let value = payload?.structuredContent;
@@ -172,6 +172,11 @@ async function run(turn, text) {
       finish(turn,"原项目实际回执已保存，仍由助理核对。");
       return;
     }
+    if (snapshot.title.startsWith("并行核对事项")) {
+      log("parallel_review_deferred",{text:snapshot.title,thread,turn:turn.id});
+      finish(turn,"已保留各项实际回执。");
+      return;
+    }
     const worker = ["Codex", "Claude"].find((name) => snapshot.title === title(name));
     const revision = worker === "Codex" ? 2 : 1;
     if (!worker || snapshot.specRevision !== revision ||
@@ -193,6 +198,31 @@ async function run(turn, text) {
     });
     log("internal_review_accepted",{worker,value:String(snapshot.specRevision),thread,turn:turn.id});
     finish(turn,"已核对原事项的执行证据。");
+    return;
+  }
+  if(text.startsWith("并行授权分支样本：")){
+    turn.worker="approval-"+text.slice(-1);
+    log("parallel_worker_started",{worker:turn.worker,thread,turn:turn.id});
+    // Genuine worker tool approval and one harmless synthetic local shell action.
+    // No secret is supplied to or returned by the fake app-server.
+    const result=await call("mori_run_project_bash",{command:"printf '并行授权工作已核对'",vaultKeys:["branch-fixture"]});
+    log("parallel_approval_resolved",{worker:turn.worker,thread,turn:turn.id});
+    finish(turn,"实际授权分支已核对："+(result?.exitCode===0?"命令正常结束":"已收到原真实工具回执"));
+    return;
+  }
+  if(text.startsWith("并行持续分支样本：")){
+    turn.worker="running-"+text.slice(-1);
+    log("parallel_worker_started",{worker:turn.worker,thread,turn:turn.id});
+    turn.timer=setInterval(()=>{},80);
+    return;
+  }
+  if(text.includes("请并行核对样本")&&tools){
+    const n=text.includes("样本二")?"二":"一";
+    const topic=await call("mori_topic_select",{title:"并行核对"+n,actionKey:"parallel-topic-"+n});
+    const item=await call("mori_topic_create_item",{topicId:topic.id,title:"并行核对事项"+n,objective:"两项独立执行；需要真实核对。",actionKey:"parallel-item-"+n});
+    await call("mori_start_subtask",{key:"early-"+n,title:"较早需授权"+n,prompt:"并行授权分支样本："+n,workItemId:item.id});
+    await call("mori_start_subtask",{key:"later-"+n,title:"较晚在执行"+n,prompt:"并行持续分支样本："+n,workItemId:item.id});
+    finish(turn,"两项已安排，分别核对实际进度。");
     return;
   }
   const worker = text.match(/样本调研分支：(Codex|Claude|Pi)/)?.[1];

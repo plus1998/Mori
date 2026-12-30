@@ -24,6 +24,7 @@ export async function runNativeTopicScenario(
   port: number,
   projectOrigin = false,
   modelComposer = false,
+  branchControls = false,
 ) {
   const readFacts = async (): Promise<Fact[]> => {
     try {
@@ -41,7 +42,9 @@ export async function runNativeTopicScenario(
     let rows: Fact[] = [];
     while (Date.now() < end) {
       rows = await readFacts();
-      const bad = rows.find((x) => x.kind === "tool_error" || x.kind === "turn_error");
+      const bad = rows.find((x) => (x.kind === "tool_error" || x.kind === "turn_error")&&
+        !(branchControls&&x.name==="mori_run_project_bash"&&x.worker==="approval-二"&&x.reason==="提问已取消。"&&
+          rows.some(r=>r.kind==="interrupted"&&r.worker===x.worker)));
       if (bad) throw Error(label + ": " + JSON.stringify(bad));
       if (check(rows)) return rows;
       await new Promise((r) => setTimeout(r, 170));
@@ -233,6 +236,72 @@ export async function runNativeTopicScenario(
     await box.fill(text);
     await box.press("Enter");
   }
+  if(branchControls){
+    // The real vault/approval service will ask about this synthetic only key.
+    // No use of real user's Keychain or network: the outer smoke sandbox is mandatory.
+    await page.evaluate(()=>window.eco!.moriAssistantVaultSave({key:"branch-fixture",name:"合成审批密钥",value:"synthetic-branch-only",approvalMode:"always_ask"},"personal"));
+    const primary=async()=>(await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"))).primaryDesktopThreadId;
+    let before=await primary();
+    let feed:Awaited<ReturnType<ReturnType<Page["locator"]>["elementHandle"]>>|undefined;
+    let composer:Awaited<ReturnType<ReturnType<Page["locator"]>["elementHandle"]>>|undefined;
+    const sidebar=page.locator(".mori-codex-sidebar");
+    if(!await sidebar.isVisible())await page.getByRole("button",{name:"打开工作区卡片"}).click();
+    await sidebar.getByRole("tab",{name:"活动",exact:true}).click();
+    for(const n of ["一","二"]){
+      await send("请并行核对样本"+n+"，一项需要授权，另一项持续执行。");
+      await awaitFact(rows=>rows.some(x=>x.kind==="parallel_worker_started"&&x.worker==="approval-"+n)&&
+        rows.some(x=>x.kind==="parallel_worker_started"&&x.worker==="running-"+n),"two native branches "+n,60_000);
+      before??=await primary();expect(before).toBeTruthy();
+      feed??=await page.locator(".mori-messages").elementHandle();composer??=await page.locator(".mori-composer-wrap").elementHandle();
+      const pending=sidebar.locator(".mori-activity-pending");
+      await pending.getByRole("button",{name:"待确认：并行核对事项"+n,exact:true}).click({timeout:30000});
+      const dialog=page.locator("dialog.mori-pending-dialog[open]");
+      const early=dialog.locator(".ma-branch").filter({hasText:"较早需授权"+n});
+      const later=dialog.locator(".ma-branch").filter({hasText:"较晚在执行"+n});
+      await expect(early.getByText("待确认",{exact:true})).toBeVisible();
+      await expect(later.locator(".ma-branch-heading").getByText("执行中",{exact:true})).toBeVisible();
+      await expect(early.getByRole("button",{name:"仅允许此次操作",exact:true})).toBeVisible();
+      await expect(dialog.getByRole("button",{name:"停止全部当前工作",exact:true})).toBeVisible();
+      await expect(later.getByRole("button",{name:/编辑目标|修订事项目标/})).toHaveCount(0);
+      await page.screenshot({path:path.join(root,"parallel-"+n+"-both.png")});
+      if(n==="一"){
+        await later.getByRole("button",{name:"停止此项工作",exact:true}).click();
+        await dialog.getByRole("button",{name:"确认",exact:true}).click();
+        await awaitFact(rows=>rows.some(x=>x.kind==="interrupted"&&x.worker==="running-"+n),"exact later stop",20000);
+        await expect(later.locator(".ma-branch-heading").getByText("已停止",{exact:true})).toBeVisible({timeout:15000});
+        await expect(early.getByRole("button",{name:"仅允许此次操作",exact:true})).toBeVisible();
+        await page.screenshot({path:path.join(root,"parallel-earlier-approval-retained.png")});
+        await early.getByRole("button",{name:"仅允许此次操作",exact:true}).click();
+        await dialog.getByRole("button",{name:"确认",exact:true}).click();
+        await awaitFact(rows=>rows.some(x=>x.kind==="parallel_approval_resolved"&&x.worker==="approval-"+n)&&
+          rows.some(x=>x.kind==="completed"&&x.worker==="approval-"+n),"earlier genuine approval",25000);
+      }else{
+        await dialog.getByRole("button",{name:"停止全部当前工作",exact:true}).click();
+        await dialog.getByRole("button",{name:"确认",exact:true}).click();
+        await awaitFact(rows=>["approval-二","running-二"].every(worker=>rows.some(x=>x.kind==="interrupted"&&x.worker===worker)),"both native stops",25000);
+      }
+      if(await dialog.isVisible())await dialog.getByRole("button",{name:"关闭",exact:true}).click();
+      await expect(pending.getByRole("button",{name:"待确认：并行核对事项"+n,exact:true})).toHaveCount(0,{timeout:15000});
+      expect(await primary()).toBe(before);
+    }
+    const view=await page.evaluate(()=>window.eco!.moriAssistantTopicSidebar("personal"));
+    const groups=view.topics.filter(t=>t.title.startsWith("并行核对"));
+    expect(groups).toHaveLength(2);expect(groups.every(t=>t.sessions.length===0&&t.detailContext?.platform==="desktop")).toBe(true);
+    expect(await feed!.evaluate(e=>e.isConnected&&document.querySelector(".mori-messages")===e)).toBe(true);
+    expect(await composer!.evaluate(e=>e.isConnected&&document.querySelector(".mori-composer-wrap")===e)).toBe(true);
+    for(const topic of groups){
+      await sidebar.getByRole("button",{name:new RegExp(topic.title)}).first().click();
+      await expect(sidebar.getByRole("button",{name:"新话题判断",exact:true})).toHaveCount(0);
+    }
+    await page.screenshot({path:path.join(root,"parallel-activities-no-main-link.png")});
+    const db=new DatabaseSync(path.join(profile,"eco-coding.sqlite"),{readOnly:true});
+    const readReceipts=()=>db.prepare("SELECT endpoint_state,COUNT(*) AS n FROM session_messages WHERE meta_kind='endpoint.cancel' GROUP BY endpoint_state").all();
+    await expect.poll(()=>readReceipts(),{timeout:15000}).toEqual([{endpoint_state:"stopped",n:3}]);
+    const receipts=readReceipts();db.close();
+    await fs.writeFile(path.join(root,"parallel-reconciliation.json"),JSON.stringify({nativeFacts:await readFacts(),receipts,topicSessions:groups.map(t=>({title:t.title,linkedSessions:t.sessions.length})),primaryUnchanged:true},null,2));
+    console.log("PASS genuine two branches / earlier approval / exact single stop / both native stops / no Main linked sessions.");
+    return;
+  }
   if (projectOrigin) {
     const project = path.join(root, "topic-project-fixture");
     await fs.mkdir(project, { recursive: true });
@@ -347,6 +416,9 @@ export async function runNativeTopicScenario(
     if(!await sidebar.isVisible())await page.getByRole("button",{name:"打开工作区卡片"}).click();
     await sidebar.getByRole("tab",{name:"活动",exact:true}).click();
     await sidebar.getByRole("button",{name:/样例项目/}).click({timeout:20000});
+    const linkedView=await page.evaluate(()=>window.eco!.moriAssistantTopicSidebar("personal"));
+    const projectTopic=linkedView.topics.find(t=>t.title==="样例项目");
+    expect(projectTopic?.sessions.map(s=>s.kind)).toEqual(["project"]);
     const linkedProject=sidebar.getByRole("button",{name:/核对提示.*项目会话/});
     await expect(linkedProject).toBeVisible();
     await page.screenshot({path:path.join(root,"topic-sidebar-project.png")});

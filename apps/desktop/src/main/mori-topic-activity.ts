@@ -196,7 +196,8 @@ export function listTopicActivity(
         if (detail?.item.nextFollowUpAt) row.actions.push("cancel_future");
         if(allowSidebar){
           if(!editableSidebar||topic.lifecycle!=="open"||row.stage==="historical")row.actions=[];
-          else if(row.stage==="done"||item.businessState==="cancelled")row.actions=row.actions.filter(a=>a==="cancel_future");
+          else if(row.stage==="done"||item.businessState==="cancelled")row.actions=row.actions.filter(a=>a==="cancel_future"||
+            !!row.branches?.some(b=>["stop","reject"].includes(a)&&b.actions.includes(a)));
           else if(row.stage==="reconcile")row.actions=row.actions.filter(a=>a==="recover"||a==="cancel_future"||a==="waive_review"||
             row.branches?.some(b=>b.actions.includes(a)));
           if(row.actions.includes("move")){

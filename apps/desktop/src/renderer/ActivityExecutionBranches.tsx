@@ -46,7 +46,7 @@ export function ActivityExecutionBranches({item,choices,labels,busy,editing,onCh
   if(!multiActivityBranches(item))return null;
   return <div className="ma-branches" aria-label={ui("各项工作进度")}>
     {item.branches!.map(branch=><section className="ma-branch" key={branch.token}>
-      <div className="ma-branch-heading"><strong>{branch.title}</strong><small>{ui(branchStage[branch.stage])}</small></div>
+      <div className="ma-branch-heading"><strong>{branch.title}</strong><small>{ui(branchStage[branch.stage]??"待核对")}</small></div>
       {branch.previousVersion&&<small>{ui("原目标版本")}</small>}
       {branch.progress&&<p className="ma-text">{branch.progress}</p>}
       {branch.inputStatus&&<small>{ui(inputStage[branch.inputStatus])}</small>}
