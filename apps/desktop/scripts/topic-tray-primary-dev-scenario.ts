@@ -45,6 +45,19 @@ export async function runTrayPrimaryScenario(app:ElectronApplication,main:Page,r
     await expect.poll(()=>app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().some(w=>w.webContents.getURL().includes("mori=tray")&&w.isVisible()&&w.isFocused())),{timeout:10000}).toBe(true);
   };
   await focusTray();
+  const openHistory=async()=>{
+    // After returning from a modal or a native focus transition, wait for
+    // the actual expanded viewport, not just React's requested state; a
+    // 126px compact popover cannot fit the history search and list.
+    const visible=await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().some(w=>w.webContents.getURL().includes("mori=tray")&&w.isVisible()));
+    if(!visible)await clickTray();
+    await focusTray();
+    const expand=tray.getByRole("button",{name:"展开查看消息",exact:true});
+    if(await expand.isVisible())await expand.click();
+    await expect.poll(()=>tray.evaluate(()=>window.innerHeight),{timeout:12000}).toBeGreaterThan(300);
+    await tray.getByRole("button",{name:"历史对话",exact:true}).click();
+    await expect.poll(()=>tray.locator(".mori-tray-history-list").evaluate(e=>e.getBoundingClientRect().height),{timeout:12000}).toBeGreaterThan(40);
+  };
   await expect(tray.locator(".mori-tray")).toBeVisible();
   await expect(tray.locator("html")).toHaveAttribute("data-theme",process.argv.includes("--dark")?"dark":"light");
   const work=tray.getByRole("tab",{name:/Shell 群消息验收/});
@@ -69,7 +82,7 @@ export async function runTrayPrimaryScenario(app:ElectronApplication,main:Page,r
   expect(geometry.feedBottom).toBeLessThanOrEqual(geometry.composerTop);
   expect(geometry.latestBottom).toBeLessThanOrEqual(geometry.composerTop+3);
   await tray.screenshot({path:path.join(root,"tray-primary-group.png")});
-  await tray.getByRole("button",{name:"历史对话",exact:true}).click();
+  await openHistory();
   await expect(tray.getByRole("button",{name:"旧任务回投",exact:true})).toBeVisible();
   await expect(tray.getByRole("button",{name:"新话题判断",exact:true})).toHaveCount(0);
   await tray.getByRole("button",{name:"旧任务回投",exact:true}).click();
@@ -88,7 +101,7 @@ export async function runTrayPrimaryScenario(app:ElectronApplication,main:Page,r
   await expect(box).toBeVisible();
   // Closing a historical view and re-opening always resumes the same canonical entry, even
   // with the stale persisted history selection still present.
-  await tray.getByRole("button",{name:"历史对话",exact:true}).click();
+  await openHistory();
   await tray.getByRole("button",{name:"旧任务回投",exact:true}).click();
   await tray.getByRole("button",{name:"收起",exact:true}).click();
   await clickTray();
