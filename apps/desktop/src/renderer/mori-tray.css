@@ -49,34 +49,25 @@
   background: transparent;
 }
 
-/* Blur the scrolling messages progressively. Both masks reach zero
-   inside the chat, independently of the header and input box edges. */
+/* Real native glass is already mounted behind this window. Tint only
+   the separate header and footer areas; a full-window backdrop-filter/mask
+   can composite the same header repeatedly on a transparent BrowserWindow. */
 .mori-tray.is-expanded:has(.mori-tray-messages)::before,
 .mori-tray.is-expanded:has(.mori-tray-messages)::after {
   content: "";
   position: absolute;
-  inset: 0;
   z-index: 2;
   pointer-events: none;
-  --composer: var(--mori-tray-composer-height, 54px);
-  background: rgb(var(--tray-frost) / 24%);
-  --edge: calc(100% - var(--composer));
 }
-
-.mori-tray.is-expanded::before {
-  backdrop-filter: blur(8px) saturate(1.45);
-  mask-image: linear-gradient(
-    to bottom, black 48px, rgb(0 0 0 / 88%) 72px, rgb(0 0 0 / 55%) 92px, rgb(0 0 0 / 22%) 108px, transparent 120px,
-    transparent calc(var(--edge) - 20px), rgb(0 0 0 / 30%) calc(var(--edge) - 2px), rgb(0 0 0 / 70%) calc(var(--edge) + 14px), black calc(var(--edge) + 28px)
-  );
+.mori-tray.is-expanded:has(.mori-tray-messages)::before {
+  inset: 0 0 auto;
+  height: 118px;
+  background: linear-gradient(to bottom,rgb(var(--tray-frost) / 88%) 0%,rgb(var(--tray-frost) / 82%) 80%,rgb(var(--tray-frost) / 0%) 100%);
 }
-
-.mori-tray.is-expanded::after {
-  backdrop-filter: blur(20px) saturate(1.25);
-  mask-image: linear-gradient(
-    to bottom, black 12px, rgb(0 0 0 / 78%) 36px, rgb(0 0 0 / 42%) 62px, rgb(0 0 0 / 14%) 84px, transparent 104px,
-    transparent calc(var(--edge) - 6px), rgb(0 0 0 / 26%) calc(var(--edge) + 12px), rgb(0 0 0 / 62%) calc(var(--edge) + 30px), black calc(var(--edge) + 48px)
-  );
+.mori-tray.is-expanded:has(.mori-tray-messages)::after {
+  inset: auto 0 0;
+  height: calc(var(--mori-tray-composer-height,56px) + var(--mori-tray-pending-height,0px) + 4px);
+  background: linear-gradient(to top,rgb(var(--tray-frost) / 88%) 0%,rgb(var(--tray-frost) / 82%) 85%,rgb(var(--tray-frost) / 0%) 100%);
 }
 
 .mori-tray.is-glass .mori-tray-input-row {
@@ -261,22 +252,15 @@
   font-size: 12px;
 }
 
+/* A real scroll viewport below the title and above the measured footer,
+ * never a padded full-window layer hiding text behind the controls. */
 .mori-tray-messages {
   position: absolute;
-  inset: 0;
+  inset: 118px 0 calc(var(--mori-tray-composer-height,56px) + var(--mori-tray-pending-height,0px) + 4px);
   z-index: 1;
   overflow-y: auto;
-  /* Bottom reserve follows the measured composer + pending heights. */
-  padding: 118px 14px calc(var(--mori-tray-composer-height, 56px) + var(--mori-tray-pending-height, 0px) + 16px);
+  padding: 4px 14px 12px;
   outline: none;
-  /* Messages pass behind the floating header and composer; fade the edges
-     so the first/last message is never hard-clipped by them. */
-  --tray-bottom-inset: calc(var(--mori-tray-composer-height, 56px) + var(--mori-tray-pending-height, 0px));
-  mask-image: linear-gradient(
-    to bottom, transparent, rgb(0 0 0 / 22%) 40px, rgb(0 0 0 / 64%) 86px, #000 118px,
-    #000 calc(100% - var(--tray-bottom-inset) - 14px),
-    rgb(0 0 0 / 24%) calc(100% - var(--tray-bottom-inset) + 26px), transparent 100%
-  );
 }
 
 .mori-tray-load-older {
@@ -1110,11 +1094,3 @@
 .mori-tray-messages .work-group-feed-byline strong { max-width:100%; }
 .mori-tray-messages .work-group-feed-heading small { font-size:10px; }
 
-/* Keep native Liquid Glass, but give the tray's scrolling content its own
- * actual viewport. Long group replies must never paint behind avatar names,
- * the history title, approval controls or the text input at 340px width. */
-.mori-tray.is-expanded .mori-tray-messages {
-  inset:118px 0 calc(var(--mori-tray-composer-height,56px) + var(--mori-tray-pending-height,0px) + 4px);
-  padding:4px 14px 12px;
-  mask-image:none;
-}
