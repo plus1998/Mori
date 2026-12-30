@@ -21,7 +21,8 @@ export function VideoReviewDialog({
   const ref = useRef<HTMLDialogElement>(null);
   const [enlarged, setEnlarged] = useState("");
   const { input } = review;
-  const gemini = review.apiCompat === "gemini_interactions_video";
+  const web = review.apiCompat === "gemini_web";
+  const gemini = web || review.apiCompat === "gemini_interactions_video";
   const frames = input.image_mode === "frames";
   useLayoutEffect(() => {
     const element = ref.current;
@@ -116,7 +117,7 @@ export function VideoReviewDialog({
       </div>
       <footer>
         <p className="generation-reference-hint">
-          {t("video.charge")} {gemini && t("video.geminiStore")}
+          {web ? t("video.webCharge") : t("video.charge")} {gemini && !web && t("video.geminiStore")}
         </p>
         <div>
           <button type="button" className="settings-secondary-button" onClick={onCancel}>

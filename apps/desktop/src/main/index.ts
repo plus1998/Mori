@@ -59,7 +59,8 @@ import { MoriAssistantMcp } from "./mori-assistant-mcp";
 import { recordProviderUsage } from "./provider-usage-recorder";
 import { APP_LINK_SCHEMES, isAppDeepLink } from "../shared/center-server";
 import { VideoGeneration, type VideoApproval } from "./video-generation";
-import { VIDEO_PROMPT, VIDEO_SERVER, isVideoTool } from "../shared/video-generation";
+import { geminiWebVideo } from "./gemini-web-video";
+import { GEMINI_WEB_APP, GEMINI_WEB_PREFIX, VIDEO_PROMPT, VIDEO_SERVER, isVideoTool } from "../shared/video-generation";
 import { resolveGenerationToolContext } from "./generation-tool-context";
 import type { ImageGenerationToolInput } from "../shared/image-generation";
 import type { TtsToolInput } from "../shared/tts";
@@ -2189,7 +2190,7 @@ let executeThreadDeleteCommand: ReturnType<typeof createThreadDeleteCommandCoord
 const pendingThreadDeleteOptions = new Map<string, ThreadDeleteOptions>();
 let codexThreadMap: CodexThreadMap;
 let workflowSettingsStore: WorkflowSettingsStore;
-const GEMINI_WEB_URL = "https://gemini.google.com/app";
+const GEMINI_WEB_URL = GEMINI_WEB_APP;
 const broadcastAntigravityWebSessionChanged = (accountId: string, webHasSession: boolean) => {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) {
@@ -4021,6 +4022,17 @@ app
       catalog: mediaCatalog,
       display: imageDisplayStore,
       authorize: approveVideoGeneration,
+      web: geminiWebVideo(
+        (id) => isAntigravityAccountId(id) && cloakBrowserRuntime?.getCachedWebSessionFlag("antigravity", id)
+          ? antigravityAccounts.cachedAccountLabel(id) : undefined,
+        async (id) => {
+          if (!isAntigravityAccountId(id) || !cloakBrowserRuntime) throw new Error("Gemini 网页账号或浏览器不可用。");
+          const { name, proxyMode, proxyUrl } = await antigravityAccounts.profile(id);
+          return cloakBrowserRuntime.openAccountCdpLease({
+            provider: "antigravity", accountId: id, accountName: name, proxyMode, proxyUrl,
+          });
+        },
+      ),
       agentRoot: (threadId) => {
         const thread = conversationStore.getThread(threadId);
         if (!thread || !integrationEnabled(thread.runtimeConfig?.integrationsEnabled, "videoGeneration")) return;
@@ -4028,6 +4040,12 @@ app
       },
       onArtifactChanged: publishMedia,
     });
+    const videoBinding = videoGeneration.settings().candidateModelId;
+    if (videoBinding.startsWith(GEMINI_WEB_PREFIX)) {
+      await antigravityAccounts.accountLabel(videoBinding.slice(GEMINI_WEB_PREFIX.length)).catch((error) =>
+        logEcoDiag("video.gemini-profile.unavailable", { error: errorMessage(error) }),
+      );
+    }
     mcpHubGateway.registerServer({ name: VIDEO_SERVER, server: videoGeneration });
     htmlHostStore = new HtmlHostStore();
     htmlHostGateway = new HtmlHostMcpGateway({

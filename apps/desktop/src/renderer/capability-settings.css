@@ -339,3 +339,16 @@
 .media-candidate-field > button:not(.settings-ui-select) {
   justify-self: start;
 }
+
+.video-account-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.video-account-controls .settings-ui-select {
+  max-width: min(240px, 100%);
+}
