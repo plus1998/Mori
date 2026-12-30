@@ -11230,6 +11230,10 @@ async function registerIpcHandlers(): Promise<void> {
     };
   });
 
+  registerDesktopCommand(IPC_CHANNELS.composerDraftListLanding, () =>
+    conversationStore.listLandingComposerDrafts(),
+  );
+
   registerDesktopCommand(IPC_CHANNELS.composerDraftSave, async (payload: unknown) => {
     if (!payload || typeof payload !== "object") {
       throw new Error("Invalid composer draft save request.");

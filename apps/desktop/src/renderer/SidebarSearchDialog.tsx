@@ -4,6 +4,7 @@ import {
   Folder,
   Globe,
   ListTodo,
+  MessageCirclePlus,
   Monitor,
   Search,
   Server,
@@ -13,7 +14,7 @@ import { type RefObject, useDeferredValue, useEffect, useId, useMemo, useRef, us
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { pathToName } from "../shared/home-project";
-import type { ThreadSummary } from "../shared/ipc";
+import type { LandingComposerDraftSummary, ThreadSummary } from "../shared/ipc";
 import type { ScheduleDefinition } from "../shared/scheduling";
 import { matchesProjectSearchTerms } from "../shared/project-pinyin-search";
 import type { ProjectTodo } from "../shared/project-todos";
@@ -27,10 +28,21 @@ export interface SidebarSearchProject {
   searchTerms?: readonly string[];
 }
 
+export type SidebarSearchNewThreadDraft = LandingComposerDraftSummary;
+
 type ThreadSearchStatus = "running" | "queued" | "drafts";
 
 export type SidebarSearchResult =
   | { kind: "thread"; key: string; thread: ThreadSummary; projectName: string; statuses: ThreadSearchStatus[] }
+  | {
+      kind: "new_thread_draft";
+      key: string;
+      projectPath: string;
+      projectName: string;
+      prompt: string;
+      hasAttachments: boolean;
+      updatedAt: string;
+    }
   | { kind: "scheduled_message"; key: string; message: ScheduleDefinition; thread: ThreadSummary }
   | { kind: "project"; key: string; project: SidebarSearchProject }
   | { kind: "todo"; key: string; todo: ProjectTodo; projectName: string }
@@ -58,6 +70,7 @@ interface SidebarSearchDialogProps {
   open: boolean;
   threads: readonly ThreadSummary[];
   draftThreadIds: ReadonlySet<string>;
+  newThreadDrafts?: readonly SidebarSearchNewThreadDraft[];
   projects: readonly SidebarSearchProject[];
   scheduledMessages?: readonly ScheduleDefinition[];
   todos?: readonly ProjectTodo[];
@@ -67,6 +80,7 @@ interface SidebarSearchDialogProps {
   schedulingError?: string;
   onClose: () => void;
   onSelectThread: (thread: ThreadSummary) => void;
+  onSelectNewThreadDraft?: (projectPath: string) => void;
   onSelectProject: (path: string) => void;
   onSelectScheduledMessage?: (message: ScheduleDefinition, thread: ThreadSummary) => void;
   onSelectTodo?: (todo: ProjectTodo) => void;
@@ -131,6 +145,7 @@ const GROUP_CATEGORY_BY_KEY: Record<SearchGroupKey, SidebarSearchCategory> = {
 
 function resultGroupKey(result: SidebarSearchResult): SearchGroupKey {
   if (result.kind === "thread") return result.statuses[0] ?? "thread";
+  if (result.kind === "new_thread_draft") return "drafts";
   return result.kind;
 }
 
@@ -155,6 +170,7 @@ export function capResultsByGroup(
   return capped;
 }
 
+const EMPTY_NEW_THREAD_DRAFTS: readonly SidebarSearchNewThreadDraft[] = [];
 const EMPTY_MESSAGES: readonly ScheduleDefinition[] = [];
 const EMPTY_TODOS: readonly ProjectTodo[] = [];
 const EMPTY_WEBSITES: readonly WebChatItem[] = [];
@@ -165,6 +181,10 @@ function normalizeSearchText(value: string): string {
   return value.trim().toLocaleLowerCase();
 }
 
+function formatNewThreadDraftPreview(prompt: string): string {
+  return prompt.replace(/\s+/g, " ").trim();
+}
+
 export function buildSidebarSearchResults(
   threads: readonly ThreadSummary[],
   projects: readonly SidebarSearchProject[],
@@ -172,6 +192,7 @@ export function buildSidebarSearchResults(
   scheduledMessages: readonly ScheduleDefinition[] = EMPTY_MESSAGES,
   resources: {
     draftThreadIds?: ReadonlySet<string>;
+    newThreadDrafts?: readonly SidebarSearchNewThreadDraft[];
     todos?: readonly ProjectTodo[];
     websites?: readonly WebChatItem[];
     sshBookmarks?: readonly SshBookmarkView[];
@@ -179,6 +200,7 @@ export function buildSidebarSearchResults(
   } = {},
 ): SidebarSearchResult[] {
   const normalizedQuery = normalizeSearchText(query);
+  const projectsByPath = new Map(projects.map((project) => [project.path, project]));
   const projectNames = new Map(projects.map((project) => [project.path, project.name]));
   const matchingThreads = [...threads]
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
@@ -203,6 +225,37 @@ export function buildSidebarSearchResults(
       projectName: projectNames.get(thread.workspacePath) ?? (pathToName(thread.workspacePath) || "项目"),
     });
   }
+  const newThreadDraftResults: SidebarSearchResult[] = [];
+  for (const draft of resources.newThreadDrafts ?? EMPTY_NEW_THREAD_DRAFTS) {
+    if (!draft.prompt.trim() && !draft.hasAttachments) continue;
+    const project = projectsByPath.get(draft.projectPath);
+    if (!project) continue;
+    if (
+      normalizedQuery &&
+      !normalizeSearchText(draft.prompt).includes(normalizedQuery) &&
+      !normalizeSearchText(project.name).includes(normalizedQuery) &&
+      !normalizeSearchText(project.path).includes(normalizedQuery) &&
+      !matchesProjectSearchTerms(project.searchTerms, normalizedQuery)
+    ) {
+      continue;
+    }
+    newThreadDraftResults.push({
+      kind: "new_thread_draft",
+      key: `new_thread_draft:${draft.projectPath}`,
+      projectPath: draft.projectPath,
+      projectName: project.name,
+      prompt: draft.prompt,
+      hasAttachments: draft.hasAttachments,
+      updatedAt: draft.updatedAt,
+    });
+  }
+  const draftResults = [...threadGroups.drafts, ...newThreadDraftResults].sort((left, right) => {
+    const leftUpdatedAt =
+      left.kind === "new_thread_draft" ? left.updatedAt : left.kind === "thread" ? left.thread.updatedAt : "";
+    const rightUpdatedAt =
+      right.kind === "new_thread_draft" ? right.updatedAt : right.kind === "thread" ? right.thread.updatedAt : "";
+    return rightUpdatedAt.localeCompare(leftUpdatedAt);
+  });
   const projectResults = projects
     .filter(
       (project) =>
@@ -282,7 +335,7 @@ export function buildSidebarSearchResults(
   return [
     ...threadGroups.running,
     ...threadGroups.queued,
-    ...threadGroups.drafts,
+    ...draftResults,
     ...messageResults,
     ...threadGroups.thread,
     ...projectResults,
@@ -297,6 +350,7 @@ export function SidebarSearchDialog({
   open,
   threads,
   draftThreadIds,
+  newThreadDrafts = EMPTY_NEW_THREAD_DRAFTS,
   projects,
   scheduledMessages = EMPTY_MESSAGES,
   todos = EMPTY_TODOS,
@@ -306,6 +360,7 @@ export function SidebarSearchDialog({
   schedulingError,
   onClose,
   onSelectThread,
+  onSelectNewThreadDraft,
   onSelectProject,
   onSelectScheduledMessage,
   onSelectTodo,
@@ -328,6 +383,7 @@ export function SidebarSearchDialog({
     () =>
       buildSidebarSearchResults(threads, projects, deferredQuery, scheduledMessages, {
         draftThreadIds,
+        newThreadDrafts,
         todos: effectiveTodos,
         websites,
         sshBookmarks,
@@ -336,6 +392,7 @@ export function SidebarSearchDialog({
     [
       deferredQuery,
       draftThreadIds,
+      newThreadDrafts,
       projects,
       threads,
       scheduledMessages,
@@ -350,7 +407,7 @@ export function SidebarSearchDialog({
       results.filter((result) => {
         if (category === "all") return true;
         if (category === "projects") return result.kind === "project";
-        if (category === "threads") return result.kind === "thread";
+        if (category === "threads") return result.kind === "thread" || result.kind === "new_thread_draft";
         if (category === "todos") return result.kind === "todo" || result.kind === "scheduled_message";
         if (category === "websites") return result.kind === "web_chat";
         if (category === "ssh") return result.kind === "ssh_bookmark";
@@ -447,6 +504,8 @@ export function SidebarSearchDialog({
     if (!result) return;
     if (result.kind === "thread") {
       onSelectThread(result.thread);
+    } else if (result.kind === "new_thread_draft") {
+      (onSelectNewThreadDraft ?? onSelectProject)(result.projectPath);
     } else if (result.kind === "scheduled_message") {
       onSelectScheduledMessage?.(result.message, result.thread);
     } else if (result.kind === "project") {
@@ -647,6 +706,8 @@ function SearchResultGroup({
               <span className="sidebar-search-result-icon" aria-hidden>
                 {result.kind === "project" ? (
                   <Folder size={17} />
+                ) : result.kind === "new_thread_draft" ? (
+                  <MessageCirclePlus size={17} />
                 ) : result.kind === "scheduled_message" ? (
                   <Clock3 size={17} />
                 ) : result.kind === "todo" ? (
@@ -669,7 +730,12 @@ function SearchResultGroup({
                     {status === "queued" ? t("nav.searchQueued") : t("nav.searchDrafts", "草稿")}
                   </span>
                 ))}
-                {result.kind === "project"
+                {result.kind === "new_thread_draft" ? (
+                  <>
+                    <span className="sidebar-search-extra-status">{t("nav.newThread")}</span>
+                    {formatNewThreadDraftPreview(result.prompt) || t("nav.searchImageDraft", "图片草稿")}
+                  </>
+                ) : result.kind === "project"
                   ? result.project.name
                   : result.kind === "scheduled_message"
                     ? result.message.name
@@ -686,17 +752,19 @@ function SearchResultGroup({
               <span className="sidebar-search-result-meta">
                 {result.kind === "project"
                   ? result.project.path
-                  : result.kind === "thread"
+                  : result.kind === "new_thread_draft"
                     ? result.projectName
-                    : result.kind === "todo"
+                    : result.kind === "thread"
                       ? result.projectName
-                      : result.kind === "web_chat"
-                        ? result.item.url
-                        : result.kind === "ssh_bookmark"
-                          ? `${result.bookmark.username}@${result.bookmark.host}:${result.bookmark.port}`
-                          : result.kind === "browser_page"
-                            ? result.page.url
-                            : `${result.thread.title} · ${result.message.error ? t("scheduling.needsAttention") : result.message.enabled && result.message.nextRunAt ? new Date(result.message.nextRunAt).toLocaleString(i18n.language) : t("scheduling.paused")}`}
+                      : result.kind === "todo"
+                        ? result.projectName
+                        : result.kind === "web_chat"
+                          ? result.item.url
+                          : result.kind === "ssh_bookmark"
+                            ? `${result.bookmark.username}@${result.bookmark.host}:${result.bookmark.port}`
+                            : result.kind === "browser_page"
+                              ? result.page.url
+                              : `${result.thread.title} · ${result.message.error ? t("scheduling.needsAttention") : result.message.enabled && result.message.nextRunAt ? new Date(result.message.nextRunAt).toLocaleString(i18n.language) : t("scheduling.paused")}`}
               </span>
             </button>
           );

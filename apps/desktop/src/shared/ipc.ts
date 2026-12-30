@@ -276,6 +276,7 @@ export const IPC_CHANNELS = {
   projectTodoCompose: "project-todo:compose",
   projectTodoTrash: "project-todo:trash",
   composerDraftGet: "composer-draft:get",
+  composerDraftListLanding: "composer-draft:list-landing",
   composerDraftSave: "composer-draft:save",
   composerDraftDelete: "composer-draft:delete",
   promptImageStage: "prompt-image:stage",
@@ -3009,6 +3010,13 @@ export interface ComposerDraftRecord {
   recoveryReason?: string;
   /** Opaque compare-and-delete token; never infer it from updatedAt. */
   revision: string;
+  updatedAt: string;
+}
+
+export interface LandingComposerDraftSummary {
+  projectPath: string;
+  prompt: string;
+  hasAttachments: boolean;
   updatedAt: string;
 }
 

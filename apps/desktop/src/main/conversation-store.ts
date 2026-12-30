@@ -26,6 +26,7 @@ import type {
   CoderTodoItem,
   ComposerDraftRecord,
   ConversationV2ProjectionExtras,
+  LandingComposerDraftSummary,
   PromptImageAttachment,
   RuntimeAgentRole,
   ThreadActivityLine,
@@ -10928,6 +10929,32 @@ export class ConversationStore {
       revision: row.revision,
       updatedAt: row.updated_at,
     };
+  }
+
+  listLandingComposerDrafts(): LandingComposerDraftSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT context_key, prompt, attachments_json, updated_at
+         FROM composer_drafts
+         WHERE context_key LIKE 'landing:%'
+           AND (TRIM(prompt, char(9, 10, 13, 32)) <> ''
+             OR (attachments_json IS NOT NULL AND attachments_json <> '[]'))
+         ORDER BY updated_at DESC`,
+      )
+      .all() as Array<{
+        context_key: string;
+        prompt: string;
+        attachments_json: string | null;
+        updated_at: string;
+      }>;
+    return rows
+      .map((row) => ({
+        projectPath: row.context_key.slice("landing:".length),
+        prompt: row.prompt,
+        hasAttachments: parsePromptImageAttachments(row.attachments_json).length > 0,
+        updatedAt: row.updated_at,
+      }))
+      .filter((draft) => draft.projectPath.length > 0 && (draft.prompt.trim().length > 0 || draft.hasAttachments));
   }
 
   saveComposerDraft(

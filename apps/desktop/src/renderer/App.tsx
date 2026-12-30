@@ -250,6 +250,7 @@ import {
   type ResolvedOrchestrationSnapshot,
   type RouteCapabilityHint,
   type RoutePricingHint,
+  type LandingComposerDraftSummary,
   resolveMainAgentModelOverrideForProvider,
   resolveThreadOrchestrationSnapshot,
   runtimeRoleRoutesFromOrchestrationSnapshot,
@@ -1067,6 +1068,10 @@ function measureTopbarFeedOverlap(scrollBody: HTMLElement, topbar: HTMLElement):
 
 function threadIdFromComposerContextKey(key: string): string | undefined {
   return key.startsWith("thread:") ? key.slice("thread:".length) : undefined;
+}
+
+function landingProjectPathFromComposerContextKey(key: string): string | undefined {
+  return key.startsWith("landing:") ? key.slice("landing:".length) || undefined : undefined;
 }
 
 function persistComposerDraftSnapshot(
@@ -2744,6 +2749,7 @@ function App() {
   const [imageDisplayArtifactsByThread, setImageDisplayArtifactsByThread] = useState<
     Record<string, ImageDisplayArtifact[]>
   >({});
+  const [imageDisplayArtifactFocusNonce, setImageDisplayArtifactFocusNonce] = useState(0);
   const imageArtifactsByThreadRef = useRef(imageArtifactsByThread);
   imageArtifactsByThreadRef.current = imageArtifactsByThread;
   const imageDisplayArtifactsByThreadRef = useRef(imageDisplayArtifactsByThread);
@@ -5185,6 +5191,12 @@ function App() {
   const [composerDraftPresenceByThread, setComposerDraftPresenceByThread] = useState<Record<string, boolean>>(
     {},
   );
+  const [persistedLandingComposerDrafts, setPersistedLandingComposerDrafts] = useState<
+    readonly LandingComposerDraftSummary[]
+  >([]);
+  const [landingComposerDraftOverrides, setLandingComposerDraftOverrides] = useState<
+    Record<string, LandingComposerDraftSummary | null>
+  >({});
   const draftThreadIds = useMemo(
     () =>
       new Set(
@@ -5194,6 +5206,19 @@ function App() {
       ),
     [threads, composerDraftPresenceByThread],
   );
+  const landingComposerDrafts = useMemo<LandingComposerDraftSummary[]>(() => {
+    const byProject = new Map(
+      persistedLandingComposerDrafts.map((draft) => [draft.projectPath, draft]),
+    );
+    for (const [projectPath, override] of Object.entries(landingComposerDraftOverrides)) {
+      if (override === null) {
+        byProject.delete(projectPath);
+      } else {
+        byProject.set(projectPath, override);
+      }
+    }
+    return [...byProject.values()];
+  }, [persistedLandingComposerDrafts, landingComposerDraftOverrides]);
   const prevComposerContextKeyRef = useRef<string | undefined>(undefined);
   const composerContextKeyRef = useRef(composerContextKey);
   const [pendingImageDrop, setPendingImageDrop] = useState<{
@@ -5222,11 +5247,11 @@ function App() {
     }
   }, [composerEditorKey, setAnswerText]);
   useEffect(() => {
-    if (projectTodosOpen || settingsOpen || !projectTodoComposerFocusRef.current) return;
+    if (projectTodosOpen || settingsOpen || sidebarSearchOpen || !projectTodoComposerFocusRef.current) return;
     projectTodoComposerFocusRef.current = false;
     // Run after the closing panel restores its trigger focus.
     window.requestAnimationFrame(() => composerRef.current?.focus());
-  }, [projectTodosOpen, settingsOpen, composerContextKey]);
+  }, [projectTodosOpen, settingsOpen, sidebarSearchOpen, composerContextKey]);
   useEffect(() => {
     saveTerminalWorkspaceState(terminalByProject);
   }, [terminalByProject]);
@@ -7054,18 +7079,78 @@ function App() {
     ? resolveLatestThreadActivityAt(runProjection.timeline)
     : undefined;
 
-  function updateComposerDraftPresence(contextKey: string, hasDraft: boolean): void {
+  const hasLoadedLandingComposerDraftsRef = useRef(false);
+  useEffect(() => {
+    if (!sidebarSearchOpen && hasLoadedLandingComposerDraftsRef.current) return undefined;
+    const api = window.eco;
+    if (typeof api?.listLandingComposerDrafts !== "function") return undefined;
+    hasLoadedLandingComposerDraftsRef.current = true;
+    let cancelled = false;
+    void api
+      .listLandingComposerDrafts()
+      .then((drafts) => {
+        if (!cancelled) {
+          setPersistedLandingComposerDrafts(drafts);
+        }
+      })
+      .catch((caught) => {
+        console.error("[eco] landing composer drafts load failed", caught);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sidebarSearchOpen]);
+
+  function updateComposerDraftPresence(
+    contextKey: string,
+    snapshot?: { prompt: string; hasAttachments: boolean; updatedAt?: string },
+  ): void {
+    const hasDraft = Boolean(snapshot && (snapshot.prompt.trim() || snapshot.hasAttachments));
     const threadId = threadIdFromComposerContextKey(contextKey);
-    if (!threadId) return;
-    setComposerDraftPresenceByThread((current) =>
-      current[threadId] === hasDraft ? current : { ...current, [threadId]: hasDraft },
-    );
+    if (threadId) {
+      setComposerDraftPresenceByThread((current) =>
+        current[threadId] === hasDraft ? current : { ...current, [threadId]: hasDraft },
+      );
+      return;
+    }
+    const projectPath = landingProjectPathFromComposerContextKey(contextKey);
+    if (!projectPath) return;
+    setLandingComposerDraftOverrides((current) => {
+      const existing = current[projectPath];
+      if (!hasDraft) {
+        return existing === null ? current : { ...current, [projectPath]: null };
+      }
+      if (
+        existing &&
+        existing.prompt === snapshot!.prompt &&
+        existing.hasAttachments === snapshot!.hasAttachments
+      ) {
+        return current;
+      }
+      return {
+        ...current,
+        [projectPath]: {
+          projectPath,
+          prompt: snapshot!.prompt,
+          hasAttachments: snapshot!.hasAttachments,
+          updatedAt: snapshot!.updatedAt ?? new Date().toISOString(),
+        },
+      };
+    });
   }
 
-  function updateComposerDraftSnapshot(contextKey: string, snapshot: ComposerDraft): void {
+  function updateComposerDraftSnapshot(
+    contextKey: string,
+    snapshot: ComposerDraft,
+    updatedAt?: string,
+  ): void {
     knownComposerDraftKeysRef.current.add(contextKey);
     persistComposerDraftSnapshot(composerDraftsByKeyRef.current, contextKey, snapshot);
-    updateComposerDraftPresence(contextKey, Boolean(snapshot.prompt.trim() || snapshot.attachments.length));
+    updateComposerDraftPresence(contextKey, {
+      prompt: snapshot.prompt,
+      hasAttachments: snapshot.attachments.length > 0,
+      ...(updatedAt ? { updatedAt } : {}),
+    });
   }
 
   function saveComposerDraftInBackground(
@@ -7128,7 +7213,7 @@ function App() {
     if (!contextKey) {
       return;
     }
-    updateComposerDraftPresence(contextKey, false);
+    updateComposerDraftPresence(contextKey);
     if (prevComposerContextKeyRef.current === contextKey) {
       composerPromptRef.current = "";
       if (options?.releaseAttachments !== false) {
@@ -7351,7 +7436,7 @@ function App() {
               prompt: persisted.prompt,
               attachments: fromPromptImageAttachments(persisted.attachments ?? []),
             };
-            updateComposerDraftSnapshot(composerContextKey, restored);
+            updateComposerDraftSnapshot(composerContextKey, restored, persisted.updatedAt);
             composerPromptRef.current = persisted.prompt;
             setPrompt(persisted.prompt);
             setComposerAttachments(restored.attachments);
@@ -8839,6 +8924,7 @@ function App() {
       setTaskPanelActiveTab(tabId);
       setSelectedSubagentAgentId(undefined);
       setTaskPanelFullscreen(false);
+      setImageDisplayArtifactFocusNonce((current) => current + 1);
       revealTaskPanel();
     },
     [revealTaskPanel],
@@ -14146,7 +14232,7 @@ function App() {
     );
     await api.saveComposerDraft({ contextKey, prompt: nextPrompt, attachments });
     await api.markProjectTodoComposed({ id: todo.id, revision: todo.revision, contextKey, ...(threadId ? { threadId } : {}) });
-    composerDraftsByKeyRef.current[contextKey] = { prompt: nextPrompt, attachments: nextAttachments };
+    updateComposerDraftSnapshot(contextKey, { prompt: nextPrompt, attachments: nextAttachments });
     ++composerDraftLoadRequestRef.current;
     const sameContext = composerContextKeyRef.current === contextKey;
     if (targetThread) {
@@ -14278,7 +14364,7 @@ function App() {
         fromPromptImageAttachments(attachments), contextKey, request => window.eco!.readPromptImageChunk(request),
       );
       await window.eco.saveComposerDraft({ contextKey, prompt: nextPrompt, attachments });
-      composerDraftsByKeyRef.current[contextKey] = { prompt: nextPrompt, attachments: nextAttachments };
+      updateComposerDraftSnapshot(contextKey, { prompt: nextPrompt, attachments: nextAttachments });
       window.localStorage.setItem(`plan-handoff:${contextKey}`, current.referenceId);
       ++composerDraftLoadRequestRef.current;
       switchProject(current.workspacePath);
@@ -15053,6 +15139,7 @@ function App() {
             imageDisplayArtifacts={activeThread ? (imageDisplayArtifactsByThread[activeThread.id] ?? []) : []}
             onSelectImageDisplayArtifact={openImageDisplayArtifact}
             onNavigateImageDisplayArtifact={navigateImageDisplayArtifact}
+            imageDisplayArtifactFocusNonce={imageDisplayArtifactFocusNonce}
             onDeleteImageDisplayArtifact={deleteImageDisplayArtifact}
             {...(reviewDiff && { reviewDiff })}
             reviewLoading={reviewDiffLoading}
@@ -17162,6 +17249,7 @@ function App() {
         open={sidebarSearchOpen}
         threads={sidebarSearchThreads}
         draftThreadIds={draftThreadIds}
+        newThreadDrafts={landingComposerDrafts}
         projects={projects}
         scheduledMessages={scheduledMessages}
         websites={webChatList.items.filter((item) => !item.builtin)}
@@ -17175,6 +17263,10 @@ function App() {
         schedulingError={scheduling.error}
         onClose={() => setSidebarSearchOpen(false)}
         onSelectThread={selectSearchThread}
+        onSelectNewThreadDraft={(projectPath) => {
+          projectTodoComposerFocusRef.current = true;
+          selectSearchProject(projectPath);
+        }}
         onSelectProject={selectSearchProject}
         onSelectScheduledMessage={(_message, thread) => {
           dismissTaskPanel();

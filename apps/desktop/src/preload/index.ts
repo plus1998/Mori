@@ -210,6 +210,7 @@ import {
   type ComposerDraftDeleteResult,
   type ComposerDraftRecord,
   type ComposerDraftSaveRequest,
+  type LandingComposerDraftSummary,
   type ConversationV2ProjectionExtras,
   type CoreAvailabilitySnapshot,
   type GrokAgentsListResult,
@@ -2595,6 +2596,9 @@ const api = {
   trashProjectTodo(input: ProjectTodoTrash): Promise<number> { return ipcRenderer.invoke(IPC_CHANNELS.projectTodoTrash, input); },
   getComposerDraft(contextKey: string): Promise<ComposerDraftRecord | undefined> {
     return ipcRenderer.invoke(IPC_CHANNELS.composerDraftGet, contextKey);
+  },
+  listLandingComposerDrafts(): Promise<LandingComposerDraftSummary[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.composerDraftListLanding);
   },
   saveComposerDraft(request: ComposerDraftSaveRequest): Promise<ComposerDraftRecord | undefined> {
     return ipcRenderer.invoke(IPC_CHANNELS.composerDraftSave, request);

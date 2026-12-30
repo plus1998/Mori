@@ -131,6 +131,66 @@ test("thread statuses precede ordinary conversations and overlapping statuses sh
   expect(capResultsByGroup(results, { ...ALL_VIEW_GROUP_LIMITS, thread: 0 })).toEqual(results.slice(0, 3));
 });
 
+test("new thread drafts appear in the drafts group, match prompt/project/pinyin, and stay uncapped", () => {
+  const pinyinProjects: SidebarSearchProject[] = [
+    ...projects,
+    { path: "/workspace/xdd-agents", name: "xdd-agents" },
+    { path: "/workspace/chat", name: "会话存档", searchTerms: buildProjectSearchTerms("会话存档") },
+  ];
+  const newThreadDrafts = [
+    {
+      projectPath: "/workspace/xdd-agents",
+      prompt: "你参考h5-activity，做一个checkin的skills和说明\n1. 打开活动页",
+      hasAttachments: false,
+      updatedAt: "2026-01-03T00:00:00.000Z",
+    },
+    {
+      projectPath: "/workspace/chat",
+      prompt: "   ",
+      hasAttachments: true,
+      updatedAt: "2025-12-31T00:00:00.000Z",
+    },
+    {
+      projectPath: "/workspace/notes",
+      prompt: "   ",
+      hasAttachments: false,
+      updatedAt: "2026-01-04T00:00:00.000Z",
+    },
+    {
+      projectPath: "/workspace/removed",
+      prompt: "hidden project draft",
+      hasAttachments: false,
+      updatedAt: "2026-01-05T00:00:00.000Z",
+    },
+  ];
+
+  const allResults = buildSidebarSearchResults(threads, pinyinProjects, "", [], {
+    draftThreadIds: new Set(["older"]),
+    newThreadDrafts,
+  });
+  expect(allResults.slice(0, 4).map((item) => item.key)).toEqual([
+    "new_thread_draft:/workspace/xdd-agents",
+    "thread:older",
+    "new_thread_draft:/workspace/chat",
+    "thread:newer",
+  ]);
+  expect(capResultsByGroup(allResults, { ...ALL_VIEW_GROUP_LIMITS, thread: 0, project: 0 }).map((item) => item.key)).toEqual([
+    "new_thread_draft:/workspace/xdd-agents",
+    "thread:older",
+    "new_thread_draft:/workspace/chat",
+  ]);
+
+  expect(
+    buildSidebarSearchResults(threads, pinyinProjects, "checkin", [], { newThreadDrafts }).map((item) => item.key),
+  ).toEqual(["new_thread_draft:/workspace/xdd-agents"]);
+  expect(
+    buildSidebarSearchResults(threads, pinyinProjects, "xdd-agents", [], { newThreadDrafts }).map((item) => item.key),
+  ).toEqual(["new_thread_draft:/workspace/xdd-agents", "project:/workspace/xdd-agents"]);
+  expect(
+    buildSidebarSearchResults(threads, pinyinProjects, "huihua", [], { newThreadDrafts }).map((item) => item.key),
+  ).toEqual(["new_thread_draft:/workspace/chat", "project:/workspace/chat"]);
+});
+
 function scheduledMessage(
   id: string,
   threadId: string,
