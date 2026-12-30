@@ -5049,7 +5049,7 @@ export class MoriAssistantService {
           const ownerAttention=auth.isOwner?workActivityOwnerAttention(stage,runtime):undefined;
           return {id:item.id,title:title(item.title,"事项"),stage,...(ownerAttention?{attention:{...ownerAttention,prompt:title(ownerAttention.prompt,"请查看原需确认内容")}}:{})};
         });
-        result.topics.push({id:topic.id,title:title(topic.title,"主题"),updatedAt,unfinished,
+        result.topics.push({id:topic.id,title:title(topic.title,"主题"),...(title(topic.summary,"")?{summary:title(topic.summary,"")}:{}),updatedAt,unfinished,
           ...(leaseRecovery?{leaseRecovery}:{}),
           ...(!unfinished&&!historyOnly?{completedAt:completedAt??topic.updatedAt}:{}),...(historyOnly?{historyOnly:true}:{}),open:topic.lifecycle==="open"&&!historyOnly,sessions,
           ...(detailContext?{detailContext:{platform:detailContext.platform,...(detailContext.state?{state:detailContext.state}:{}),...("threadId" in detailContext?{threadId:detailContext.threadId!}:{})}}:{}),items:projected});

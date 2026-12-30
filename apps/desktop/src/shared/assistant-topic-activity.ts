@@ -127,6 +127,7 @@ export interface TopicSidebarView {
   topics: Array<{
     id: string;
     title: string;
+    summary?: string;
     updatedAt: string;
     /** Only explicitly settled work gets a historical bucket. Never infer completion from a native success. */
     completedAt?: string;

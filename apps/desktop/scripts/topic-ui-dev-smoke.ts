@@ -733,7 +733,7 @@ try {
     expect(await pendingComposer!.evaluate(e=>e.isConnected&&document.querySelector(".mori-composer-wrap")===e)).toBe(true);
     await fs.writeFile(path.join(root,"activity-pending-reconciliation.json"),JSON.stringify({reviewAccepted:true,memoryRejected:true,pendingRowsRemoved:true,anchorUnchanged:true,mainFeedAndComposerSameNodes:true},null,2));
     await sidebar.getByRole("button",{name:/周末出行/}).click({timeout:20000});
-    await expect(sidebar.getByText("暂无可打开的关联会话",{exact:true})).toBeVisible();
+    await expect(sidebar.getByText("暂无可打开的关联会话",{exact:true}).first()).toBeVisible();
     await expect(sidebar.getByRole("button",{name:"春季行程计划",exact:true})).toHaveCount(0);
     await expect(sidebar.getByText("事项进度",{exact:true})).toBeVisible();
     await expect(sidebar.getByText("执行中",{exact:true})).toBeVisible();
@@ -781,7 +781,7 @@ try {
     await expect(page.locator(".mori-conversation-harness")).toBeVisible();
     await fs.writeFile(path.join(root,"activity-reconciliation.json"),JSON.stringify({activeFirst:true,unconfirmedNotCompleted:true,completedHistoryCount:24,orderByCompletedAt:ordered,scrollProof,samePrimary:true,historyReadOnly:true,olderHistoryLoaded:true,mainFeedAndComposerSameNodes:true,unchangedSessionCatalog:true,oldScopeFutureCancelledWithoutStopping:true},null,2));
     await sidebar.getByRole("button",{name:/出行预算/}).click();
-    await expect(sidebar.getByText("暂无可打开的关联会话",{exact:true})).toBeVisible();
+    await expect(sidebar.getByText("暂无可打开的关联会话",{exact:true}).first()).toBeVisible();
     await page.getByRole("button",{name:"收起工作区卡片"}).click();
     const panel = page.locator(".ma-panel");
     const toggle = panel.getByRole("button", { name: /话题与事项|Topics and work/ });

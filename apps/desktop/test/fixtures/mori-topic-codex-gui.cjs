@@ -218,7 +218,7 @@ async function run(turn, text) {
   }
   if(text.includes("请并行核对样本")&&tools){
     const n=text.includes("样本二")?"二":"一";
-    const topic=await call("mori_topic_select",{title:"并行核对"+n,actionKey:"parallel-topic-"+n});
+    const topic=await call("mori_topic_select",{title:"并行核对"+n,summary:"原始业务摘要："+n,actionKey:"parallel-topic-"+n});
     const item=await call("mori_topic_create_item",{topicId:topic.id,title:"并行核对事项"+n,objective:"两项独立执行；需要真实核对。",actionKey:"parallel-item-"+n});
     await call("mori_start_subtask",{key:"early-"+n,title:"较早需授权"+n,prompt:"并行授权分支样本："+n,workItemId:item.id});
     await call("mori_start_subtask",{key:"later-"+n,title:"较晚在执行"+n,prompt:"并行持续分支样本："+n,workItemId:item.id});

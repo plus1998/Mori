@@ -292,6 +292,7 @@ export async function runNativeTopicScenario(
     for(const topic of groups){
       await sidebar.getByRole("button",{name:new RegExp(topic.title)}).first().click();
       await expect(sidebar.getByRole("button",{name:"新话题判断",exact:true})).toHaveCount(0);
+      await expect(sidebar.getByText(topic.summary!,{exact:true})).toBeVisible();
     }
     await page.screenshot({path:path.join(root,"parallel-activities-no-main-link.png")});
     const db=new DatabaseSync(path.join(profile,"eco-coding.sqlite"),{readOnly:true});

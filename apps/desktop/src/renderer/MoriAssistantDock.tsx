@@ -348,6 +348,7 @@ export function TopicSidebarList({assistantId,view,currentSessionId,sessionBusy,
           </span>
         </button>
         {open?<div className="mori-topic-sidebar-detail">
+          {topic.summary&&topic.summary!==topic.title?<p className="mori-sidebar-topic-summary">{topic.summary}</p>:null}
           {topic.leaseRecovery&&<p role="status" className="mori-sidebar-empty">{moriOperatorUiText(topic.leaseRecovery.reason)} {moriOperatorUiText("打开话题时会重新核对原回执。")}</p>}
           {topic.sessions.length?<><div className="mori-sidebar-group-title">{i18n.t("moriSidebar.relatedSessions")}</div>
             <ul className="mori-sidebar-feed">{topic.sessions.map(sessionRow)}</ul></>:<p className="mori-sidebar-empty">{i18n.t("moriSidebar.noRelatedSession")}</p>}
