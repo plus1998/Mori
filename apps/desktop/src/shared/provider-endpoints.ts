@@ -16,6 +16,10 @@ export const GEMINI_TTS = {
   apiCompat: "gemini_interactions", requestPath: "", version: "v1beta",
 } as const;
 
+export const GEMINI_VIDEO = {
+  apiCompat: "gemini_interactions_video", requestPath: "", version: "v1beta",
+} as const;
+
 const protocols: UpstreamApiCompat[] = [
   "anthropic",
   "openai_responses",
@@ -36,7 +40,7 @@ export function protocolEndpoint(provider: Connection, id: string): ProviderEndp
   if (!apiCompat) return undefined;
   // The official chat adapter adds /openai after the native API version.
   if (provider.baseUrl.trim().replace(/\/+$/, "") === GEMINI_BASE_URL) {
-    const routes = [GEMINI_CHAT, GEMINI_TTS];
+    const routes = [GEMINI_CHAT, GEMINI_TTS, GEMINI_VIDEO];
     const route = routes.find((entry) => entry.apiCompat === apiCompat);
     if (route && routes.some((entry) =>
       entry.requestPath === (provider.requestPath ?? "") && entry.version === provider.version

@@ -15935,11 +15935,12 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.videoSettingsSave, (value: unknown) => videoGeneration.save(value));
   registerDesktopCommand(IPC_CHANNELS.videoPending, async (value: unknown) =>
     videoGeneration.pending((await generationContext(value)).threadId));
-  registerDesktopCommand(IPC_CHANNELS.videoCreate, async (value: unknown, input: unknown, candidateId: string) => {
-    const context = await generationContext(value);
-    if (videoGeneration.settings().candidateModelId !== candidateId) throw new Error("视频模型已更改，请刷新后重试。");
-    return videoGeneration.execute(context, { input }, new AbortController().signal, true);
-  });
+  registerDesktopCommand(IPC_CHANNELS.videoReview, async (value: unknown, input: unknown, candidateId: string, hashes: unknown) =>
+    videoGeneration.review(await generationContext(value), input, candidateId, hashes));
+  registerDesktopCommand(IPC_CHANNELS.videoReviewDiscard, async (value: unknown, id: string) =>
+    videoGeneration.discardReview((await generationContext(value)).threadId, id));
+  registerDesktopCommand(IPC_CHANNELS.videoCreate, async (value: unknown, reviewId: string) =>
+    videoGeneration.execute(await generationContext(value), { reviewId }, new AbortController().signal, true));
   registerDesktopCommand(IPC_CHANNELS.videoResume, async (value: unknown, taskId: string) =>
     videoGeneration.execute(await generationContext(value), { taskId }, new AbortController().signal, true));
   const directGenerationRequests = new Set<string>();
@@ -29321,7 +29322,7 @@ function emitThreadEvent(
     payload.bashApproval = extras.bashApproval;
     if (type === "bash_approval.requested" && moriAssistantManager) {
       const req = extras.bashApproval;
-      const toolName = req.kind === "video_generation" ? "Seedance 视频生成" : req.filesystemTool ?? "Bash";
+      const toolName = req.kind === "video_generation" ? "视频生成" : req.filesystemTool ?? "Bash";
       const detail = req.filesystemPath ?? req.command ?? message;
       void moriAssistantManager
         .onThreadApprovalRequested({
@@ -30579,16 +30580,8 @@ function createWebSearchToolPermissionHandler(
   };
 }
 
-async function approveVideoGeneration({ context, command, description, reason, direct, signal }: VideoApproval) {
+async function approveVideoGeneration({ context, command, description, reason, signal }: VideoApproval) {
   signal.throwIfAborted();
-  if (direct) {
-    const { response } = await dialog.showMessageBox({
-      type: "warning", title: "确认视频生成费用", message: command, detail: description + "\n" + reason,
-      buttons: ["取消", "确认付费生成"], defaultId: 0, cancelId: 0, signal,
-    });
-    if (response !== 1) throw new Error("已取消，未提交视频任务。");
-    return;
-  }
   const { threadId, generationRoot } = context;
   await confirmGeneration({
     threadId, toolUseId: "video-approval-" + randomUUID(),

@@ -598,6 +598,8 @@ export const IPC_CHANNELS = {
   ttsReadAloudCancel: "tts-read-aloud:cancel",
   videoSettingsGet: "video-settings:get",
   videoSettingsSave: "video-settings:save",
+  videoReview: "video-generation:review",
+  videoReviewDiscard: "video-generation:discard-review",
   videoCreate: "video-generation:create",
   videoResume: "video-generation:resume",
   videoPending: "video-generation:pending",

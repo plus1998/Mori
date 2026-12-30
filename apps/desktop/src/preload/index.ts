@@ -82,7 +82,7 @@ import type {
   OperatorWriteKnowledgeFeishuResult,
   OperatorResolveDocWriteRequestInput,
 } from "../shared/im-operator";
-import type { VideoInput, VideoSettings, VideoSettingsSnapshot } from "../shared/video-generation";
+import type { VideoInput, VideoReview, VideoSettings, VideoSettingsSnapshot } from "../shared/video-generation";
 import type { GenerationToolContext, GenerationToolRequest } from "../shared/generation-tools";
 import type {
   ImageGenerationSettingsSaveInput,
@@ -1867,8 +1867,14 @@ const api = {
   saveVideoSettings(settings: VideoSettings): Promise<VideoSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.videoSettingsSave, settings);
   },
-  createVideo(context: GenerationToolContext, input: VideoInput, candidateId: string): Promise<ImageDisplayArtifact> {
-    return ipcRenderer.invoke(IPC_CHANNELS.videoCreate, context, input, candidateId);
+  reviewVideo(context: GenerationToolContext, input: VideoInput, candidateId: string, hashes: string[]): Promise<VideoReview> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoReview, context, input, candidateId, hashes);
+  },
+  discardVideoReview(context: GenerationToolContext, reviewId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoReviewDiscard, context, reviewId);
+  },
+  createVideo(context: GenerationToolContext, reviewId: string): Promise<ImageDisplayArtifact> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoCreate, context, reviewId);
   },
   resumeVideo(context: GenerationToolContext, id: string): Promise<ImageDisplayArtifact> {
     return ipcRenderer.invoke(IPC_CHANNELS.videoResume, context, id);
