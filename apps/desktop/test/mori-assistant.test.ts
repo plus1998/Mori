@@ -224,8 +224,10 @@ async function fixture(options: {
   callBrowserTool?: MoriAssistantDeps["callBrowserTool"];
   browserSettings?: MoriAssistantDeps["browserSettings"];
   sshBookmarks?: MoriAssistantDeps["sshBookmarks"];
+  auditRoot?: string;
+  auditBeforeInitialize?: (service:MoriAssistantService,db:DatabaseSync)=>void|Promise<void>;
 } = {}) {
-  const root = await fs.realpath(await temp());
+  const root = options.auditRoot ?? await fs.realpath(await temp());
   if (options.legacySkill) {
     const skillsPath = path.join(legacyMoriAssistantWorkspace(root), ".agents", "skills", "existing");
     await fs.mkdir(skillsPath, { recursive: true });
@@ -333,9 +335,14 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
  }
  if(m.method==='turn/start'){
   turn++;text=m.params.input[0].text;
+  require('node:fs').appendFileSync(${JSON.stringify(path.join(root,"audit-native-prompts.jsonl"))},JSON.stringify({threadId:m.params.threadId,turn,text})+'\\n');
   require('node:fs').appendFileSync(${JSON.stringify(path.join(root, "runtime-inputs.jsonl"))},JSON.stringify({text,input:m.params.input})+'\\n');
   result={turn:{id:'turn-'+turn}};
   send({id:m.id,result});
+  if(text.startsWith('queue-fault-native')){
+   send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:'synthetic native result unknown'}}}});
+   return;
+  }
   if(text.startsWith('computer-')){
    const name=text==='computer-catalog'?'mori_computer_tools':'mori_computer_call';
    const args=text==='computer-catalog'?{}:{name:text==='computer-read'?'list_apps':'click',arguments:text==='computer-read'?{}:{app:'test',index:1}};
@@ -574,7 +581,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 `,
     { mode: 0o755 },
   );
-  const db = new DatabaseSync(":memory:");
+  const db = new DatabaseSync(options.auditRoot ? path.join(root,"audit-conversation.sqlite") : ":memory:");
   const conversations = new ConversationStore(db);
   conversations.initialize();
   const todos = new ProjectTodoStore(db, (bytes) => `data:image/png;base64,${bytes.toString("base64")}`);
@@ -663,6 +670,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
       notifications.push({ threadId, channel: notification.channel, text, id });
     },
     dataDir: root,
+    ...(options.auditRoot?{imageStore:new PromptImageFileStore(root)}:{}),
     workspacePath: path.join(root, "Mori Workspace"),
     vaultSecretCodec: {
       isAvailable: () => true,
@@ -786,6 +794,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     changed: () => {},
     settingsChanged: options.settingsChanged ?? (async () => {}),
   });
+  await options.auditBeforeInitialize?.(service,db);
   await service.initialize();
   await service.saveSettings({
     ...service.settings,
@@ -5866,7 +5875,7 @@ test("v3 ordinary desktop revision closes V2 to Inbox gap without duplicating th
     await expect(f.service.controlWorkItem(command)).rejects.toThrow("simulated V2 before Inbox");
     expect(f.operator.topics.getCurrentWorkItem(item.id,f.auth)?.specRevision).toBe(2);
     expect(inbox.getBySourceRef(messageId)).toBeUndefined();
-    expect(f.conversations.conversationV2().getMessage(f.threadId,messageId)?.body).toBe(command.text);
+    expect(f.conversations.conversationV2().getMessage(f.threadId,messageId)).toBeUndefined();
     await f.service.recoverDesktopRevisions();
     await f.service.controlWorkItem(command);
     expect(f.operator.topics.pendingDesktopRevisions(f.auth)).toHaveLength(0);
@@ -6825,3 +6834,343 @@ test("P1 legitimate user changes goal with new proof, old approval cannot apply"
     expect(s.readExecutionFacts(item.id,topic.id,f.auth)).toMatchObject([{executionKey:"old-proof",specRevision:1,state:"succeeded"},{executionKey:"new-proof",specRevision:2,state:"succeeded"}]);
   }finally{await f.close();}
 },30000);
+/** Production-like split SQLite fixture. Inbox and Topic actions share the
+ * assistant Operator DB; Conversation V2/native events use a different DB. */
+async function durableLocalQueueFixture(root:string,observe?:(service:MoriAssistantService)=>void){
+  const {SessionMessageStore}=await import("../src/main/session-message-store");
+  const {SessionMessageBus}=await import("../src/main/session-message-bus");
+  const operator=new OperatorStore(path.join(root,"audit-operator.sqlite"),{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
+  let bus:InstanceType<typeof SessionMessageBus>;
+  let activeService:MoriAssistantService|undefined;
+  const f=await fixture({assistantKind:"work",auditRoot:root,auditBeforeInitialize:(service,db)=>{
+    activeService=service;
+    bus=new SessionMessageBus(new SessionMessageStore(db),{listThreads:()=>[],getThread:()=>undefined,getThreadLiveState:()=>({busy:false,awaitingUser:false}),
+      spawnThread:async()=>{throw Error("Unexpected external project spawn");},deliverToThread:async()=>{throw Error("Unexpected external project dispatch");},notifyChanged:()=>{}});
+    service.topicStore=operator.topics;
+    service.inbox=operator.inbox;
+    service.verifyTopicAuthority=()=>true;
+    service.createTopicWorkItem=input=>operator.createTopicWorkItem(input);
+    service.attachSessionBus(bus);
+  },settingsChanged:async()=>{if(activeService)observe?.(activeService);}});
+  return {...f,operator,bus:bus!,close:async()=>{await f.service.close();bus!.dispose();operator.close();f.db.close();}};
+}
+test("v3 durable queue cold restart preserves exact command, pause and deliberate order",async()=>{
+  const root=await fs.realpath(await temp());
+  const open=(observe?:(service:MoriAssistantService)=>void)=>durableLocalQueueFixture(root,observe);
+  type AuditHost=Awaited<ReturnType<typeof open>>;
+  let f:AuditHost|undefined;
+  const queue=(service:MoriAssistantService)=>service["queuedTurns"].map(x=>({id:x.id,prompt:x.prompt,topicId:x.topicId??null,sourceKey:x.sourceKey,
+    inboxKey:x.inboxKey,priority:x.priority,threadId:x.threadId}));
+  const native=async()=>(await fs.readFile(path.join(root,"audit-native-prompts.jsonl"),"utf8").catch(()=>"")).trim().split("\n").filter(Boolean).map(line=>JSON.parse(line));
+  try{
+    f=await open();
+    await (await f.service.sendDesktop("audit-bootstrap","bootstrap",[],"queue")).completion;
+    const thread=f.service.store.state.currentThreadId!;
+    const auth=f.service.resolveDesktopTopicAuthorityForMigration(thread)!;
+    const topic=f.operator.topics.createTopic({scopeId:auth.scopeId,title:"Audit exact topic",auth});
+    f.operator.topics.bindSession({topicId:topic.id,threadId:thread,auth});
+    const item=f.operator.createTopicWorkItem({topicId:topic.id,title:"Same work title",objective:"Original objective",sourceKey:"audit-origin",actionKey:"item",auth});
+    const other=f.operator.createTopicWorkItem({topicId:topic.id,title:"Same work title",objective:"Another distinct objective",sourceKey:"audit-origin",actionKey:"other",auth});
+    f.service.setFollowUpQueuePaused(true);
+    await f.service.sendDesktop("AUDIT-Q1-original","audit-q1",[],"queue");
+    await f.service.sendDesktop("AUDIT-Q2-second","audit-q2",[],"queue");
+    const commandId="audit-cas-revise",sourceKey="desktop:"+commandId,revisionId="topic-revision-"+commandId;
+    const cmd={threadId:thread,topicId:topic.id,itemId:item.id,expectedRevision:item.revision,expectedSpecRevision:item.specRevision,
+      commandId,action:"revise" as const,text:"AUDIT-REVISED-OBJECTIVE"};
+    expect(await f.service.controlWorkItem(cmd)).toMatchObject({state:"queued"});
+    const initial=await f.service.snapshot(undefined,true);
+    const versions=Object.fromEntries(initial.pendingFollowUps.map(q=>[q.id,q.contentVersion!]));
+    f.service.editFollowUp("audit-q1","AUDIT-Q1-edited",versions["audit-q1"]);
+    const edited=await f.service.snapshot(undefined,true);
+    const versions2=Object.fromEntries(edited.pendingFollowUps.map(q=>[q.id,q.contentVersion!]));
+    f.service.reorderFollowUps([revisionId,"audit-q2","audit-q1"],versions2);
+    const before=queue(f.service),snap=await f.service.snapshot(undefined,true);
+    expect(()=>f!.service.reorderFollowUps(["audit-q1","audit-q2",revisionId],versions2)).toThrow("刷新");
+    expect(()=>f!.service.editFollowUp("audit-q2","STALE",versions2["audit-q2"])).toThrow("刷新");
+    expect(()=>f!.service.editFollowUp(revisionId,"WRONG",snap.pendingFollowUps.find(r=>r.id===revisionId)?.contentVersion)).toThrow("原事项卡片");
+    expect(snap.followUpQueuePaused).toBeTrue();
+    expect(before.map(r=>r.id)).toEqual([revisionId,"audit-q2","audit-q1"]);
+    const original=before.find(x=>x.id===revisionId)!;
+    expect(original).toMatchObject({topicId:topic.id,sourceKey,threadId:thread});
+    expect(original.prompt).toContain('"event":"desktop_item_update"');
+    expect(original.prompt).toContain('"revision":2');
+    const v2=f.conversations.conversationV2();
+    expect(v2.getMessage(thread,"mori-user-"+revisionId)?.body).toBe(cmd.text);
+    expect(v2.getRun(thread,"mori-run-"+revisionId)).toBeUndefined();
+    const action=f.operator.topics.findActionForSource(auth.scopeId,sourceKey,"revise",auth)!;
+    expect(action.receipt).toMatchObject({specRevision:2,desktopDelivery:{state:"registered",threadId:thread,target:{kind:"assistant",id:thread}}});
+    const nativeCount=(await native()).length;
+    expect(nativeCount).toBe(1);
+    await f.close();f=undefined;
+    let recovered:ReturnType<typeof queue>|undefined,paused:boolean|undefined;
+    f=await open(service=>{
+      if(recovered===undefined&&service["queuedTurns"].length===3){recovered=queue(service);paused=service["followUpQueuePaused"];}
+    });
+    expect(paused).toBeTrue();
+    expect(recovered?.map(q=>q.id)).toEqual([revisionId,"audit-q2","audit-q1"]);
+    const resumed=recovered!.find(x=>x.id===revisionId)!;
+    expect(resumed.topicId).toBe(topic.id);
+    expect(resumed.sourceKey).toBe(original.sourceKey);
+    expect(resumed.sourceKey).not.toBe(resumed.inboxKey);
+    expect(resumed.prompt).toBe(original.prompt);
+    expect(resumed.prompt).toContain("desktop_item_update");
+    expect(resumed.prompt).toContain(item.id);
+    // Require explicit user resume. Neither cold recovery nor CAS projection
+    // may consume the original paused commands.
+    await Bun.sleep(100);
+    expect((await native()).length).toBe(nativeCount);
+    expect((await f.service.snapshot(undefined,true)).followUpQueuePaused).toBeTrue();
+    f.service.setFollowUpQueuePaused(false);
+    for(let i=0;i<1000;i++){
+      const all=f.conversations.conversationV2();
+      if(["audit-q1","audit-q2",revisionId].every(id=>all.getRun(thread,"mori-run-"+id)?.status==="completed"))break;
+      await Bun.sleep(10);
+    }
+    const after=await native(),newNative=after.slice(nativeCount);
+    expect(newNative).toHaveLength(3);
+    expect(newNative[0].text.startsWith("用户在事项卡片更新了工作要求")).toBeTrue();
+    expect(newNative[0].text).toContain("desktop_item_update");
+    expect(newNative[0].text).toContain(item.id);
+    expect(newNative[0].text).toContain('"revision":2');
+    expect(newNative[0].text).not.toContain("干净的本体短回合");
+    expect(newNative[1].text.startsWith("AUDIT-Q2-second")).toBeTrue();
+    expect(newNative[2].text.startsWith("AUDIT-Q1-edited")).toBeTrue();
+    const fresh=f.operator.topics.findActionForSource(auth.scopeId,sourceKey,"revise",auth)!;
+    expect(fresh).toEqual(action);
+    expect(f.operator.topics.pendingDesktopRevisions(auth)).toHaveLength(0);
+    expect(f.operator.topics.getCurrentWorkItem(item.id,auth)?.specRevision).toBe(2);
+    expect(f.operator.topics.getCurrentWorkItem(other.id,auth)?.specRevision).toBe(1);
+    const receipts=["audit-q1","audit-q2",revisionId].map(id=>({id,...f!.service.inbox!.getBySourceRef("mori-user-"+id)}));
+    for(const r of receipts)expect(r).toMatchObject({state:"consumed",attemptCount:1,scopeId:auth.scopeId,principalId:auth.principalId});
+  }finally{if(f)await f.close();}
+},30000);
+
+test("v3 durable queue warm control retains exact Topic update prompt and order",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const item=f.operator.createTopicWorkItem({topicId:f.topic.id,title:"Warm exact item",objective:"Original",sourceKey:"warm-origin",actionKey:"item",auth:f.auth});
+    f.service.setFollowUpQueuePaused(true);
+    await f.service.sendDesktop("WARM-Q1","warm-q1",[],"queue");
+    await f.service.sendDesktop("WARM-Q2","warm-q2",[],"queue");
+    const commandId="warm-cas",revisionId="topic-revision-"+commandId;
+    await f.service.controlWorkItem({threadId:f.threadId,topicId:f.topic.id,itemId:item.id,expectedRevision:item.revision,expectedSpecRevision:item.specRevision,
+      commandId,action:"revise",text:"WARM-OBJECTIVE"});
+    const snap=await f.service.snapshot(undefined,true),versions=Object.fromEntries(snap.pendingFollowUps.map(q=>[q.id,q.contentVersion!]));
+    f.service.reorderFollowUps([revisionId,"warm-q2","warm-q1"],versions);
+    expect(snap.followUpQueuePaused).toBeTrue();
+    expect(f.service["queuedTurns"].find(x=>x.id===revisionId)).toMatchObject({topicId:f.topic.id,sourceKey:"desktop:"+commandId});
+    await Bun.sleep(100);
+    expect(f.conversations.conversationV2().getRun(f.threadId,"mori-run-"+revisionId)).toBeUndefined();
+    f.service.setFollowUpQueuePaused(false);
+    for(let n=0;n<500;n++){
+      if([revisionId,"warm-q2","warm-q1"].every(id=>f.conversations.conversationV2().getRun(f.threadId,"mori-run-"+id)?.status==="completed"))break;
+      await Bun.sleep(10);
+    }
+    const turns=(await fs.readFile(path.join(f.root,"audit-native-prompts.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
+    expect(turns).toHaveLength(3);
+    expect(turns[0].text).toContain("用户在事项卡片更新了工作要求");
+    expect(turns[0].text).toContain('"event":"desktop_item_update"');
+    expect(turns[0].text).toContain('"revision":2');
+    expect(turns[0].text).not.toContain("干净的本体短回合");
+    expect(turns[1].text.startsWith("WARM-Q2")).toBeTrue();
+    expect(turns[2].text.startsWith("WARM-Q1")).toBeTrue();
+  }finally{await f.close();}
+},20000);
+
+test("v3 durable queue recovers both exact pre-V2 and post-V2 registration gaps and interrupted edit",async()=>{
+  const root=await fs.realpath(await temp());
+  let f:Awaited<ReturnType<typeof durableLocalQueueFixture>>|undefined=await durableLocalQueueFixture(root);
+  try{
+    const thread=await f.service["resolveTraySendTarget"](undefined,"Queue crash");
+    await f.service.selectSession(thread);
+    const auth=f.service.resolveDesktopTopicAuthorityForMigration(thread)!;
+    f.service.setFollowUpQueuePaused(true);
+    const v2=f.conversations.conversationV2(),send=v2.sendMessage.bind(v2);
+    v2.sendMessage=input=>{if(input.clientCommandId==="before-v2")throw Error("crash before projection");return send(input);};
+    await expect(f.service.sendDesktop("ORIGINAL before V2","before-v2")).rejects.toThrow("crash before projection");
+    const reserved=f.operator.inbox.bodyQueueByMessage("mori-user-before-v2")!;
+    expect(reserved).toMatchObject({state:"prepared",command:{prompt:"ORIGINAL before V2",threadId:thread,auth}});
+    expect(f.operator.inbox.get(reserved.inboxKey)).toMatchObject({state:"pending",attemptCount:0});
+    expect(v2.getMessage(thread,"mori-user-before-v2")).toBeUndefined();
+    const ready=f.operator.inbox.readyBodyQueue.bind(f.operator.inbox);
+    f.operator.inbox.readyBodyQueue=(key,rev)=>{
+      if(f!.operator.inbox.readBodyQueue(key)?.command.commandId==="after-v2")throw Error("crash after projection");
+      return ready(key,rev);
+    };
+    await expect(f.service.sendDesktop("ORIGINAL after V2","after-v2")).rejects.toThrow("crash after projection");
+    expect(f.operator.inbox.bodyQueueByMessage("mori-user-after-v2")?.state).toBe("prepared");
+    expect(v2.getMessage(thread,"mori-user-after-v2")?.body).toBe("ORIGINAL after V2");
+    await f.service.sendDesktop("ORIGINAL old edit","edit-gap");
+    const row=f.operator.inbox.bodyQueueByMessage("mori-user-edit-gap")!;
+    const append=v2.appendRuntime.bind(v2);
+    v2.appendRuntime=input=>{if(input.type==="message.replaced"&&input.messageId==="mori-user-edit-gap")throw Error("crash during edit");return append(input);};
+    expect(()=>f!.service.editFollowUp("edit-gap","EDIT exact replacement",row.controlVersion)).toThrow("crash during edit");
+    expect(f.operator.inbox.bodyQueueByMessage("mori-user-edit-gap")).toMatchObject({previousEdit:{displayBody:"ORIGINAL old edit"},contentVersion:row.contentVersion+1});
+    expect(v2.getMessage(thread,"mori-user-edit-gap")?.body).toBe("ORIGINAL old edit");
+    await f.close();f=undefined;
+    f=await durableLocalQueueFixture(root);
+    expect((await f.service.snapshot(undefined,true)).followUpQueuePaused).toBeTrue();
+    const rows=f.operator.inbox.listBodyQueue();
+    expect(rows.map(r=>r.command.commandId)).toEqual(["before-v2","after-v2","edit-gap"]);
+    expect(rows.every(r=>r.state==="ready"&&!r.previousEdit)).toBeTrue();
+    for(const r of rows){
+      expect(f.operator.inbox.get(r.inboxKey)).toMatchObject({state:"pending",attemptCount:0});
+      expect(f.conversations.conversationV2().getMessage(thread,r.command.messageId)?.body).toBe(r.command.displayBody);
+      expect(f.conversations.conversationV2().getRun(thread,"mori-run-"+r.command.commandId)).toBeUndefined();
+    }
+    expect(rows[2]!.command.prompt).toBe("EDIT exact replacement");
+    f.service.setFollowUpQueuePaused(false);
+    for(let n=0;n<500&&rows.some(r=>f!.operator.inbox.get(r.inboxKey)?.state!=="consumed");n++)await Bun.sleep(10);
+    for(const r of rows)expect(f.operator.inbox.get(r.inboxKey)).toMatchObject({state:"consumed",attemptCount:1});
+    const records=f.conversations.conversationV2().bootstrap(thread).messages.filter(m=>rows.some(r=>r.command.messageId===m.messageId));
+    expect(records).toHaveLength(3);
+  }finally{if(f)await f.close();}
+},30000);
+
+test("v3 durable queue preserves old plain input only as paused, never guesses old structured display",async()=>{
+  const root=await fs.realpath(await temp());
+  let f:Awaited<ReturnType<typeof durableLocalQueueFixture>>|undefined=await durableLocalQueueFixture(root);
+  try{
+    const thread=await f.service["resolveTraySendTarget"](undefined,"Legacy queue");
+    await f.service.selectSession(thread);
+    const auth=f.service.resolveDesktopTopicAuthorityForMigration(thread)!;
+    const other=await f.service.createScopedDesktopDecisionSession(auth,"Legacy structured");
+    const topic=f.operator.topics.createTopic({scopeId:auth.scopeId,title:"Legacy exact item",auth});
+    f.operator.topics.bindSession({topicId:topic.id,threadId:other,auth});
+    const legacy=[{threadId:thread,id:"legacy-plain",body:"LEGACY known plain"},{threadId:other,id:"legacy-unknown-append",body:"LEGACY ambiguous display"},
+      {threadId:other,id:"topic-revision-legacy-known",body:"LEGACY old revision render"}];
+    for(const r of legacy){
+      const msg="mori-user-"+r.id;
+      f.conversations.conversationV2().sendMessage({principalId:"mori-assistant",conversationId:r.threadId,clientCommandId:r.id,messageId:msg,turnId:"mori-run-"+r.id,text:r.body});
+      f.service.store.state.sourceByMessage[msg]="desktop";
+      if(r.threadId===other)f.operator.inbox.accept({platform:"desktop",channelId:f.service.assistantId,targetId:f.service.assistantId,sourceId:r.id,
+        sourceRef:msg,scopeId:auth.scopeId,principalId:auth.principalId,authorityVersion:auth.authorityVersion});
+    }
+    await f.service.store.save();
+    await f.close();f=undefined;
+    f=await durableLocalQueueFixture(root);
+    expect((await f.service.snapshot(undefined,true)).followUpQueuePaused).toBeTrue();
+    expect(f.service["queuedTurns"].map(q=>q.id)).toEqual(["legacy-plain"]);
+    for(const r of legacy.slice(1)){
+      expect(f.operator.inbox.bodyQueueByMessage("mori-user-"+r.id)).toBeUndefined();
+      expect(f.operator.inbox.getBySourceRef("mori-user-"+r.id)).toMatchObject({state:"pending",attemptCount:0,reason:expect.stringContaining("旧结构化")});
+      expect(f.conversations.conversationV2().getMessage(r.threadId,"mori-user-"+r.id)?.body).toBe(r.body);
+    }
+    f.service.setFollowUpQueuePaused(false);
+    for(let n=0;n<500&&f.operator.inbox.getBySourceRef("mori-user-legacy-plain")?.state!=="consumed";n++)await Bun.sleep(10);
+    expect(f.operator.inbox.getBySourceRef("mori-user-legacy-plain")).toMatchObject({state:"consumed",attemptCount:1});
+    for(const r of legacy.slice(1))expect(f.conversations.conversationV2().getRun(r.threadId,"mori-run-"+r.id)).toBeUndefined();
+  }finally{if(f)await f.close();}
+},30000);
+
+test("v3 durable queue refuses stale WorkItem revision and revoked owner authority after restart",async()=>{
+  const root=await fs.realpath(await temp());
+  let f:Awaited<ReturnType<typeof durableLocalQueueFixture>>|undefined=await durableLocalQueueFixture(root);
+  try{
+    const thread=await f.service["resolveTraySendTarget"](undefined,"Revoked queue");
+    await f.service.selectSession(thread);
+    const auth=f.service.resolveDesktopTopicAuthorityForMigration(thread)!;
+    const topic=f.operator.topics.createTopic({scopeId:auth.scopeId,title:"Exact queue",auth});
+    f.operator.topics.bindSession({topicId:topic.id,threadId:thread,auth});
+    const item=f.operator.createTopicWorkItem({topicId:topic.id,title:"Exact",objective:"Old goal",sourceKey:"old",actionKey:"item",auth});
+    f.service.setFollowUpQueuePaused(true);
+    await f.service.controlWorkItem({threadId:thread,topicId:topic.id,itemId:item.id,expectedRevision:item.revision,expectedSpecRevision:1,
+      commandId:"stale-work",action:"revise",text:"REV2"});
+    const now=f.operator.topics.getCurrentWorkItem(item.id,auth)!;
+    await f.service.controlWorkItem({threadId:thread,topicId:topic.id,itemId:item.id,expectedRevision:now.revision,expectedSpecRevision:2,
+      commandId:"latest-work",action:"revise",text:"REV3"});
+    await f.close();f=undefined;
+    f=await durableLocalQueueFixture(root);
+    expect(f.operator.inbox.bodyQueueByMessage("mori-user-topic-revision-stale-work")?.state).toBe("held");
+    expect(f.service["queuedTurns"].map(q=>q.id)).toEqual(["topic-revision-latest-work"]);
+    // Revoke the actual owner capability fingerprint before the next cold start.
+    await f.service.saveSettings({...f.service.settings,computerUseEnabled:!f.service.settings.computerUseEnabled});
+    await f.close();f=undefined;
+    f=await durableLocalQueueFixture(root);
+    expect(f.operator.inbox.bodyQueueByMessage("mori-user-topic-revision-latest-work")?.state).toBe("held");
+    f.service.setFollowUpQueuePaused(false);
+    await Bun.sleep(100);
+    for(const id of ["stale-work","latest-work"]){
+      expect(f.conversations.conversationV2().getRun(thread,"mori-run-topic-revision-"+id)).toBeUndefined();
+      expect(f.operator.inbox.getBySourceRef("mori-user-topic-revision-"+id)).toMatchObject({attemptCount:0,state:"pending"});
+    }
+  }finally{if(f)await f.close();}
+},30000);
+
+test("v3 durable queue restores exact attachment references; failed or unconfirmed original attempts are not replayed",async()=>{
+  const root=await fs.realpath(await temp());
+  let f:Awaited<ReturnType<typeof durableLocalQueueFixture>>|undefined=await durableLocalQueueFixture(root);
+  try{
+    const thread=await f.service["resolveTraySendTarget"](undefined,"Attachment queue");
+    await f.service.selectSession(thread);
+    const image=await new PromptImageFileStore(root).persistImageBytes(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgKP+EQMRxADvSFpGmw3yXAAAAAElFTkSuQmCC","base64"),"image/png");
+    f.service.setFollowUpQueuePaused(true);
+    await f.service.sendDesktop("queue-fault-native","unknown-native-queued");
+    const unknown=f.operator.inbox.bodyQueueByMessage("mori-user-unknown-native-queued")!;
+    await f.service.escalateFollowUp("unknown-native-queued",unknown.controlVersion);
+    for(let n=0;n<300&&f.operator.inbox.get(unknown.inboxKey)?.state!=="unknown";n++)await Bun.sleep(10);
+    expect(f.operator.inbox.get(unknown.inboxKey)).toMatchObject({state:"unknown",attemptCount:1});
+    await f.service.sendDesktop("CLAIM before any native","pre-native-claim");
+    const preNative=f.operator.inbox.bodyQueueByMessage("mori-user-pre-native-claim")!;
+    expect(f.operator.inbox.claimBodyQueue(preNative.inboxKey,preNative.controlVersion,"mori-run-pre-native-claim",true)).toMatchObject({state:"claimed",attemptCount:1});
+    await f.service.sendDesktop("Read exact synthetic image","queue-image",[image]);
+    const pending=f.operator.inbox.bodyQueueByMessage("mori-user-queue-image")!;
+    expect(pending.command.images).toEqual([{mediaType:image.mediaType,byteLength:image.byteLength,contentRef:image.contentRef}]);
+    expect(JSON.stringify(pending.command)).not.toContain(image.path);
+    expect(f.conversations.conversationV2().getMessage(thread,pending.command.messageId)?.attachments).toMatchObject(pending.command.images);
+    await f.close();f=undefined;
+    f=await durableLocalQueueFixture(root);
+    f.operator.inbox.recoverInterrupted();
+    expect(f.operator.inbox.get(unknown.inboxKey)).toMatchObject({state:"unknown",attemptCount:1});
+    expect(f.operator.inbox.get(preNative.inboxKey)).toMatchObject({state:"unknown",attemptCount:1});
+    expect((await f.service.snapshot(undefined,true)).followUpQueuePaused).toBeTrue();
+    expect(f.service["queuedTurns"].map(r=>r.id)).toEqual(["queue-image"]);
+    expect(f.service["queuedTurns"][0]?.images[0]).toMatchObject({contentRef:image.contentRef,byteLength:image.byteLength});
+    f.service.setFollowUpQueuePaused(false);
+    for(let n=0;n<400&&f.operator.inbox.get(pending.inboxKey)?.state!=="consumed";n++)await Bun.sleep(10);
+    expect(f.operator.inbox.get(pending.inboxKey)).toMatchObject({state:"consumed",attemptCount:1});
+    expect(f.operator.inbox.get(unknown.inboxKey)).toMatchObject({state:"unknown",attemptCount:1});
+    const inputs=(await fs.readFile(path.join(root,"runtime-inputs.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
+    expect(inputs.filter(x=>x.text.startsWith("queue-fault-native"))).toHaveLength(1);
+    expect(inputs.some(x=>x.text.startsWith("CLAIM before any native"))).toBeFalse();
+    const actual=inputs.find(x=>x.text.startsWith("Read exact synthetic image"));
+    expect(actual.input.some((x:{type:string;path?:string})=>x.type==="localImage"&&x.path===image.path)).toBeTrue();
+  }finally{if(f)await f.close();}
+},30000);
+
+test("v3 durable queue rank and edit CAS across two independent SQLite connections",async()=>{
+  const {MoriAssistantInbox,inboxKey}=await import("../src/main/mori-assistant-inbox");
+  const root=await temp(),pathName=path.join(root,"queue-cas.sqlite");
+  const dbA=new DatabaseSync(pathName),dbB=new DatabaseSync(pathName),a=new MoriAssistantInbox(dbA),b=new MoriAssistantInbox(dbB);
+  try{
+    const auth={scopeId:"scope",principalId:"owner",authorityVersion:"v1",contextFingerprint:"v1",isOwner:true};
+    const create=(id:string)=>{
+      const identity={platform:"desktop",channelId:"assistant",targetId:"assistant",sourceId:id,sourceRef:"mori-user-"+id,scopeId:auth.scopeId,
+        principalId:auth.principalId,authorityVersion:auth.authorityVersion};
+      const record=a.reserveBodyQueue(identity,{commandId:id,threadId:"thread",messageId:identity.sourceRef,source:"desktop",sourceKey:inboxKey(identity),
+        auth,prompt:id,displayBody:id,images:[]}).row;
+      return a.readyBodyQueue(record.inboxKey,record.controlVersion);
+    };
+    const first=create("first"),second=create("second");
+    a.setBodyQueuePaused(true);
+    expect(b.bodyQueuePaused()).toBeTrue();
+    const reordered=b.reorderBodyQueue([second,first]);
+    expect(a.listBodyQueue().map(r=>r.command.commandId)).toEqual(["second","first"]);
+    expect(()=>a.editBodyQueue(first.inboxKey,first.controlVersion,"STALE")).toThrow("刷新");
+    expect(()=>a.reorderBodyQueue([first,second])).toThrow("刷新");
+    const edited=a.editBodyQueue(first.inboxKey,reordered[1]!.controlVersion,"NEW");
+    expect(edited.contentVersion).toBe(2);
+    expect(edited.controlVersion).toBeGreaterThan(reordered[1]!.controlVersion);
+    expect(b.get(first.inboxKey)).toMatchObject({contentVersion:2,state:"pending",attemptCount:0});
+    expect(()=>b.reorderBodyQueue(reordered)).toThrow("刷新");
+    expect(b.listBodyQueue().map(r=>r.command.commandId)).toEqual(["second","first"]);
+    // No claim from stale edit version and unconfirmed projection.
+    expect(()=>b.claimBodyQueue(first.inboxKey,edited.controlVersion,"mori-run-first",true)).toThrow("刷新");
+    const settled=a.readyBodyQueue(first.inboxKey,edited.controlVersion);
+    expect(b.claimBodyQueue(first.inboxKey,settled.controlVersion,"mori-run-first")).toBeUndefined();
+    a.setBodyQueuePaused(false);
+    expect(b.claimBodyQueue(first.inboxKey,settled.controlVersion,"mori-run-first")).toMatchObject({state:"claimed",attemptCount:1});
+    expect(()=>a.claimBodyQueue(first.inboxKey,settled.controlVersion,"mori-run-first")).toThrow("刷新");
+    expect(a.get(first.inboxKey)?.attemptCount).toBe(1);
+  }finally{dbA.close();dbB.close();}
+});
