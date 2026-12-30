@@ -577,6 +577,7 @@ for (const agent of ["pi", "claude"] as const) {
                       required: ["topic"],
                     },
                   },
+                  ...(!worker ? ["mori_start_subtask","mori_start_task"].map(name=>({name,description:"test dispatch",inputSchema:{type:"object",properties:{}}})) : []),
                 ],
                 callTool: async (name, args): Promise<string> => {
                   calls.push({ name, args });
@@ -606,6 +607,16 @@ for (const agent of ["pi", "claude"] as const) {
             }
           }
           expect(calls).toEqual([{ name: toolName, args: { topic: "check" } }]);
+          const rendered=JSON.stringify(bodies);
+          if(worker){
+            expect(rendered).toContain("完成交办的任务，根据实际执行结果报告进度、证据和结论");
+            expect(rendered).toContain("不要擅自扩大任务范围、另行派发或直接向用户回复");
+            expect(rendered).not.toContain("项目开发用 mori_start_task");
+          }else{
+            expect(rendered).toContain("需要实际执行的工作，调用 mori_start_subtask 委派处理");
+            expect(rendered).toContain("涉及具体项目的开发、修改、测试或提交，调用 mori_start_task");
+          }
+          expect(rendered).not.toContain("不必机械委派");
           if (worker && agent === "pi")
             expect(JSON.stringify(bodies[1]?.messages)).toContain("add domestic products");
           expect(JSON.stringify(bodies.at(-1)?.messages)).toContain("verified-tool-result");
