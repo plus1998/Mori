@@ -5073,7 +5073,12 @@ export class MoriAssistantService {
           const at=dates?.completedAt??dates?.updatedAt;
           if(settled&&at&&(!completedAt||at>completedAt))completedAt=at;
           const ownerAttention=auth.isOwner?workActivityOwnerAttention(stage,runtime):undefined;
-          return {id:item.id,title:title(item.title,"事项"),stage,...(runtime.activeExecution?{activeExecution:true as const}:{}),...(ownerAttention?{attention:{...ownerAttention,prompt:title(ownerAttention.prompt,"请查看原需确认内容")}}:{})};
+          // A read-only preview from this exact authorized item, not a new
+          // inferred task or a synthesized business conclusion.
+          const liveProgress=runtime.progress&&!["执行中","已完成","已取消","已排队","正在连接","已停止"].includes(runtime.progress.trim())?runtime.progress:undefined;
+          const description=(stage==="done"?store.readReviewResult(item.id,topic.id,auth):undefined)||liveProgress||item.objective;
+          const preview=title(description.replaceAll(item.id,"").replaceAll(topic.id,"").replaceAll("分身","工作").replaceAll("本体验收","助理验收").replace(/\s+/g," "),"").slice(0,240);
+          return {id:item.id,title:title(item.title,"事项"),stage,...(preview?{progress:preview}:{}),...(runtime.activeExecution?{activeExecution:true as const}:{}),...(ownerAttention?{attention:{...ownerAttention,prompt:title(ownerAttention.prompt,"请查看原需确认内容")}}:{})};
         });
         result.topics.push({id:topic.id,title:title(topic.title,"主题"),...(title(topic.summary,"")?{summary:title(topic.summary,"")}:{}),updatedAt,unfinished,...(inProgress?{inProgress:true as const}:{}),
           ...(leaseRecovery?{leaseRecovery}:{}),

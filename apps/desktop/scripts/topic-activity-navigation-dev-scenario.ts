@@ -1,0 +1,116 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { expect,type Page,type ElectronApplication } from "@playwright/test";
+import type { WorkGroupFixture } from "./topic-work-group-dev-scenario";
+
+/** Actual same-sidebar navigation with the existing trusted Topic/Item APIs. */
+export async function runActivityNavigationScenario(app:ElectronApplication,page:Page,root:string,threadId:string,fixture:WorkGroupFixture){
+  const ensureSidebar=async()=>{
+    const sidebar=page.locator(".mori-codex-sidebar");
+    const activity=sidebar.getByRole("tab",{name:"活动",exact:true});
+    // Assistant switching may briefly leave the old panel live while the
+    // new snapshot and native workspace chrome are committing.
+    await expect.poll(async()=>await activity.isVisible()?"open":await page.getByRole("button",{name:"打开工作区卡片"}).isVisible()?"closed":"transition",{timeout:15000}).not.toBe("transition");
+    if(!await activity.isVisible())await page.getByRole("button",{name:"打开工作区卡片"}).click();
+    await expect(activity).toBeVisible({timeout:10000});
+    if(await activity.getAttribute("aria-selected")!=="true")await activity.click();
+    return sidebar;
+  };
+  const sidebar=await ensureSidebar(),body=sidebar.locator(".mori-sidebar-body");
+  const home=sidebar.locator(".mori-topic-sidebar-home"),detail=sidebar.getByRole("region",{name:"活动详情",exact:true});
+  const personal=()=>page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
+  const before=await personal();
+  const feed=await page.locator(".mori-messages").elementHandle(),composer=await page.locator(".mori-composer-wrap").elementHandle();
+  expect(before.currentThreadId).toBe(threadId);
+  const rows=home.locator(".mori-topic-sidebar-row");
+  await expect(home.getByRole("region",{name:"待处理",exact:true})).toBeVisible();
+  await expect(home.getByRole("region",{name:"已完成",exact:true}).locator(".mori-topic-sidebar-row")).toHaveCount(24);
+  await expect(home.locator(".mori-topic-timeline,.mori-topic-related-sessions")).toHaveCount(0);
+  await expect(rows.first().locator(".mori-sidebar-feed-copy strong")).toBeVisible();
+  expect(await rows.first().locator(".mori-sidebar-feed-copy > span").evaluate(e=>getComputedStyle(e).whiteSpace)).toBe("nowrap");
+  await page.screenshot({path:path.join(root,"activity-home-light.png")});
+  const old=home.getByRole("button",{name:/旧活动 01/});
+  await old.scrollIntoViewIfNeeded();
+  const scrollBefore=await body.evaluate(e=>e.scrollTop);expect(scrollBefore).toBeGreaterThan(100);
+  await old.click();
+  await expect(detail).toBeVisible();await expect(home).toBeHidden();
+  await expect(sidebar.locator(".mori-sidebar-header")).toHaveCount(0);await expect(sidebar.getByRole("tablist")).toHaveCount(0);
+  await expect(sidebar.locator(".mori-topic-detail-nav [data-topic-back]")).toBeVisible();
+  await expect(detail.locator("h3")).toHaveText("旧活动 01");
+  await expect(detail.getByRole("region",{name:"事项进度"})).toBeVisible();
+  await expect.poll(()=>body.evaluate(e=>e.scrollTop)).toBe(0);
+  await sidebar.getByRole("button",{name:"返回活动",exact:true}).click();
+  await expect(home).toBeVisible();await expect(detail).toHaveCount(0);
+  await expect(sidebar.locator(".mori-sidebar-header")).toBeVisible();await expect(sidebar.getByRole("tab")).toHaveCount(4);
+  await expect.poll(()=>body.evaluate(e=>e.scrollTop)).toBe(scrollBefore);
+  expect(await old.evaluate(e=>document.activeElement===e)).toBe(true);
+  await home.getByRole("button",{name:/周末出行/}).click();
+  await expect(detail.locator("h3")).toHaveText("周末出行");
+  await expect(detail.getByRole("region",{name:"关联会话",exact:true})).toHaveCount(0);
+  const timeline=detail.locator(".mori-topic-timeline");await expect(timeline).toBeVisible();
+  expect(await timeline.locator(".mori-topic-timeline-row").count()).toBeGreaterThan(1);
+  const progress=await timeline.locator(".mori-topic-timeline-status").allTextContents();
+  expect(progress).toContain("执行中");expect(progress).toContain("已完成");
+  await page.screenshot({path:path.join(root,"activity-detail-light.png")});
+  await timeline.getByRole("button",{name:/核对车票费用/}).click();
+  const itemDialog=page.getByRole("dialog",{name:"核对车票费用",exact:true});
+  await expect(itemDialog).toBeVisible();
+  await expect(itemDialog.getByRole("button",{name:/更正所属话题|更正所属活动|转移事项/})).toBeVisible();
+  await itemDialog.getByRole("button",{name:"关闭",exact:true}).click();
+  await expect(detail).toBeVisible();
+  expect(await feed!.evaluate(e=>e.isConnected&&document.querySelector(".mori-messages")===e)).toBe(true);
+  expect(await composer!.evaluate(e=>e.isConnected&&document.querySelector(".mori-composer-wrap")===e)).toBe(true);
+  expect((await personal()).currentThreadId).toBe(threadId);expect((await personal()).draft).toBe(before.draft);
+  // Switching assistants while a detail is open must reset that navigation.
+  await page.getByRole("button",{name:"切换到 Shell 群消息验收",exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet())).toBe(fixture.assistantId);
+  await expect(page.getByRole("region",{name:"飞书群消息",exact:true})).toBeVisible({timeout:15000});
+  await page.screenshot({path:path.join(root,"activity-switch-work.png")});
+  await ensureSidebar();
+  await expect(detail).toHaveCount(0);await expect(home).toBeVisible();
+  await expect(home.getByRole("button",{name:/周末出行/})).toHaveCount(0);
+  expect((await page.evaluate(id=>window.eco!.moriAssistantSnapshot(undefined,false,id),fixture.assistantId)).primaryDesktopThreadId).toBe(fixture.threadId);
+  await page.getByRole("button",{name:"切换到 Mori",exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet())).toBe("personal");
+  await expect(page.locator(".mori-composer-wrap")).toBeVisible();
+  await page.screenshot({path:path.join(root,"activity-switch-personal.png")});
+  await ensureSidebar();
+  await expect(detail).toHaveCount(0);await expect(home.getByRole("button",{name:/周末出行/})).toBeVisible();
+  const openTopic=async()=>{await home.getByRole("button",{name:/周末出行/}).click();await expect(detail.locator("h3")).toHaveText("周末出行");await expect(sidebar.getByRole("tablist")).toHaveCount(0);};
+  await openTopic();
+  await page.getByRole("button",{name:"收起工作区卡片"}).click();
+  await expect(page.getByRole("button",{name:"打开工作区卡片"})).toBeVisible();
+  await ensureSidebar();await expect(detail).toHaveCount(0);
+  await expect(home.getByRole("button",{name:/周末出行/})).toBeVisible();
+  await openTopic();
+  const nativeSize=await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.getContentSize());
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.setContentSize(540,620));
+  await expect(detail).toBeVisible();
+  expect(await detail.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBe(true);
+  await page.screenshot({path:path.join(root,"activity-detail-narrow-light.png")});
+  await sidebar.getByRole("button",{name:"返回活动",exact:true}).click();
+  await expect(home).toBeVisible();
+  await page.screenshot({path:path.join(root,"activity-home-narrow-light.png")});
+  // Restore desktop dimensions before a reload, since the application's
+  // narrow layout collapses the global left navigation on startup.
+  await app.evaluate(({BrowserWindow},size)=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.setContentSize(size[0]!,size[1]!),nativeSize);
+  await page.evaluate(()=>localStorage.setItem("eco.app-theme","dark"));
+  await page.reload();await page.waitForFunction(()=>!!window.eco?.moriAssistantTopicSidebar);
+  await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
+  if(!await page.locator(".mori-composer-wrap").isVisible())await page.getByRole("button",{name:"Mori",exact:true}).click();
+  await ensureSidebar();await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
+  await expect(home.getByRole("button",{name:/周末出行/})).toBeVisible();
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.setContentSize(540,620));
+  await expect(home).toBeVisible();
+  await page.screenshot({path:path.join(root,"activity-home-narrow-dark.png")});
+  await openTopic();
+  expect(await detail.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBe(true);
+  await page.screenshot({path:path.join(root,"activity-detail-narrow-dark.png")});
+  await app.evaluate(({BrowserWindow},size)=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.setContentSize(size[0]!,size[1]!),nativeSize);
+  await page.screenshot({path:path.join(root,"activity-detail-dark.png")});
+  await sidebar.getByRole("button",{name:"返回活动",exact:true}).click();
+  await expect(home.getByRole("region",{name:"待处理",exact:true})).toBeVisible();
+  expect((await personal()).currentThreadId).toBe(threadId);
+  await fs.writeFile(path.join(root,"activity-navigation-reconciliation.json"),JSON.stringify({scrollBefore,scrollRestored:true,mainFeedAndComposerSameNodes:true,canonicalThreadUnchanged:true,assistantScopeReset:true,wholeSidebarPage:true,closeResetsDetail:true,progress,narrowLightDark:true},null,2));
+  console.log("PASS actual Activity list → same sidebar detail → back, timeline and scoped item modal, scroll/focus/assistant isolation and narrow light/dark.");
+}

@@ -12,6 +12,7 @@ import { assertSidebarHeaderPinned } from "./topic-sidebar-scroll-dev-scenario";
 import { runNativeTopicScenario } from "./topic-native-dev-scenario";
 import {seedWorkGroupFixture,runWorkGroupScenario} from "./topic-work-group-dev-scenario";
 import {runTrayPrimaryScenario} from "./topic-tray-primary-dev-scenario";
+import {runActivityNavigationScenario} from "./topic-activity-navigation-dev-scenario";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -51,6 +52,7 @@ const dockOverlap = process.argv.includes("--dock-overlap");
 const modelComposer=process.argv.includes("--composer-model");
 const workGroupMode=process.argv.includes("--work-group");
 const trayPrimaryMode=process.argv.includes("--tray-primary");
+const activityNavigationMode=process.argv.includes("--activity-navigation");
 const webSidebarMode=process.argv.includes("--web-sidebar");
 const topicOverlayMode=process.argv.includes("--topic-overlay");
 const branchControls=process.argv.includes("--branch-controls");
@@ -294,7 +296,7 @@ const markdownProbe=workGroupMode?createHttpServer((req,res)=>{markdownProbeRequ
 if(markdownProbe){await new Promise<void>((resolve,reject)=>markdownProbe.once("error",reject).listen(0,"127.0.0.1",resolve));markdownProbe.unref();}
 const markdownProbeAddress=markdownProbe?.address();
 const markdownProbeUrl=markdownProbeAddress&&typeof markdownProbeAddress!=="string"?`http://127.0.0.1:${markdownProbeAddress.port}`:undefined;
-const groupFixture=(workGroupMode||webSidebarMode||trayPrimaryMode)?await seedWorkGroupFixture(profile,home,markdownProbeUrl):undefined;
+const groupFixture=(workGroupMode||webSidebarMode||trayPrimaryMode||activityNavigationMode)?await seedWorkGroupFixture(profile,home,markdownProbeUrl):undefined;
 const fake = path.join(root, "codex-fixture.cjs");
 if (nativeRounds||trayPrimaryMode) {
   await fs.copyFile(path.join(desktop, "test/fixtures/mori-topic-codex-gui.cjs"), fake);
@@ -459,7 +461,9 @@ try {
   }
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
-  if(trayPrimaryMode&&groupFixture){
+  if(activityNavigationMode&&groupFixture){
+    await runActivityNavigationScenario(app!,page,root,threadId,groupFixture);
+  }else if(trayPrimaryMode&&groupFixture){
     await runTrayPrimaryScenario(app!,page,root,profile,groupFixture,await allocatePort());
   }else if(pendingFixture){
     await runPendingSteadyScenario(page,root,pendingFixture);
@@ -585,8 +589,8 @@ try {
     const unfinished=sidebar.getByRole("region",{name:"未完成",exact:true});
     const history=sidebar.getByRole("region",{name:"已完成",exact:true});
     await expect(unfinished.getByRole("button",{name:/仍需核对的活动/})).toBeVisible();
-    await expect(history.locator(".mori-topic-sidebar-toggle")).toHaveCount(24);
-    const ordered=await history.locator(".mori-topic-sidebar-toggle strong").allTextContents();
+    await expect(history.locator(".mori-topic-sidebar-row")).toHaveCount(24);
+    const ordered=await history.locator(".mori-topic-sidebar-row strong").allTextContents();
     expect(ordered).toEqual(Array.from({length:24},(_,i)=>"旧活动 "+String(24-i).padStart(2,"0")));
     const lastActivity=history.getByRole("button",{name:/旧活动 01/});
     const testApp=app!;
@@ -737,11 +741,14 @@ try {
     expect(await pendingComposer!.evaluate(e=>e.isConnected&&document.querySelector(".mori-composer-wrap")===e)).toBe(true);
     await fs.writeFile(path.join(root,"activity-pending-reconciliation.json"),JSON.stringify({reviewAccepted:true,memoryRejected:true,pendingRowsRemoved:true,anchorUnchanged:true,mainFeedAndComposerSameNodes:true},null,2));
     await sidebar.getByRole("button",{name:/周末出行/}).click({timeout:20000});
-    await expect(sidebar.getByText("暂无可打开的关联会话",{exact:true}).first()).toBeVisible();
+    const detail=sidebar.getByRole("region",{name:"活动详情",exact:true});
+    await expect(detail).toBeVisible();
+    await expect(detail.getByRole("region",{name:"关联会话",exact:true})).toHaveCount(0);
     await expect(sidebar.getByRole("button",{name:"春季行程计划",exact:true})).toHaveCount(0);
-    await expect(sidebar.getByText("事项进度",{exact:true})).toBeVisible();
-    await expect(sidebar.getByText("执行中",{exact:true})).toBeVisible();
+    await expect(detail.getByRole("region",{name:"事项进度",exact:true})).toBeVisible();
+    await expect(detail.locator(".mori-topic-timeline-status").filter({hasText:"执行中"}).first()).toBeVisible();
     await page.screenshot({path:path.join(root,"topic-sidebar-expanded.png")});
+    await sidebar.getByRole("button",{name:"返回活动",exact:true}).click();
     await sidebar.getByRole("button",{name:/独立采购主题/}).click();
     await sidebar.getByRole("button",{name:/独立采购后续安排.*执行中/}).click();
     const oldScopeDialog=page.getByRole("dialog",{name:"独立采购后续安排",exact:true});
@@ -758,6 +765,7 @@ try {
     await expect(oldScopeDialog.getByText("执行中",{exact:true})).toBeVisible();
     await page.screenshot({path:path.join(root,"activity-old-scope-item.png")});
     await oldScopeDialog.getByRole("button",{name:"关闭",exact:true}).click();
+    await sidebar.getByRole("button",{name:"返回活动",exact:true}).click();
     expect((await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"))).currentThreadId).toBe(threadId);
     await expect(sidebar.getByRole("button",{name:/采购最初记录/})).toBeVisible();
     const beforeHistory=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
@@ -785,7 +793,8 @@ try {
     await expect(page.locator(".mori-conversation-harness")).toBeVisible();
     await fs.writeFile(path.join(root,"activity-reconciliation.json"),JSON.stringify({activeFirst:true,unconfirmedNotCompleted:true,completedHistoryCount:24,orderByCompletedAt:ordered,scrollProof,samePrimary:true,historyReadOnly:true,olderHistoryLoaded:true,mainFeedAndComposerSameNodes:true,unchangedSessionCatalog:true,oldScopeFutureCancelledWithoutStopping:true},null,2));
     await sidebar.getByRole("button",{name:/出行预算/}).click();
-    await expect(sidebar.getByText("暂无可打开的关联会话",{exact:true}).first()).toBeVisible();
+    await expect(detail).toBeVisible();
+    await expect(detail.getByRole("region",{name:"关联会话",exact:true})).toHaveCount(0);
     await page.getByRole("button",{name:"收起工作区卡片"}).click();
     const panel = page.locator(".ma-panel");
     const toggle = panel.getByRole("button", { name: /话题与事项|Topics and work/ });

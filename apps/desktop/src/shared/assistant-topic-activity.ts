@@ -145,7 +145,7 @@ export interface TopicSidebarView {
     /** Exact original scope for item detail/authorization, NOT an execution
      * conversation. The UI never renders this as a linked session. */
     detailContext?: {platform:"desktop"|"feishu"|"wechat";threadId?:string;state?:"current"|"retired"|"interrupted"};
-    items: Array<{ id: string; title: string; stage: TopicActivityStage;activeExecution?:true;attention?:TopicSidebarAttention }>;
+    items: Array<{ id: string; title: string; stage: TopicActivityStage; progress?:string;activeExecution?:true;attention?:TopicSidebarAttention }>;
   }>;
   unassigned: TopicSidebarSession[];
 }

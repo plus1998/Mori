@@ -3218,6 +3218,7 @@ export function MoriAssistantPanel({
             isPersonal={isPersonalAssistant}
             mood={activeMood}
             activeTab={sidebarTab}
+            isOpen={cardsOpen}
             onSelectTab={setSidebarTab}
             onCustomize={() => openCustomization("instructions")}
             onCollapseSidebar={onCloseCards}

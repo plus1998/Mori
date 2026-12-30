@@ -295,6 +295,7 @@ export async function runNativeTopicScenario(
     await directActive.click();
     await expect(sidebar.getByRole("button",{name:/直接执行事项.*执行中/})).toBeVisible();
     await page.screenshot({path:path.join(root,"direct-execution-in-progress.png")});
+    await sidebar.getByRole("button",{name:"返回活动",exact:true}).click();
     await fs.writeFile(path.join(root,"release-direct-group"),"ok");
     await awaitFact(rows=>rows.some(x=>x.kind==="direct_review_started"),"real active Main internal review",25000);
     await expect(directActive).toBeVisible({timeout:10000});
@@ -311,6 +312,8 @@ export async function runNativeTopicScenario(
       await sidebar.getByRole("button",{name:new RegExp(topic.title)}).first().click();
       await expect(sidebar.getByRole("button",{name:"新话题判断",exact:true})).toHaveCount(0);
       await expect(sidebar.getByText(topic.summary!,{exact:true})).toBeVisible();
+      await page.screenshot({path:path.join(root,"parallel-activity-"+topic.title+".png")});
+      await sidebar.getByRole("button",{name:"返回活动",exact:true}).click();
     }
     await page.screenshot({path:path.join(root,"parallel-activities-no-main-link.png")});
     const db=new DatabaseSync(path.join(profile,"eco-coding.sqlite"),{readOnly:true});

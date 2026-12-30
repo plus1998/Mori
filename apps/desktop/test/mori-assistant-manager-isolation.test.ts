@@ -1546,7 +1546,7 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
     expect(group.detailContext).toMatchObject({threadId:second,platform:"desktop",state:"current"});
     expect(current.unassigned.some(s=>s.threadId===a.first&&s.state==="retired")).toBe(true);
     await expect(Promise.resolve(history(owner,PERSONAL_ASSISTANT_ID,second,"conversation"))).rejects.toThrow("不可查看");
-    expect(group.items).toEqual([{id:item.id,title:"核对资料",stage:"running"}]);
+    expect(group.items).toEqual([{id:item.id,title:"核对资料",stage:"running",progress:item.objective}]);
     expect(JSON.stringify(current)).not.toContain(im);
     await expect(Promise.resolve(read({},PERSONAL_ASSISTANT_ID))).rejects.toThrow("主窗口");
     await expect(Promise.resolve(history(owner,PERSONAL_ASSISTANT_ID,im,"conversation"))).rejects.toThrow("不可查看");

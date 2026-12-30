@@ -508,15 +508,46 @@
   color: var(--text-muted);
 }
 
-.mori-topic-sidebar-toggle { align-items: center; gap: 6px; }
-.mori-topic-sidebar-toggle > svg { flex: none; color: var(--text-muted); transition: transform 140ms ease; }
-.mori-topic-sidebar-toggle > svg.is-open { transform: rotate(90deg); }
-.mori-topic-sidebar-detail { margin-left: 11px; padding-left: 7px; border-left: 1px solid color-mix(in srgb,var(--text-primary) 10%,transparent); display:flex; flex-direction:column; gap:5px; }
-.mori-sidebar-topic-summary { margin: 2px 5px; font-size: 12px; line-height: 1.5; color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
-.mori-topic-sidebar-progress { display:flex; align-items:center; width:100%; gap:6px; padding:5px 7px; border:0; border-radius:7px; background:none; text-align:left; cursor:pointer; color:var(--text-primary); font-size:12px; }
-.mori-topic-sidebar-progress:hover {background:var(--nav-hover);}
-.mori-topic-sidebar-progress > svg {flex:none;color:var(--text-muted);}
-.mori-topic-sidebar-state { flex:none; font-size:11px; color:var(--text-muted); }
+/* Activity home is a compact, navigable list. The same sidebar owns the
+ * detail page; the native main conversation remains mounted and unchanged. */
+.mori-topic-sidebar-home {display:flex;flex-direction:column;gap:14px;min-width:0}
+.mori-topic-sidebar-home[hidden] {display:none}
+.mori-topic-list-group {gap:2px}
+.mori-topic-list-group > .mori-sidebar-group-title {margin-bottom:5px}
+.mori-topic-sidebar-row {align-items:center;gap:9px;padding:8px 6px;min-height:48px}
+.mori-topic-status-icon {display:inline-flex;align-items:center;justify-content:center;flex:none;width:18px;height:18px;color:var(--text-muted)}
+.mori-topic-status-icon[data-stage="running"] {color:var(--accent,var(--text-primary))}
+.mori-topic-status-icon[data-stage="done"],.mori-topic-status-icon[data-stage="finished"] {color:var(--status-allow-text,#25825a)}
+.mori-topic-status-icon:is([data-stage="decision"],[data-stage="user_review"],[data-stage="blocked"],[data-stage="reconcile"],[data-stage="review_pending"]) {color:var(--text-secondary)}
+.mori-topic-status-spinner {animation:mori-topic-status-spin 1.2s linear infinite}
+@keyframes mori-topic-status-spin {to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.mori-topic-status-spinner{animation:none}}
+.mori-topic-row-arrow {flex:none;color:var(--text-muted);opacity:.7}
+.mori-topic-sidebar-row:focus-visible,.mori-topic-detail-back:focus-visible,.mori-topic-timeline-row:focus-visible {outline:2px solid var(--accent,var(--text-primary));outline-offset:-2px}
+.mori-topic-detail-page {display:flex;flex-direction:column;gap:16px;min-width:0}
+.mori-codex-sidebar.is-topic-detail {gap:10px}
+.mori-topic-detail-nav {flex:none;display:flex;align-items:center;min-height:34px;padding:1px 0 5px;border-bottom:1px solid var(--border-subtle)}
+.mori-topic-detail-back {display:flex;align-items:center;gap:5px;border:0;background:none;color:var(--text-secondary);font:inherit;font-size:12px;padding:6px;border-radius:7px;cursor:pointer}
+.mori-topic-detail-back:hover {background:var(--nav-hover);color:var(--text-primary)}
+.mori-topic-detail-heading {display:flex;flex-direction:column;gap:6px;min-width:0;padding:0 5px}
+.mori-topic-detail-title {display:flex;align-items:flex-start;gap:7px}
+.mori-topic-detail-title h3 {margin:0;font-size:15px;line-height:1.45;font-weight:600;min-width:0;overflow-wrap:anywhere;color:var(--text-primary)}
+.mori-topic-detail-title .mori-topic-status-icon{margin-top:2px}
+.mori-topic-detail-status {font-size:12px;color:var(--text-muted);padding-inline-start:25px}
+.mori-sidebar-topic-summary {margin:4px 0 0;font-size:12px;line-height:1.55;color:var(--text-secondary);white-space:pre-wrap;overflow-wrap:anywhere}
+.mori-topic-detail-warning {margin:4px 0 0;color:var(--text-secondary);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.mori-topic-timeline {list-style:none;display:flex;flex-direction:column;margin:0;padding:0;min-width:0}
+.mori-topic-timeline > li {position:relative;min-width:0}
+.mori-topic-timeline > li:not(:last-child)::before {content:"";position:absolute;top:27px;bottom:-14px;left:15px;width:1px;background:var(--border-subtle);pointer-events:none}
+.mori-topic-timeline-row {width:100%;display:flex;align-items:flex-start;gap:8px;position:relative;padding:7px 6px 9px;border:0;border-radius:8px;background:none;color:var(--text-primary);font:inherit;text-align:left;cursor:pointer;min-width:0}
+.mori-topic-timeline-row:hover {background:var(--nav-hover)}
+.mori-topic-timeline-row > .mori-topic-status-icon {margin-top:2px}
+.mori-topic-timeline-row > .mori-topic-row-arrow {margin-top:3px}
+.mori-topic-timeline-copy {display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.mori-topic-timeline-copy > strong {font-size:13px;font-weight:550;line-height:1.4;overflow-wrap:anywhere}
+.mori-topic-timeline-status {font-size:11px;color:var(--text-secondary);overflow-wrap:anywhere}
+.mori-topic-timeline-preview {font-size:12px;line-height:1.45;color:var(--text-muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.mori-topic-sidebar-state {flex:none;font-size:11px;color:var(--text-muted)}
 
 /* Customizations remain in the assistant sidebar, independent of the main conversation. */
 .mori-sidebar-tabs { flex-wrap: wrap; }
