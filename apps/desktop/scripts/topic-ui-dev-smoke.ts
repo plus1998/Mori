@@ -650,7 +650,7 @@ try {
       try{return verify.prepare("SELECT topic_business_state FROM assistant_work_items WHERE id=?").get(pendingReview.id)?.topic_business_state;}
       finally{verify.close();}
     }).toBe("accepted");
-    await reviewDialog.getByRole("button",{name:"关闭",exact:true}).click();
+    await page.locator("dialog.mori-pending-dialog[open]").getByRole("button",{name:"关闭",exact:true}).click();
     await expect(pending.getByRole("button",{name:/待验收：独立采购验收/})).toHaveCount(0);
     await pending.getByRole("button",{name:/待确认记忆：待确认合成记忆/}).click();
     const memoryDialog=page.getByRole("dialog",{name:"待确认合成记忆",exact:true});
@@ -658,7 +658,7 @@ try {
     await memoryDialog.getByRole("button",{name:"不保存",exact:true}).click();
     await memoryDialog.getByRole("button",{name:"确认",exact:true}).click();
     await expect.poll(async()=>(await page.evaluate(()=>window.eco!.moriOperatorSnapshot("personal"))).memoryProposals.find(p=>p.id==="fixture-memory-pending")?.status).toBe("rejected");
-    await memoryDialog.getByRole("button",{name:"关闭",exact:true}).click();
+    await page.locator("dialog.mori-pending-dialog[open]").getByRole("button",{name:"关闭",exact:true}).click();
     await expect(pending.getByRole("button",{name:/待确认记忆：待确认合成记忆/})).toHaveCount(0);
     const afterPending=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
     expect(afterPending.currentThreadId).toBe(threadId);expect(afterPending.draft).toBe(beforePending.draft);

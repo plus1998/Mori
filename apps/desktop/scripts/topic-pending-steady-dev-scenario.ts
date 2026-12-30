@@ -131,8 +131,8 @@ export async function runPendingSteadyScenario(page:Page,root:string,fixture:Pen
   seedMemory("pending-steady-personal-only","仅个人助理的待确认事项");await changed(1);
   await expect(pending.getByRole("button",{name:/仅个人助理的待确认事项/})).toBeVisible();
   const other=await page.evaluate(()=>window.eco!.moriAssistantsCreate({name:"隔离待处理助理",roleTitle:"验收"}));
-  await page.locator(".mori-header-switcher").getByRole("button",{name:"切换到 隔离待处理助理",exact:true}).click();
   await expect.poll(()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet())).toBe(other.id);
+  await expect(sidebar.locator(".mori-sidebar-hero-name")).toHaveText("隔离待处理助理");
   await empty();
   await expect(pending.getByRole("button",{name:/仅个人助理的待确认事项/})).toHaveCount(0);
   await page.locator(".mori-header-switcher").getByRole("button",{name:"切换到 Mori",exact:true}).click();
