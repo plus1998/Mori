@@ -51,11 +51,34 @@ const geminiSchema = seedanceSchema.extend({
     .default("reference")
     .describe("reference for 0–6 images, frames for first and optional last frame in order"),
 });
-export const videoSchemas = { ark_seedance: seedanceSchema, gemini_interactions_video: geminiSchema };
+const web = VIDEO_LIMITS.gemini_web;
+const geminiWebSchema = geminiSchema.extend({
+  duration: z
+    .number()
+    .int()
+    .min(web.minSeconds)
+    .max(web.maxSeconds)
+    .default(5)
+    .describe("Requested seconds in the video prompt"),
+  resolution: z
+    .literal("720p")
+    .default("720p")
+    .describe("Requested in the prompt. Actual output is controlled by Gemini Web."),
+  image_mode: z.literal("reference").default("reference"),
+  input_images: imagePaths.max(web.references).default([]).describe(localPaths),
+});
+export const videoSchemas = {
+  gemini_web: geminiWebSchema,
+  ark_seedance: seedanceSchema,
+  gemini_interactions_video: geminiSchema,
+};
 export type NormalizedVideo = z.output<typeof seedanceSchema | typeof geminiSchema>;
 
 export function normalizeVideo(raw: unknown, root: string, protocol: VideoApiCompat): NormalizedVideo {
   const input = videoSchemas[protocol].parse(raw);
+  if (protocol === "gemini_web") {
+    input.prompt = `Generate one ${input.duration}-second video with audio, ${input.ratio}, ${input.resolution}.\n${input.prompt}`;
+  }
   if (input.image_mode === "frames") {
     const count = input.input_images.length;
     if (count < 1 || count > 2) throw new Error("首尾帧模式需要 1–2 张图片。");

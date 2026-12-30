@@ -6,16 +6,18 @@ import { z } from "zod";
 import type { GenerationExecutionContext } from "../shared/generation-tools";
 import type { ImageDisplayArtifact } from "../shared/image-display";
 import {
+  GEMINI_WEB_APP,
+  GEMINI_WEB_PREFIX,
   isVideoTool,
   VIDEO_RESUME_TOOL,
   VIDEO_SERVER,
   VIDEO_TOOL,
-  type VideoApiCompat,
   type VideoReview,
   type VideoSettingsSnapshot,
 } from "../shared/video-generation";
 import { BrowserMcpToolClaimRouter } from "./browser-mcp-router";
 import { downloadGeminiVideo, geminiVideoRequestBody, submitGeminiVideo } from "./gemini-video-client";
+import type { GeminiWebVideo } from "./gemini-web-video";
 import type { ImageDisplayStore } from "./image-display-store";
 import type { McpHubServer } from "./mcp-hub";
 import type { MediaCandidateService, ResolvedMediaCandidate } from "./media-candidates";
@@ -25,6 +27,7 @@ import {
   normalizeVideo,
   taskIdSchema,
   VideoTaskEnded,
+  videoImages,
   videoSchemas,
 } from "./video-input";
 
@@ -59,6 +62,7 @@ export interface VideoApproval {
 }
 
 interface Dependencies {
+  web?: GeminiWebVideo;
   catalog: Pick<MediaCandidateService, "resolve">;
   display: Pick<ImageDisplayStore, "ingestFromToolInput">;
   onArtifactChanged(artifact: ImageDisplayArtifact): void;
@@ -68,7 +72,17 @@ interface Dependencies {
   pollMs?: number;
 }
 
-function routeId(route: ResolvedMediaCandidate) {
+type VideoRoute =
+  | (ResolvedMediaCandidate & { apiCompat: keyof typeof videoClients })
+  | {
+      apiCompat: "gemini_web";
+      candidateModelId: string;
+      providerId: string;
+      providerName: string;
+      modelId: string;
+      endpoint: string;
+    };
+function routeId(route: VideoRoute) {
   return createHash("sha256")
     .update(
       JSON.stringify([
@@ -76,7 +90,7 @@ function routeId(route: ResolvedMediaCandidate) {
         route.providerId,
         route.endpoint,
         route.modelId,
-        route.proxyUrl,
+        route.apiCompat === "gemini_web" ? undefined : route.proxyUrl,
         // Preserve the fingerprints of existing Seedance tasks.
         ...(route.apiCompat === "ark_seedance" ? [] : [route.apiCompat]),
       ]),
@@ -129,7 +143,20 @@ export class VideoGeneration implements McpHubServer {
     };
   }
 
-  private route(id: string): ResolvedMediaCandidate & { apiCompat: VideoApiCompat } {
+  private route(id: string): VideoRoute {
+    if (id.startsWith(GEMINI_WEB_PREFIX)) {
+      const accountId = id.slice(GEMINI_WEB_PREFIX.length);
+      const label = this.deps.web?.account(accountId);
+      if (!label) throw new Error("请在视频生成设置中登录 Gemini 网页并检测登录状态。");
+      return {
+        candidateModelId: id,
+        providerId: accountId,
+        providerName: label,
+        modelId: "Gemini Web",
+        apiCompat: "gemini_web",
+        endpoint: GEMINI_WEB_APP,
+      };
+    }
     const route = this.deps.catalog.resolve(id, "video_generation");
     const { apiCompat } = route;
     if (apiCompat !== "ark_seedance" && apiCompat !== "gemini_interactions_video")
@@ -167,6 +194,10 @@ export class VideoGeneration implements McpHubServer {
     if (!this.deps.agentRoot(threadId)) return false;
     const settings = this.settings();
     return Boolean(settings.enabled && settings.model);
+  }
+
+  private recordTask(threadId: string, id: string, target: string, title: string) {
+    this.db.prepare("INSERT INTO pending_video_tasks VALUES (?,?,?,?)").run(threadId, id, target, title);
   }
 
   pending(threadId: string) {
@@ -231,7 +262,7 @@ export class VideoGeneration implements McpHubServer {
       tools: [
         {
           name: VIDEO_TOOL,
-          description: `Create one paid ${videoClients[apiCompat].label} video (MP4). Requires explicit user intent. Never retry submission automatically.`,
+          description: `Create one ${apiCompat === "gemini_web" ? "Gemini Web video using subscription quota (saved to Gemini history)" : "paid " + videoClients[apiCompat].label + " video"} (MP4). Requires explicit user intent. Never retry submission automatically.`,
           inputSchema: z.toJSONSchema(videoSchemas[apiCompat], { io: "input" }),
         },
         {
@@ -294,7 +325,14 @@ export class VideoGeneration implements McpHubServer {
       const { approvalMode } = initial;
       let route = initial.route;
       const target = routeId(route);
-      const client = videoClients[route.apiCompat];
+      const web = route.apiCompat === "gemini_web";
+      let webInput: { input: NormalizedVideo; images: Awaited<ReturnType<typeof videoImages>> } | undefined;
+      const recheck = () => {
+        const latest = current();
+        if (routeId(latest.route) !== target || latest.approvalMode !== approvalMode)
+          throw new Error("视频账号、模型、端点、代理或审批设置已更改，请重新核对。");
+        return latest.route;
+      };
       let title: string;
       if (!("taskId" in action)) {
         let input: NormalizedVideo;
@@ -317,13 +355,16 @@ export class VideoGeneration implements McpHubServer {
           input = normalizeVideo(action.input, generationRoot, route.apiCompat);
         }
         const { prompt, duration, resolution, ratio, generate_audio, input_images, image_mode } = input;
-        title = client.label + " · " + prompt.slice(0, 100);
+        title =
+          (route.apiCompat === "gemini_web" ? "Gemini Web" : videoClients[route.apiCompat].label) +
+          " · " +
+          (web ? prompt.slice(prompt.indexOf("\n") + 1) : prompt).slice(0, 100);
         if (!direct && approvalMode !== "always_allow") {
           await this.deps.authorize({
             context,
             signal,
             command: [
-              "付费生成 1 个视频",
+              web ? "使用 Gemini 网页订阅额度生成 1 个视频" : "付费生成 1 个视频",
               duration + " 秒",
               resolution,
               ratio,
@@ -331,7 +372,9 @@ export class VideoGeneration implements McpHubServer {
             ].join(" · "),
             description: [route.providerName, route.modelId, route.endpoint].join(" · "),
             reason: [
-              "本次将向服务商提交付费任务，停止等待仍可能计费。",
+              web
+                ? "将向所选账号的 Gemini 网页提交提示词和参考图，并保留会话记录。停止等待仍可能消耗订阅额度。"
+                : "本次将向服务商提交付费任务，停止等待仍可能计费。",
               ...(route.apiCompat === "gemini_interactions_video"
                 ? ["Gemini 将在服务端保存本次交互，以便取回视频。"]
                 : []),
@@ -342,19 +385,18 @@ export class VideoGeneration implements McpHubServer {
             ].join("\n"),
           });
         }
-        const recheck = () => {
-          const latest = current();
-          if (routeId(latest.route) !== target || latest.approvalMode !== approvalMode)
-            throw new Error("视频模型、端点、代理或审批设置已更改，未提交任务。");
-          return latest.route;
-        };
-        recheck();
-        const body = await client.body(input, route.modelId, signal, hashes);
         route = recheck();
-        taskId = await client.submit(route, body, signal, this.deps.fetchImpl);
-        this.db
-          .prepare("INSERT INTO pending_video_tasks VALUES (?,?,?,?)")
-          .run(threadId, taskId, target, title);
+        if (route.apiCompat === "gemini_web") {
+          webInput = { input, images: await videoImages(input.input_images, signal, hashes) };
+        } else {
+          const client = videoClients[route.apiCompat];
+          const body = await client.body(input, route.modelId, signal, hashes);
+          const latest = recheck();
+          if (latest.apiCompat !== route.apiCompat) throw new Error("视频服务已更改。");
+          taskId = await client.submit(latest, body, signal, this.deps.fetchImpl);
+          route = latest;
+          this.recordTask(threadId, taskId, target, title);
+        }
       } else {
         const id = taskIdSchema.parse(action.taskId);
         const row = this.db
@@ -364,7 +406,25 @@ export class VideoGeneration implements McpHubServer {
         taskId = id;
         title = String(row.title);
       }
-      const data = await client.download(route, taskId, signal, this.deps.fetchImpl, this.deps.pollMs);
+      let data: Buffer;
+      if (route.apiCompat === "gemini_web") {
+        if (!this.deps.web) throw new Error("Gemini 网页服务未就绪。");
+        const webAction = webInput ? { ...webInput, recheck } : { taskId: taskIdSchema.parse(taskId) };
+        data = await this.deps.web.run(route.providerId, webAction, signal, (id) => {
+          taskId = taskIdSchema.parse(id);
+          this.recordTask(threadId, taskId, target, title);
+        });
+      } else {
+        if (!taskId) throw new Error("未取得视频任务 ID。");
+        data = await videoClients[route.apiCompat].download(
+          route,
+          taskId,
+          signal,
+          this.deps.fetchImpl,
+          this.deps.pollMs,
+        );
+      }
+      if (!taskId) throw new Error("未取得视频任务 ID。");
       signal.throwIfAborted();
       const directory = path.join(
         generationRoot,

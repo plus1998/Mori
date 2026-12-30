@@ -137,7 +137,7 @@ export function VideoReferenceField({
   references: ReturnType<typeof useVideoReferences>;
   frames: boolean;
   limit: number;
-  onFrames(value: boolean): void;
+  onFrames: ((value: boolean) => void) | undefined;
 }) {
   const { t } = useTranslation();
   const { images, picking, dragging, add, remove, move, error } = references;
@@ -150,7 +150,7 @@ export function VideoReferenceField({
             {images.length} / {limit}
           </small>
         </span>
-        {images.length > 0 && (
+        {onFrames && images.length > 0 && (
           <div className="video-segment">
             <button type="button" aria-pressed={!frames} onClick={() => onFrames(false)}>
               {t("video.reference")}
@@ -178,7 +178,7 @@ export function VideoReferenceField({
               aria-label={t("generation.removeReference", { name })}
               onClick={() => {
                 remove(i);
-                if (images.length === 1) onFrames(false);
+                if (images.length === 1) onFrames?.(false);
               }}
             >
               <X size={13} />

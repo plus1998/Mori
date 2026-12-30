@@ -137,16 +137,18 @@ export function VideoGenerationToolPanel({
     };
   }, [active, refresh, scopeId]);
 
-  const gemini = settings?.apiCompat === "gemini_interactions_video";
+  const web = settings?.apiCompat === "gemini_web";
+  const gemini = web || settings?.apiCompat === "gemini_interactions_video";
   useEffect(() => {
     setInput((previous) => ({
       ...previous,
+      image_mode: web ? "reference" : previous.image_mode,
       ratio: gemini ? "16:9" : "adaptive",
       resolution: "720p",
       duration: 5,
       generate_audio: true,
     }));
-  }, [gemini]);
+  }, [gemini, web]);
 
   const discard = useCallback(
     (id: string) => {
@@ -176,7 +178,7 @@ export function VideoGenerationToolPanel({
     !settings.model ||
     !workspacePath;
   const frames = input.image_mode === "frames";
-  const limits = gemini ? VIDEO_LIMITS.gemini_interactions_video : VIDEO_LIMITS.ark_seedance;
+  const limits = VIDEO_LIMITS[settings?.apiCompat ?? "ark_seedance"];
   const maxImages = frames ? 2 : limits.references;
   const minDuration = limits.minSeconds;
   const maxDuration = frames && references.images.length === 2 ? limits.maxFrameSeconds : limits.maxSeconds;
@@ -289,11 +291,14 @@ export function VideoGenerationToolPanel({
             references={references}
             frames={frames}
             limit={maxImages}
-            onFrames={(enabled) =>
-              patch({
-                image_mode: enabled ? "frames" : "reference",
-                ...(!gemini && enabled && { ratio: "adaptive" as const }),
-              })
+            onFrames={
+              web
+                ? undefined
+                : (enabled) =>
+                    patch({
+                      image_mode: enabled ? "frames" : "reference",
+                      ...(!gemini && enabled && { ratio: "adaptive" as const }),
+                    })
             }
           />
           <div className="generation-options">
@@ -333,10 +338,11 @@ export function VideoGenerationToolPanel({
               {t("generation.resolution")}
               <CustomSelect
                 id={`${formId}-resolution`}
+                disabled={web}
                 value={input.resolution}
                 onChange={(e) => patch({ resolution: e.target.value as typeof input.resolution })}
               >
-                {(gemini ? GEMINI_VIDEO_RESOLUTIONS : VIDEO_RESOLUTIONS).map((value) => (
+                {(web ? ["720p"] : gemini ? GEMINI_VIDEO_RESOLUTIONS : VIDEO_RESOLUTIONS).map((value) => (
                   <option value={value} key={value}>
                     {value}
                   </option>
@@ -397,7 +403,9 @@ export function VideoGenerationToolPanel({
             )}
           </div>
         </fieldset>
-        {gemini && <p className="generation-reference-hint">{t("video.geminiHint")}</p>}
+        {gemini && (
+          <p className="generation-reference-hint">{t(web ? "video.webHint" : "video.geminiHint")}</p>
+        )}
         {!gemini && input.resolution === "1080p" && (
           <p className="generation-reference-hint">{t("video.hevc")}</p>
         )}

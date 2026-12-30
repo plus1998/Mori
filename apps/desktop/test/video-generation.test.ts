@@ -546,3 +546,124 @@ test("Omni never retries a rejected submission or accepts an invalid MP4", async
   expect(service.pending("t")).toEqual([]);
   expect(calls.map(({ init }) => init.method)).toEqual(["POST", "POST", "GET"]);
 });
+
+test("Gemini Web binds a subscription directly, limits the Hub schema and never resolves an API key", async () => {
+  const { db, deps, calls, approvals, settings, context } = await setup();
+  let loggedIn = true;
+  let submissions = 0;
+  const service = new VideoGeneration(db, {
+    ...deps,
+    catalog: {
+      resolve: () => {
+        throw new Error("unexpected API lookup");
+      },
+    },
+    web: {
+      account: (id) => (loggedIn && id === "one" ? "Studio" : undefined),
+      async run(id, action, _signal, record) {
+        expect(id).toBe("one");
+        if ("taskId" in action) throw new Error("unexpected resume");
+        action.recheck();
+        expect(action.input.prompt).toBe("Generate one 10-second video with audio, 9:16, 720p.\nClouds");
+        record("gw_12345678");
+        submissions++;
+        return mp4;
+      },
+    },
+  });
+  const binding = { ...settings, candidateModelId: "gemini-web:one" };
+  expect(service.save(binding)).toMatchObject({
+    providerName: "Studio",
+    apiCompat: "gemini_web",
+    model: "Gemini Web",
+  });
+  const tool = (await service.listTools()).tools[0];
+  expect(tool?.description).toContain("subscription quota");
+  expect(tool?.inputSchema).toMatchObject({
+    properties: {
+      duration: { minimum: 3, maximum: 10 },
+      ratio: { enum: ["16:9", "9:16"] },
+      resolution: { const: "720p" },
+      image_mode: { const: "reference" },
+      input_images: { maxItems: 5 },
+    },
+  });
+  for (const bad of [
+    { duration: 11 },
+    { duration: 2 },
+    { ratio: "adaptive" },
+    { resolution: "1080p" },
+    { generate_audio: false },
+    { image_mode: "frames" },
+    { input_images: Array(6).fill("a.jpg") },
+  ]) {
+    expect(() => normalizeVideo({ prompt: "Clouds", ...bad }, ".", "gemini_web")).toThrow();
+  }
+  const input = { prompt: "Clouds", duration: 10, ratio: "9:16" };
+  const artifact = await service.execute(context, { input }, signal);
+  expect(artifact.mimeType).toBe("video/mp4");
+  expect(approvals[0]?.command).toContain("订阅额度");
+  expect(approvals[0]?.description).toContain("Studio");
+  expect(approvals[0]?.reason).toContain("会话记录");
+  expect(service.pending("t")).toEqual([]);
+  loggedIn = false;
+  expect(service.available("t")).toBe(false);
+  expect(service.settings().unavailableReason).toContain("登录");
+  await expect(service.execute(context, { input }, signal)).rejects.toThrow("登录");
+  expect(submissions).toBe(1);
+  expect(calls).toHaveLength(0);
+});
+
+test("Gemini Web review binds account and approved image bytes, resume is scoped and never submits twice", async () => {
+  const { db, deps, calls, context, settings, root } = await setup();
+  const image =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+  const hash = createHash("sha256").update(image).digest("hex");
+  const file = path.join(root, "input.png");
+  const log: string[] = [];
+  const service = new VideoGeneration(db, {
+    ...deps,
+    web: {
+      account: (id) => id,
+      async run(id, action, _signal, record) {
+        if ("taskId" in action) {
+          log.push("resume-" + action.taskId);
+          return mp4;
+        }
+        log.push(id);
+        expect(action.images[0]?.dataBase64).toBe(image);
+        record("gw_12345678");
+        throw new Error("disconnected");
+      },
+    },
+  });
+  const first = { ...settings, candidateModelId: "gemini-web:one" };
+  const second = { ...settings, candidateModelId: "gemini-web:two" };
+  service.save(first);
+  const review = () =>
+    service.review(context, { prompt: "Clouds", input_images: [file] }, first.candidateModelId, [hash]);
+  const confirm = (reviewId: string) => service.execute(context, { reviewId }, signal, true);
+  const initial = review();
+  expect(initial.endpoint).toBe("https://gemini.google.com/app");
+  expect(initial.input.prompt).toContain("5-second");
+  service.save(second);
+  await expect(confirm(initial.id)).rejects.toThrow("核对");
+  service.save(first);
+  await fs.writeFile(file, Buffer.from(image, "base64"));
+  const changed = review();
+  await fs.appendFile(file, "altered");
+  await expect(confirm(changed.id)).rejects.toThrow("参考图内容已更改");
+  await fs.writeFile(file, Buffer.from(image, "base64"));
+  const approved = review();
+  await expect(confirm(approved.id)).rejects.toThrow("resume_video");
+  await expect(confirm(approved.id)).rejects.toThrow("核对");
+  expect(service.pending("t")).toEqual(["gw_12345678"]);
+  const resume = () => service.execute(context, { taskId: "gw_12345678" }, signal, true);
+  service.save(second);
+  await expect(resume()).rejects.toThrow("没有此待取回");
+  service.save(first);
+  expect((await resume()).mimeType).toBe("video/mp4");
+  expect(service.pending("t")).toEqual([]);
+  expect(log).toEqual(["one", "resume-gw_12345678"]);
+  expect(calls).toHaveLength(0);
+});
