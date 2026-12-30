@@ -26,6 +26,8 @@ test("explicit owner review holds direct native completion without automatic acc
     expect(s.readOwnerReview(item.id,t.id,auth)).toBeUndefined();
     expect(s.hasPendingOwnerReview(item.id,t.id,auth)).toBeTrue();
     expect(s.finishDirectWork(action.id,{threadId:start.threadId,runId:start.runId,answerIds:["actual-final-message"]},auth).businessState).toBe("awaiting_review");
+    expect(s.pendingMainReviewWakes()).toHaveLength(0);
+    expect(s.prepareMainReviewWake({itemId:item.id,topicId:t.id,specRevision:item.specRevision,auth,originalSourceKey:"original"})).toBeUndefined();
     const explicit=s.readOwnerReview(item.id,t.id,auth)!;
     expect(explicit.prompt).toBe(request.prompt);
     const reviewed=s.getCurrentWorkItem(item.id,auth)!;

@@ -1990,8 +1990,7 @@ export class MoriTopicStore {
     return this.transaction(()=>{
       const item=this.getCurrentWorkItem(input.itemId,input.auth);
       if(!item||item.topicId!==input.topicId||item.specRevision!==input.specRevision||item.businessState!=="awaiting_review")return;
-      if((this as MoriTopicStore&{hasPendingOwnerReview?:(itemId:string,topicId:string,auth:TopicAuthority)=>boolean})
-        .hasPendingOwnerReview?.(item.id,item.topicId,input.auth))return;
+      if(this.hasPendingOwnerReview(item.id,item.topicId,input.auth))return;
       const facts=this.readExecutionFacts(item.id,item.topicId,input.auth).filter(f=>!f.superseded&&f.specRevision===item.specRevision)
         .sort((a,b)=>a.executionKey.localeCompare(b.executionKey));
       if(!facts.some(f=>f.state==="succeeded"&&f.receipt!=null)||facts.some(f=>f.state!=="succeeded"&&f.state!=="cancelled"||f.state==="succeeded"&&f.receipt==null))return;
@@ -2031,7 +2030,8 @@ export class MoriTopicStore {
   }
   isMainReviewDue(wake:TopicMainReviewWake):boolean{
     const item=this.getCurrentWorkItem(wake.itemId,wake.auth);
-    if(!item||item.topicId!==wake.topicId||item.specRevision!==wake.specRevision||item.businessState!=="awaiting_review")return false;
+    if(!item||item.topicId!==wake.topicId||item.specRevision!==wake.specRevision||item.businessState!=="awaiting_review"||
+      this.hasPendingOwnerReview(item.id,item.topicId,wake.auth))return false;
     const facts=this.readExecutionFacts(item.id,item.topicId,wake.auth).filter(f=>!f.superseded&&f.specRevision===item.specRevision);
     return facts.some(f=>f.state==="succeeded"&&f.receipt!=null)&&facts.every(f=>f.state==="cancelled"||f.state==="succeeded"&&f.receipt!=null)&&
       canonicalHash(facts.map(f=>f.executionKey).sort())===canonicalHash([...wake.executionKeys].sort());

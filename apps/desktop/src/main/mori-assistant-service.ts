@@ -5201,8 +5201,7 @@ export class MoriAssistantService {
       const source=this.inbox?.get(wake.originalSourceKey);
       if(source&&(source.recalledAt||["cancelled","rejected","unknown"].includes(source.state)))return false;
       const store=this.topicStore!;
-      const explicit=(store as typeof store&{hasPendingOwnerReview?:(itemId:string,topicId:string,auth:TopicAuthority)=>boolean})
-        .hasPendingOwnerReview?.(wake.itemId,wake.topicId,wake.auth);
+      const explicit=store.hasPendingOwnerReview(wake.itemId,wake.topicId,wake.auth);
       return this.settings.enabled&&!this.closed&&!explicit&&store.isMainReviewDue(wake);
     }catch{return false;}
   }
