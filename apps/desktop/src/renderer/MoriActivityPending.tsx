@@ -1,3 +1,4 @@
+import {i18n} from "./i18n";
 import { useCallback,useEffect,useLayoutEffect,useRef,useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle,CheckCircle2,ChevronRight,ClipboardCheck,FileCheck2,Inbox,KeyRound,LoaderCircle,MessageCircle,RefreshCw,ShieldCheck,X } from "lucide-react";
@@ -19,20 +20,20 @@ type PendingRow={key:string;kind:"primary";input:MoriAssistantPendingInput;title
 const stages:Partial<Record<TopicActivityStage,string>>={decision:"待确认",user_review:"待你验收"};
 const natural=(text:string|undefined,fallback="")=>(text??"").replace(/\b(?:RC-\d+|W-\d{3,}|S-[a-f\d]{12}|(?:thr|topic|scope|wi|job|dispatch|smsg|action|reply|share|lease|prn|principal|iev|batch|exec|out|grant)_[a-f\d-]{12,})\b/gi,"").replace(/^\s*[：:·-]\s*|\s*[：:·-]\s*$/g,"").trim()||fallback;
 const projectName=(path:string|undefined,snapshot:PendingActivityApprovalSnapshot|undefined)=>
-  natural(snapshot?.projects.find(p=>p.projectPath===path)?.displayName ?? path?.split(/[\\/]/).filter(Boolean).at(-1),"未指定项目");
+  natural(snapshot?.projects.find(p=>p.projectPath===path)?.displayName ?? path?.split(/[\\/]/).filter(Boolean).at(-1),ui("未指定项目"));
 function audience(snapshot:PendingActivityApprovalSnapshot|undefined,channelId:string,chatId:string,chatType:string,requester?:string){
-  const channel=natural(snapshot?.channelNames[channelId],"原飞书");
-  const room=natural(snapshot?.chatNames[channelId+":"+chatId],chatType==="direct"?natural(requester,"原私聊"):"原群聊（名称暂不可用）");
+  const channel=natural(snapshot?.channelNames[channelId],ui("原飞书"));
+  const room=natural(snapshot?.chatNames[channelId+":"+chatId],chatType==="direct"?natural(requester,ui("原私聊")):ui("原群聊（名称暂不可用）"));
   return channel+" · "+room;
 }
 function approvalCopy(entry:PendingActivityApproval,snapshot:PendingActivityApprovalSnapshot){
   switch(entry.kind){
-    case "request": return {title:natural(entry.record.title,natural(entry.record.requesterName,"项目需求")),label:"待授权",hint:natural(entry.record.requesterName,"原请求人")+" · "+(entry.record.mode==="execute"?"项目执行":"只读排查"),rank:2};
-    case "draft": return {title:natural(entry.record.promptBrief,"回复草稿").slice(0,90),label:entry.actionable?"待审核回复":"待核对回执",
+    case "request": return {title:natural(entry.record.title,natural(entry.record.requesterName,ui("项目需求"))),label:"待授权",hint:natural(entry.record.requesterName,ui("原请求人"))+" · "+(entry.record.mode==="execute"?ui("项目执行"):ui("只读排查")),rank:2};
+    case "draft": return {title:natural(entry.record.promptBrief,ui("回复草稿")).slice(0,90),label:entry.actionable?"待审核回复":"待核对回执",
       hint:audience(snapshot,entry.record.originChannelId,entry.record.originAddress.chatId,entry.record.originAddress.chatType),rank:entry.actionable?3:5};
-    case "document": return {title:natural(entry.record.title,"飞书文档"),label:"待确认写入",hint:entry.record.mode==="replace"?"覆盖文档":entry.record.mode==="append"?"追加内容":"新建文档",rank:2};
-    case "memory": return {title:natural(entry.record.title,"记忆提议"),label:"待确认记忆",hint:"记忆提议",rank:4};
-    case "share":return {title:natural(entry.record.itemName,"摘要分享"),label:entry.record.state==="ready"?"待确认分享":entry.record.state==="unknown"?"待核对回执":entry.record.state==="ambiguous"?"待澄清":"未能送达",
+    case "document": return {title:natural(entry.record.title,ui("飞书文档")),label:"待确认写入",hint:entry.record.mode==="replace"?ui("覆盖文档"):entry.record.mode==="append"?ui("追加内容"):ui("新建文档"),rank:2};
+    case "memory": return {title:natural(entry.record.title,ui("记忆提议")),label:"待确认记忆",hint:ui("记忆提议"),rank:4};
+    case "share":return {title:natural(entry.record.itemName,ui("摘要分享")),label:entry.record.state==="ready"?"待确认分享":entry.record.state==="unknown"?"待核对回执":entry.record.state==="ambiguous"?"待澄清":"未能送达",
       hint:natural(entry.record.sourceName)+" → "+natural(entry.record.targetName),rank:entry.actionable?2:5};
   }
 }
@@ -41,8 +42,8 @@ function approvalCopy(entry:PendingActivityApproval,snapshot:PendingActivityAppr
  * appear as a user's approval, nor do unknown facts become an authorization. */
 export function buildActivityPendingRows(snapshot:PendingActivityApprovalSnapshot|undefined,input:MoriAssistantPendingInput|undefined,view:TopicSidebarView|undefined):PendingRow[]{
   const rows:PendingRow[]=[];
-  if(input)rows.push({key:"primary:"+input.id,kind:"primary",input,title:natural(input.title,"当前对话待处理"),
-    label:input.kind==="approval"?"待授权":input.kind==="vault_save"?"待确认保存":"待回答",hint:"当前主对话",rank:0});
+  if(input)rows.push({key:"primary:"+input.id,kind:"primary",input,title:natural(input.title,ui("当前对话待处理")),
+    label:input.kind==="approval"?"待授权":input.kind==="vault_save"?"待确认保存":"待回答",hint:ui("当前主对话"),rank:0});
   if(snapshot)for(const entry of snapshot.approvals)rows.push({key:entry.kind+":"+entry.ref,kind:"approval",entry,...approvalCopy(entry,snapshot)});
   for(const topic of view?.topics??[]){
     if(!topic.open)continue;
@@ -54,8 +55,8 @@ export function buildActivityPendingRows(snapshot:PendingActivityApprovalSnapsho
       if(!label||!item.attention||item.attention.kind!==(item.stage==="user_review"?"review":"decision"))continue;
       const target:TopicPending={topicId:topic.id,itemId:item.id,topicTitle:topic.title,title:item.title,stage:item.stage,prompt:natural(item.attention.prompt,"查看需确认内容"),
         ...(local?.threadId?{threadId:local.threadId}:external?.platform?{platform:external.platform}:{})};
-      rows.push({key:"topic:"+topic.id+":"+item.id,kind:"topic",topic:target,title:natural(item.title,"跟进事项"),
-        label,hint:natural(item.attention.prompt,"查看需确认内容")+" · "+natural(topic.title,"原话题")+(external&&!local?" · "+(external.platform==="feishu"?"飞书":"微信"):""),
+      rows.push({key:"topic:"+topic.id+":"+item.id,kind:"topic",topic:target,title:natural(item.title,ui("跟进事项")),
+        label,hint:natural(item.attention.prompt,ui("查看需确认内容"))+" · "+natural(topic.title,ui("原话题"))+(external&&!local?" · "+(external.platform==="feishu"?ui("飞书"):ui("微信")):""),
         rank:item.stage==="decision"?1:3});
     }
   }
@@ -131,7 +132,7 @@ function ApprovalContent({entry,snapshot,stale,busy,onSubmit,notice}:{
   if(entry.kind==="request"){
     const r=entry.record;
     content=<>
-      {context("请求人",natural(r.requesterName,"原请求人"))}
+      {context("请求人",natural(r.requesterName,ui("原请求人")))}
       {context("原会话",audience(snapshot,r.channelId,r.originAddress.chatId,r.originAddress.chatType,r.requesterName))}
       {context("执行范围",r.mode==="execute"?ui("工程执行，需要后续审核结果"):ui("只读排查"))}
       {body("原请求",r.rawMessage)}
@@ -166,7 +167,7 @@ function ApprovalContent({entry,snapshot,stale,busy,onSubmit,notice}:{
       </div>}</>;
   }else if(entry.kind==="document"){
     const r=entry.record;
-    content=<>{context("请求人",natural(snapshot.memberNames[r.requestedByPrincipalId],"原请求人"))}
+    content=<>{context("请求人",natural(snapshot.memberNames[r.requestedByPrincipalId],ui("原请求人")))}
       {context("写入方式",ui(r.mode==="replace"?"覆盖文档":r.mode==="append"?"追加内容":"新建文档"))}
       {context("可见范围",ui(visibility[r.visibilityScope]))}
       {r.targetUrl&&context("原目标文档",r.targetUrl)}
@@ -280,7 +281,7 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
         item.reviewRecovery.state==="no_conclusion"?"已核对一次，但未形成验收结论。可重新核对，不会重做工作。":
         item.reviewRecovery.token?"上次验收回合异常结束。可重新核对已有结果，不会重做工作。":"上次验收结果待核对；原回合状态尚未确认，不会自动重试。"
       )}</p>}
-      {item.nextFollowUpAt&&<p>{ui("下次跟进")} · {new Date(item.nextFollowUpAt).toLocaleString()}</p>}
+      {item.nextFollowUpAt&&<p>{ui("下次跟进")} · {new Date(item.nextFollowUpAt).toLocaleString(i18n.language)}</p>}
       {item.result&&<section className="mori-pending-content"><h4>{ui("实际结果")}</h4><pre>{item.result}</pre></section>}
       {item.files?.length? <details><summary>{ui("关联文件")} ({item.files.length})</summary>{item.files.map((f,i)=><p key={i}>{f}</p>)}</details>:null}
       {item.timeline.length>0&&<details><summary>{ui("进展记录")} ({item.timeline.length})</summary>{item.timeline.map((x,i)=><p key={i}>{x.summary}</p>)}</details>}
@@ -292,7 +293,7 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
         <p>{ui(activityChoiceLabel(selection,topicActionLabels,multi))}{multi&&selection.branchToken?" · "+item.branches?.find(b=>b.token===selection.branchToken)?.title:""}</p>
         {needsText&&<SettingsTextarea rows={3} value={text} disabled={!current||busy} onChange={e=>setText(e.target.value)}/>}
         {selection.action==="move"&&<><SettingsSelect value={destination} disabled={!current||busy} onChange={e=>setDestination(e.target.value)}>
-          <option value="">{ui("选择同一对话中的话题")}</option>{destinations.map(t=><option key={t.id} value={t.id}>{natural(t.title,"话题")}</option>)}
+          <option value="">{ui("选择同一对话中的话题")}</option>{destinations.map(t=><option key={t.id} value={t.id}>{natural(t.title,ui("话题"))}</option>)}
         </SettingsSelect><small>{ui("只更正事项归属。原执行、历史和回复地址保持不变。")}</small></>}
         {selection.action==="stop"&&<small>{ui(selection.stopAllToken?"向当前每个可控制的工作发送停止请求，等待实际终止回执。不取消后续跟进。":"只停止这次工作，不取消后续跟进。已发生的操作不能由停止撤销。")}</small>}
         {selection.action==="waive_review"&&<small>{ui("仅撤销本版本的人工验收要求，之后由助理自行核对真实执行结果；此操作不表示已经验收通过。")}</small>}
@@ -316,7 +317,7 @@ export function MoriActivityItemDialog(props:TopicPending&{assistantId:string;on
 }
 function ActivityItemScope({assistantId,onClose,...row}:TopicPending&{assistantId:string;onClose:()=>void}){
   const [busy,setBusy]=useState(false);
-  return <PendingDialog title={natural(row.title,"事项详情")} busy={busy} onClose={onClose}>
+  return <PendingDialog title={natural(row.title,ui("事项详情"))} busy={busy} onClose={onClose}>
     <TopicPendingContent assistantId={assistantId} row={row} busy={busy} onBusyChange={setBusy}/>
   </PendingDialog>;
 }
@@ -373,8 +374,8 @@ function ActivityPendingScope({assistantId,pendingInput,view,onOpenPrimaryPendin
     try{
       if(!window.eco)throw Error("unavailable");
       const result=await window.eco.moriAssistantResolvePendingActivityApproval(assistantId,command);
-      if(live.current)setNotice(actualResult[result.state]);
-    }catch{if(live.current)setNotice("处理结果未获确认，请查看最新状态，勿重复操作。");}
+      if(live.current)setNotice(ui(actualResult[result.state]));
+    }catch{if(live.current)setNotice(ui("处理结果未获确认，请查看最新状态，勿重复操作。"));}
     finally{inflight.current=false;if(live.current){setBusy(false);await reload();}}
   };
   const selectedApproval=selected?.kind==="approval"?selected.entry:undefined;

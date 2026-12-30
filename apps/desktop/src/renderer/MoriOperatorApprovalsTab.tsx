@@ -1,3 +1,4 @@
+import {i18n} from "./i18n";
 import { TopicShareApprovalPanel } from "./TopicShareApprovalPanel";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { CheckCircle2, ClipboardCheck, LoaderCircle, Send, XCircle } from "lucide-react";
@@ -15,7 +16,7 @@ import {
 } from "./components/SettingsControls";
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -64,8 +65,8 @@ export function MoriOperatorApprovalsTab({
       }, assistantId);
       setNotice(
         action === "reject"
-          ? `已拒绝需求卡 ${resolved.id} 并通知请求方。`
-          : `已批准需求卡 ${resolved.id}，调度任务 ${resolved.dispatchJobId ?? "已创建"}。`,
+          ? moriOperatorUiText("已拒绝需求卡 {{v0}} 并通知请求方。", {v0: resolved.id})
+          : moriOperatorUiText("已批准需求卡 {{v0}}，调度任务 {{v1}}。", {v0: resolved.id, v1: resolved.dispatchJobId ?? moriOperatorUiText("已创建")}),
       );
       await onReload();
     } catch (err) {
@@ -86,7 +87,7 @@ export function MoriOperatorApprovalsTab({
         action,
         ...(action === "send" ? { editedReplyText: text } : {}),
       }, assistantId);
-      setNotice(action === "send" ? `已发送回复草稿（任务 ${jobId}）。` : `已放弃外发草稿（任务 ${jobId}）。`);
+      setNotice(action === "send" ? moriOperatorUiText("已发送回复草稿（任务 {{v0}}）。", {v0: jobId}) : moriOperatorUiText("已放弃外发草稿（任务 {{v0}}）。", {v0: jobId}));
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -155,7 +156,7 @@ export function MoriOperatorApprovalsTab({
                   </strong>
                   <small className="mori-muted">
                     {moriOperatorUiText("目标：")}{job.originChannelId} / {job.originAddress.chatId}
-                    {job.requestCardId ? ` · 需求卡 ${job.requestCardId}` : ""}
+                    {job.requestCardId ? " " + moriOperatorUiText("· 需求卡 {{v0}}", {v0: job.requestCardId}) : ""}
                   </small>
                 </div>
                 <SettingsTextarea
@@ -257,15 +258,15 @@ export function MoriOperatorApprovalsTab({
                         fontWeight: 600,
                       }}
                     >
-                      {meta.label}
+                      {moriOperatorUiText(meta.label)}
                     </span>
                     <span>{card.requesterName}</span>
                     <span className="mori-muted">
-                      · {card.mode === "execute" ? "工程执行 (Worktree)" : "只读排查"}
+                      · {card.mode === "execute" ? moriOperatorUiText("工程执行 (Worktree)") : moriOperatorUiText("只读排查")}
                     </span>
                   </div>
                   <small className="mori-muted">
-                    {new Date(card.createdAt).toLocaleString("zh-CN")}
+                    {new Date(card.createdAt).toLocaleString(i18n.language)}
                   </small>
                 </div>
 

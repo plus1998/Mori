@@ -136,15 +136,15 @@ export function TopicShareApprovalPanel({ assistantId }: { assistantId: string }
       const receipt = await api.moriOperatorApproveAndSendTopicShare(r.candidateId, assistantId);
       setNotice(
         receipt.sent && receipt.state === "sent" && !!receipt.messageId
-          ? "已确认发送"
+          ? ui("已确认发送")
           : receipt.state === "failed"
-            ? "未能送达"
+            ? ui("未能送达")
             : receipt.state === "unknown"
-              ? "发送结果待核对"
-              : "发送已提交，尚未确认送达。",
+              ? ui("发送结果待核对")
+              : ui("发送已提交，尚未确认送达。"),
       );
     } catch {
-      setNotice("分享授权已改变，请重新核对。");
+      setNotice(ui("分享授权已改变，请重新核对。"));
     } finally {
       setReview(undefined);
       setRows(await api.moriOperatorListTopicShareApprovals(assistantId).catch(() => []));

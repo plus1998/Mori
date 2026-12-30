@@ -1,3 +1,4 @@
+import {i18n} from "./i18n";
 import { JevTestPanel } from "./JevTestPanel";
 import { OperatorDispatchEditor } from "./OperatorDispatchEditor";
 import { moriOperatorUiText } from "./mori-ui-copy";
@@ -27,7 +28,7 @@ import {
 import { Switch } from "./components/Switch";
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -100,10 +101,10 @@ export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
               background: outcomeMeta.bg,
             }}
           >
-            {outcomeMeta.label} ({run.gateOutcome})
+            {moriOperatorUiText(outcomeMeta.label)} ({run.gateOutcome})
           </span>
           <span className="mori-muted">
-            {moriOperatorUiText("后端：")}{run.backend === "system_one" ? "SystemOne (校准概率)" : "LLM (JSON 推理)"} · {run.providerId}/{run.modelId}
+            {moriOperatorUiText("后端：")}{run.backend === "system_one" ? moriOperatorUiText("SystemOne (校准概率)") : moriOperatorUiText("LLM (JSON 推理)")} · {run.providerId}/{run.modelId}
           </span>
           {run.isDryRun ? (
             <span
@@ -115,12 +116,12 @@ export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
                 color: "#7c3aed",
               }}
             >
-              Dry-Run
+              {moriOperatorUiText("试运行")}
             </span>
           ) : null}
         </div>
         <small className="mori-muted">
-          v{run.policyRevision} · {run.latencyMs}ms · {new Date(run.createdAt).toLocaleTimeString("zh-CN")}
+          v{run.policyRevision} · {run.latencyMs}ms · {new Date(run.createdAt).toLocaleTimeString(i18n.language)}
         </small>
       </div>
 
@@ -179,17 +180,17 @@ export function TriageRunWhiteboxCard({ run }: { run: TriageRunRecord }) {
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <strong>{moriOperatorUiText("风险与充分度判别（Noul / Bool）")}</strong>
             <ProbBar
-              label={`本地知识足以直答 (${decision.localKnowledgeSufficient ? "是" : "否"})`}
+              label={moriOperatorUiText("本地知识足以直答 ({{v0}})", {v0: decision.localKnowledgeSufficient ? moriOperatorUiText("是") : moriOperatorUiText("否")})}
               value={decision.localKnowledgeSufficientProb}
               highlight={decision.localKnowledgeSufficient}
             />
             <ProbBar
-              label={`需要追问澄清 (${decision.needsClarification ? "是" : "否"})`}
+              label={moriOperatorUiText("需要追问澄清 ({{v0}})", {v0: decision.needsClarification ? moriOperatorUiText("是") : moriOperatorUiText("否")})}
               value={decision.needsClarificationProb}
               highlight={decision.needsClarification}
             />
             <ProbBar
-              label={`提示词注入风险 (${decision.injectionRisk ? "高" : "低"})`}
+              label={moriOperatorUiText("提示词注入风险 ({{v0}})", {v0: decision.injectionRisk ? moriOperatorUiText("高") : moriOperatorUiText("低")})}
               value={decision.injectionRiskProb}
               highlight={decision.injectionRisk}
             />
@@ -343,7 +344,7 @@ export function MoriOperatorPolicyTab({
     try {
       await desktopApi().moriOperatorSavePolicyDraft(bundle, changeNote, assistantId);
       setDirty(false);
-      setNotice("策略草稿已保存（尚未影响线上生效版本）。");
+      setNotice(moriOperatorUiText("策略草稿已保存（尚未影响线上生效版本）。"));
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -364,7 +365,7 @@ export function MoriOperatorPolicyTab({
       }, assistantId);
       setDirty(false);
       setChangeNote("");
-      setNotice(`已热发布策略版本 v${published.revision}，立即生效（无需重启 Mori）。`);
+      setNotice(moriOperatorUiText("已热发布策略版本 v{{v0}}，立即生效（无需重启 Mori）。", {v0: published.revision}));
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -380,7 +381,7 @@ export function MoriOperatorPolicyTab({
     try {
       const published = await desktopApi().moriOperatorRollbackPolicy(rev, assistantId);
       setDirty(false);
-      setNotice(`已回滚并发布策略版本 v${published.revision}。`);
+      setNotice(moriOperatorUiText("已回滚并发布策略版本 v{{v0}}。", {v0: published.revision}));
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -542,7 +543,7 @@ export function MoriOperatorPolicyTab({
             ] as const
           ).map(([key, label]) => (
             <label key={key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <span>{label}</span>
+              <span>{moriOperatorUiText(label)}</span>
               <SettingsInput
                 type="number"
                 step="1"
@@ -637,10 +638,10 @@ export function MoriOperatorPolicyTab({
             }}
           >
             <div>
-              <strong>v{rev.revision}</strong> · <span>{rev.status}</span>
-              {rev.changeNote ? <span className="mori-muted"> — {rev.changeNote}</span> : null}
+              <strong>v{rev.revision}</strong> · <span>{moriOperatorUiText({draft:"草稿",published:"已发布",archived:"已归档"}[rev.status])}</span>
+              {rev.changeNote ? <span className="mori-muted"> — {rev.revision === 1 && rev.changeNote === "系统默认策略" ? moriOperatorUiText("系统默认策略") : rev.changeNote}</span> : null}
               <small className="mori-muted" style={{ marginLeft: 8 }}>
-                {new Date(rev.createdAt).toLocaleString("zh-CN")}
+                {new Date(rev.createdAt).toLocaleString(i18n.language)}
               </small>
             </div>
             {rev.revision !== snapshot.policy.published.revision ? (

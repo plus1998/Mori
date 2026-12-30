@@ -1,3 +1,4 @@
+import {i18n} from "./i18n";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   Activity,
@@ -230,7 +231,7 @@ function ActivityItem({
           ))}
           {item.nextFollowUpAt && (
             <small>
-              {ui("下次跟进")} · {new Date(item.nextFollowUpAt).toLocaleString()}
+              {ui("下次跟进")} · {new Date(item.nextFollowUpAt).toLocaleString(i18n.language)}
             </small>
           )}
           {item.timeline.length > 0 && (
@@ -241,7 +242,7 @@ function ActivityItem({
               <ol className="ma-timeline">
                 {item.timeline.map((e, i) => (
                   <li key={i}>
-                    <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time> {e.summary}
+                    <time dateTime={e.at}>{new Date(e.at).toLocaleString(i18n.language)}</time> {e.summary}
                   </li>
                 ))}
               </ol>

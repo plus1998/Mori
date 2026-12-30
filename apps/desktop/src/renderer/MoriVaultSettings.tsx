@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   Check,
   ChevronDown,
@@ -35,7 +36,7 @@ import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 

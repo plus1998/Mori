@@ -9,7 +9,7 @@ import { Switch } from "./components/Switch";
 import { groupSkillsByPrefix, skillMatchesQuery } from "./mori-skills-groups";
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -129,11 +129,11 @@ export function MoriSkillsSettings({
                     className="mori-toggle mori-skills-group-toggle"
                     title={
                       allChecked
-                        ? `关闭「${groupLabel}」全部 ${group.items.length} 项`
-                        : `启用「${groupLabel}」全部 ${group.items.length} 项`
+                        ? moriOperatorUiText("关闭「{{v0}}」全部 {{v1}} 项", {v0: groupLabel, v1: group.items.length})
+                        : moriOperatorUiText("启用「{{v0}}」全部 {{v1}} 项", {v0: groupLabel, v1: group.items.length})
                     }
                   >
-                    <span>{allChecked ? "全部关闭" : "全部启用"}</span>
+                    <span>{allChecked ? moriOperatorUiText("全部关闭") : moriOperatorUiText("全部启用")}</span>
                     <Switch
                       size="sm"
                       checked={allChecked}
@@ -141,8 +141,8 @@ export function MoriSkillsSettings({
                       onCheckedChange={(next) => toggleMany(groupKeys, next)}
                       aria-label={
                         allChecked
-                          ? `关闭 ${groupLabel} 全部 Skills`
-                          : `启用 ${groupLabel} 全部 Skills`
+                          ? moriOperatorUiText("关闭 {{v0}} 全部 Skills", {v0: groupLabel})
+                          : moriOperatorUiText("启用 {{v0}} 全部 Skills", {v0: groupLabel})
                       }
                     />
                   </label>

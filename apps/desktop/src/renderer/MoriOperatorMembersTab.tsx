@@ -27,7 +27,7 @@ import { ICON_STROKE } from "./icon-metrics";
 type MemberFilter = "all" | "owner" | "external" | "internal" | "guest";
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -61,7 +61,7 @@ function principalDisplayName(principal: PrincipalRecord | undefined, fallback: 
 }
 
 function RoleTag({ role }: { role: PrincipalRole }) {
-  return <span className="mori-op-role-tag">{ROLE_SHORT_LABELS[role]}</span>;
+  return <span className="mori-op-role-tag">{moriOperatorUiText(ROLE_SHORT_LABELS[role])}</span>;
 }
 
 const ID_POPUP_MAX_WIDTH = 300;
@@ -271,7 +271,7 @@ export function MoriOperatorMembersTab({
     try {
       const res = await desktopApi().moriOperatorSyncMembers(defaultChannelId, assistantId);
       setSyncWarnings(res.warnings);
-      showSuccess(`已同步 ${res.syncedCount} 条飞书成员身份记录。`);
+      showSuccess(moriOperatorUiText("已同步 {{v0}} 条飞书成员身份记录。", {v0: res.syncedCount}));
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -289,7 +289,7 @@ export function MoriOperatorMembersTab({
     dismissAppMessage();
     try {
       await desktopApi().moriOperatorUpdatePrincipal({ id, ...patch }, assistantId);
-      showSuccess("成员权限与备注已更新。");
+      showSuccess(moriOperatorUiText("成员权限与备注已更新。"));
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -304,7 +304,7 @@ export function MoriOperatorMembersTab({
     dismissAppMessage();
     try {
       await desktopApi().moriOperatorBindOwnerIdentity({ channelId, platformUserId }, assistantId);
-      showSuccess("已将该飞书身份绑定为主人（owner）账号。");
+      showSuccess(moriOperatorUiText("已将该飞书身份绑定为主人（owner）账号。"));
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -331,7 +331,7 @@ export function MoriOperatorMembersTab({
         },
         assistantId,
       );
-      showSuccess(`已取消「${displayLabel?.trim() || platformUserId}」的主人身份，已恢复为普通成员。`);
+      showSuccess(moriOperatorUiText("已取消「{{v0}}」的主人身份，已恢复为普通成员。", {v0: displayLabel?.trim() || platformUserId}));
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -381,7 +381,7 @@ export function MoriOperatorMembersTab({
             onClick={() => void handleSyncMembers()}
           >
             {syncingMembers ? <LoaderCircle size={14} className="spinning" /> : <RefreshCw size={14} />}
-            <span>{syncingMembers ? "同步中…" : "同步飞书成员"}</span>
+            <span>{syncingMembers ? moriOperatorUiText("同步中…") : moriOperatorUiText("同步飞书成员")}</span>
           </SettingsButton>
           <OperatorHintPopup label={moriOperatorUiText("同步飞书成员说明")} icon={CircleHelp}>
             <p className="mori-op-idinfo-prose">
@@ -428,7 +428,7 @@ export function MoriOperatorMembersTab({
             ? [...new Set(member.identities.map(identity => identity.rawName.trim() || identity.platformUserId))].join("、")
             : isOwner && primaryIdentity
               ? primaryIdentity.rawName.trim() || primaryIdentity.platformUserId
-              : principalDisplayName(member, primaryIdentity?.platformUserId || member.id);
+              : isOwner && member.displayName === "主人" ? moriOperatorUiText("主人") : principalDisplayName(member, primaryIdentity?.platformUserId || member.id);
           const memberIdGroups: OperatorIdGroup[] = [
             { id: member.id, heading: "成员", fields: [{ label: "成员 ID", value: member.id }] },
             ...member.identities.map((ident) => ({
@@ -504,7 +504,7 @@ export function MoriOperatorMembersTab({
                         <div className="mori-op-idinfo-heading">{group.heading}</div>
                         {group.fields.map((field) => (
                           <div key={field.label} className="mori-op-idinfo-field">
-                            <div className="mori-op-idinfo-label">{field.label}</div>
+                            <div className="mori-op-idinfo-label">{moriOperatorUiText(field.label)}</div>
                             <div className="mori-op-idinfo-value">{field.value}</div>
                           </div>
                         ))}
@@ -525,7 +525,7 @@ export function MoriOperatorMembersTab({
                     }
                     title={
                       hasMultipleOwnerIdentities
-                        ? "当前主人绑定了多个平台账号，请在下方逐个取消主人"
+                        ? moriOperatorUiText("当前主人绑定了多个平台账号，请在下方逐个取消主人")
                         : undefined
                     }
                     onChange={(e) => {
@@ -544,7 +544,7 @@ export function MoriOperatorMembersTab({
                   >
                     {PRINCIPAL_ROLES.map((role) => (
                       <option key={role} value={role} disabled={role === "owner" && !isOwner}>
-                        {ROLE_SHORT_LABELS[role]}
+                        {moriOperatorUiText(ROLE_SHORT_LABELS[role])}
                       </option>
                     ))}
                   </SettingsSelect>
@@ -605,17 +605,17 @@ export function MoriOperatorMembersTab({
                           <img
                             className="mori-op-platform-icon"
                             src={PLATFORM_ICONS[ident.platform]}
-                            alt={PLATFORM_LABELS[ident.platform] ?? ident.platform}
+                            alt={moriOperatorUiText(PLATFORM_LABELS[ident.platform] ?? ident.platform)}
                             width={14}
                             height={14}
                           />
                         ) : (
-                          <span>{PLATFORM_LABELS[ident.platform] ?? ident.platform}</span>
+                          <span>{moriOperatorUiText(PLATFORM_LABELS[ident.platform] ?? ident.platform)}</span>
                         )}
                         {ident.sourceChatIds.length > 0 ? (
                           <span
                             className="mori-op-shared-chats"
-                            title={`共同群 ${ident.sourceChatIds.length} 个`}
+                            title={moriOperatorUiText("共同群 {{v0}} 个", {v0: ident.sourceChatIds.length})}
                           >
                             <Users size={12} strokeWidth={ICON_STROKE} />
                             <span className="mori-op-mono">{ident.sourceChatIds.length}</span>
@@ -627,7 +627,7 @@ export function MoriOperatorMembersTab({
                         ) : null}
                         {ident.nameMissingReason ? (
                           <span className="mori-op-identity-warning">
-                            ⚠ {NAME_MISSING_LABELS[ident.nameMissingReason] ?? ident.nameMissingReason}
+                            ⚠ {moriOperatorUiText(NAME_MISSING_LABELS[ident.nameMissingReason] ?? ident.nameMissingReason)}
                           </span>
                         ) : null}
                       </span>

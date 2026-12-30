@@ -43,7 +43,7 @@ import {
 } from "./components/SettingsControls";
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -83,12 +83,12 @@ function notifyChannelLabel(item: AssistantWorkItemRecord): string {
   if (item.notifyChannel === "feishu") {
     const target = item.notifyTarget?.feishu;
     if (target?.chatType === "group" && target.chatName) {
-      return `飞书群 · ${target.chatName}`;
+      return moriOperatorUiText("飞书群 · {{v0}}", {v0: target.chatName});
     }
-    return target?.chatType === "direct" ? "飞书私聊提醒" : "飞书提醒";
+    return target?.chatType === "direct" ? moriOperatorUiText("飞书私聊提醒") : moriOperatorUiText("飞书提醒");
   }
-  if (item.notifyChannel === "wechat") return "微信提醒";
-  return "桌面提醒";
+  if (item.notifyChannel === "wechat") return moriOperatorUiText("微信提醒");
+  return moriOperatorUiText("桌面提醒");
 }
 
 const WAITING_TYPE_LABELS: Record<WorkItemWaitingOnType, string> = {
@@ -138,7 +138,7 @@ function fromDatetimeLocalValue(raw: string): string | null {
   if (!trimmed) return null;
   const date = new Date(trimmed);
   if (Number.isNaN(date.getTime())) {
-    throw new Error("时间格式无效，请重新选择日期与时间。");
+    throw new Error(moriOperatorUiText("时间格式无效，请重新选择日期与时间。"));
   }
   return date.toISOString();
 }
@@ -156,11 +156,11 @@ function formatWaitingDuration(sinceIso?: string, nowMs = Date.now()): string {
   const ms = Date.parse(sinceIso);
   if (!Number.isFinite(ms)) return "";
   const diffMinutes = Math.max(0, Math.floor((nowMs - ms) / 60_000));
-  if (diffMinutes < 60) return diffMinutes <= 1 ? "刚刚开始" : `已等 ${diffMinutes} 分钟`;
+  if (diffMinutes < 60) return diffMinutes <= 1 ? moriOperatorUiText("刚刚开始") : moriOperatorUiText("已等 {{v0}} 分钟", {v0: diffMinutes});
   const hours = Math.floor(diffMinutes / 60);
-  if (hours < 24) return `已等 ${hours} 小时`;
+  if (hours < 24) return moriOperatorUiText("已等 {{v0}} 小时", {v0: hours});
   const days = Math.floor(hours / 24);
-  return `已等 ${days} 天`;
+  return moriOperatorUiText("已等 {{v0}} 天", {v0: days});
 }
 
 function presetFollowUpLocal(kind: "2h" | "tomorrow_morning" | "3d"): string {
@@ -388,7 +388,7 @@ export function MoriOperatorWorkTrackerTab({
         },
         assistantId,
       );
-      setNotice(`已更新 「${saved.title}」。`);
+      setNotice(moriOperatorUiText("已更新 「{{v0}}」。", {v0: saved.title}));
       closeEditor();
       setSelectedId(saved.id);
       await onReload();
@@ -425,7 +425,7 @@ export function MoriOperatorWorkTrackerTab({
       setLogStatus("");
       setLogNextAction("");
       setLogNextFollowUpLocal("");
-      setNotice(`已为 「${res.item.title}」 追加跟进记录。`);
+      setNotice(moriOperatorUiText("已为 「{{v0}}」 追加跟进记录。", {v0: res.item.title}));
       await onReload();
       await loadDetail(res.item.id);
     } catch (err) {
@@ -451,8 +451,8 @@ export function MoriOperatorWorkTrackerTab({
       );
       setNotice(
         nextStatus === "done"
-          ? `已将 「${updated.title}」 标为已完成。`
-          : `已重新打开 「${updated.title}」。`,
+          ? moriOperatorUiText("已将 「{{v0}}」 标为已完成。", {v0: updated.title})
+          : moriOperatorUiText("已重新打开 「{{v0}}」。", {v0: updated.title}),
       );
       await onReload();
       if (selectedId === item.id) {
@@ -481,7 +481,7 @@ export function MoriOperatorWorkTrackerTab({
       if (editingItem?.id === item.id) {
         closeEditor();
       }
-      setNotice(`已删除 「${item.title}」。`);
+      setNotice(moriOperatorUiText("已删除 「{{v0}}」。", {v0: item.title}));
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -501,12 +501,12 @@ export function MoriOperatorWorkTrackerTab({
         assistantId,
       );
       if (!res.triggered) {
-        setNotice(res.reason || "当前没有需要跟进的事项。");
+        setNotice(res.reason || moriOperatorUiText("当前没有需要跟进的事项。"));
       } else {
         setNotice(
           workItemId
-            ? `已触发助理跟进，结果已写入助理对话与跟进记录。`
-            : `已触发助理巡检 ${res.itemIds.length} 项到期事项，可在对话中查看详细汇报。`,
+            ? moriOperatorUiText("已触发助理跟进，结果已写入助理对话与跟进记录。")
+            : moriOperatorUiText("已触发助理巡检 {{v0}} 项到期事项，可在对话中查看详细汇报。", {v0: res.itemIds.length}),
         );
       }
       await onReload();
@@ -523,7 +523,7 @@ export function MoriOperatorWorkTrackerTab({
     const memberLabel = item.waitingOnPrincipalId ? memberNameMap.get(item.waitingOnPrincipalId) : "";
     const target = item.waitingOnLabel || memberLabel;
     if (!target && item.waitingOnType === "none") return "";
-    const base = target || WAITING_TYPE_LABELS[item.waitingOnType];
+    const base = target || moriOperatorUiText(WAITING_TYPE_LABELS[item.waitingOnType]);
     const duration = formatWaitingDuration(item.waitingSince, nowMs);
     return duration ? `${base}（${duration}）` : base;
   };
@@ -565,7 +565,7 @@ export function MoriOperatorWorkTrackerTab({
             onClick={() => void handleTriggerFollowUp()}
           >
             {sweeping ? <LoaderCircle size={13} className="spinning" /> : <BellRing size={13} />}
-            <span>{counts.due > 0 ? `立即巡检到期项 (${counts.due})` : "暂无到期项"}</span>
+            <span>{counts.due > 0 ? moriOperatorUiText("立即巡检到期项 ({{v0}})", {v0: counts.due}) : moriOperatorUiText("暂无到期项")}</span>
           </SettingsButton>
         </div>
       </div>
@@ -581,8 +581,7 @@ export function MoriOperatorWorkTrackerTab({
       {editorOpen && editingItem ? (
         <div className="mori-mem-editor">
           <div className="mori-mem-editor-head">
-            <strong>
-              编辑 「{editingItem.title}」
+            <strong>{moriOperatorUiText("编辑 {{v0}}", {v0:editingItem.title})}
             </strong>
             <SettingsButton variant="ghost" type="button" onClick={closeEditor}>
               <X size={13} />
@@ -591,13 +590,13 @@ export function MoriOperatorWorkTrackerTab({
           </div>
 
           <div className="mori-mem-field">
-            <span className="mori-mem-field-label">{kind === "goal" ? "大目标标题" : "在做什么（标题）"}</span>
+            <span className="mori-mem-field-label">{kind === "goal" ? moriOperatorUiText("大目标标题") : moriOperatorUiText("在做什么（标题）")}</span>
             <SettingsInput
               value={title}
               placeholder={
                 kind === "goal"
-                  ? "例如：Q4 客户端 v2.0 顺利发布上线"
-                  : "例如：跟进张三确认登录页视觉稿与排期"
+                  ? moriOperatorUiText("例如：Q4 客户端 v2.0 顺利发布上线")
+                  : moriOperatorUiText("例如：跟进张三确认登录页视觉稿与排期")
               }
               onChange={(e) => setTitle(e.target.value)}
               autoFocus
@@ -617,7 +616,7 @@ export function MoriOperatorWorkTrackerTab({
               >
                 {WORK_ITEM_KINDS.map((k) => (
                   <option key={k} value={k}>
-                    {k === "goal" ? "大目标" : "具体事项"}
+                    {k === "goal" ? moriOperatorUiText("大目标") : moriOperatorUiText("具体事项")}
                   </option>
                 ))}
               </SettingsSelect>
@@ -647,7 +646,7 @@ export function MoriOperatorWorkTrackerTab({
               >
                 {WORK_ITEM_STATUSES.map((s) => (
                   <option key={s} value={s}>
-                    {STATUS_META[s].label}
+                    {moriOperatorUiText(STATUS_META[s].label)}
                   </option>
                 ))}
               </SettingsSelect>
@@ -661,7 +660,7 @@ export function MoriOperatorWorkTrackerTab({
               >
                 {WORK_ITEM_PRIORITIES.map((p) => (
                   <option key={p} value={p}>
-                    {PRIORITY_META[p].label}
+                    {moriOperatorUiText(PRIORITY_META[p].label)}
                   </option>
                 ))}
               </SettingsSelect>
@@ -691,7 +690,7 @@ export function MoriOperatorWorkTrackerTab({
               >
                 {WORK_ITEM_WAITING_ON_TYPES.map((w) => (
                   <option key={w} value={w}>
-                    {WAITING_TYPE_LABELS[w]}
+                    {moriOperatorUiText(WAITING_TYPE_LABELS[w])}
                   </option>
                 ))}
               </SettingsSelect>
@@ -801,7 +800,7 @@ export function MoriOperatorWorkTrackerTab({
               >
                 {WORK_ITEM_FOLLOW_UP_POLICIES.map((p) => (
                   <option key={p} value={p}>
-                    {POLICY_LABELS[p]}
+                    {moriOperatorUiText(POLICY_LABELS[p])}
                   </option>
                 ))}
               </SettingsSelect>
@@ -859,7 +858,7 @@ export function MoriOperatorWorkTrackerTab({
                 onClick={() => setView(chip.id)}
               >
                 <span style={chip.alert && !active ? { color: "#dc2626", fontWeight: 600 } : undefined}>
-                  {chip.label}
+                  {moriOperatorUiText(chip.label)}
                 </span>
                 <small style={{ opacity: 0.78, fontVariantNumeric: "tabular-nums" }}>({chip.count})</small>
               </SettingsButton>
@@ -896,7 +895,7 @@ export function MoriOperatorWorkTrackerTab({
               <p style={{ margin: 0, fontSize: 13 }}>
                 {allItems.length === 0
                   ? moriOperatorUiText("还没有历史跟进记录。直接在对话里告诉助理要做什么，进度会显示在对应的话题里。")
-                  : "当前筛选条件下没有匹配的跟进事项。"}
+                  : moriOperatorUiText("当前筛选条件下没有匹配的跟进事项。")}
               </p>
             </div>
           ) : (
@@ -947,14 +946,14 @@ export function MoriOperatorWorkTrackerTab({
                         className="mori-mem-pill"
                         style={{ color: statusMeta.color, background: statusMeta.bg }}
                       >
-                        {statusMeta.label}
+                        {moriOperatorUiText(statusMeta.label)}
                       </span>
                       {item.priority !== "normal" ? (
                         <span
                           className="mori-mem-pill"
                           style={{ color: priorityMeta.color, background: priorityMeta.bg }}
                         >
-                          {priorityMeta.label}
+                          {moriOperatorUiText(priorityMeta.label)}
                         </span>
                       ) : null}
                       {due ? (
@@ -993,7 +992,7 @@ export function MoriOperatorWorkTrackerTab({
                         type="button"
                         variant="ghost"
                         disabled={busy}
-                        title={closed ? "重新打开" : "标为已完成"}
+                        title={closed ? moriOperatorUiText("重新打开") : moriOperatorUiText("标为已完成")}
                         onClick={() => void handleToggleDone(item)}
                       >
                         {closed ? <RotateCcw size={12} /> : <CheckCircle2 size={12} />}
@@ -1057,7 +1056,7 @@ export function MoriOperatorWorkTrackerTab({
                       </span>
                     ) : null}
                     <span className="mori-mem-pill">
-                      {POLICY_LABELS[item.followUpPolicy]}
+                      {moriOperatorUiText(POLICY_LABELS[item.followUpPolicy])}
                       {item.followUpPolicy === "auto_nudge" ? ` (${item.nudgeCount}/${item.maxNudges})` : ""}
                     </span>
                     <span className="mori-mem-pill">{notifyChannelLabel(item)}</span>
@@ -1094,7 +1093,7 @@ export function MoriOperatorWorkTrackerTab({
           <div className="mori-mem-editor" style={{ gap: 10, position: "sticky", top: 0 }}>
             <div className="mori-mem-editor-head">
               <strong>
-                {detail ? `${detail.item.title} · 跟进详情与记录` : "正在加载详情…"}
+                {detail ? moriOperatorUiText("{{v0}} · 跟进详情与记录", {v0: detail.item.title}) : moriOperatorUiText("正在加载详情…")}
               </strong>
               <SettingsButton
                 type="button"
@@ -1188,7 +1187,7 @@ export function MoriOperatorWorkTrackerTab({
                               background: STATUS_META[child.status].bg,
                             }}
                           >
-                            {STATUS_META[child.status].label}
+                            {moriOperatorUiText(STATUS_META[child.status].label)}
                           </span>
                         </button>
                       ))
@@ -1227,7 +1226,7 @@ export function MoriOperatorWorkTrackerTab({
                     >
                       {WORK_ITEM_LOG_EVENT_TYPES.map((t) => (
                         <option key={t} value={t}>
-                          {LOG_EVENT_LABELS[t]}
+                          {moriOperatorUiText(LOG_EVENT_LABELS[t])}
                         </option>
                       ))}
                     </SettingsSelect>
@@ -1235,10 +1234,10 @@ export function MoriOperatorWorkTrackerTab({
                       value={logStatus}
                       onChange={(e) => setLogStatus(e.target.value as WorkItemStatus | "")}
                     >
-                      <option value="">{moriOperatorUiText("保持当前状态（")}{STATUS_META[detail.item.status].label}）</option>
+                      <option value="">{moriOperatorUiText("保持当前状态（")}{moriOperatorUiText(STATUS_META[detail.item.status].label)}）</option>
                       {WORK_ITEM_STATUSES.map((s) => (
                         <option key={s} value={s}>
-                          {moriOperatorUiText("改状态 →")} {STATUS_META[s].label}
+                          {moriOperatorUiText("改状态 →")} {moriOperatorUiText(STATUS_META[s].label)}
                         </option>
                       ))}
                     </SettingsSelect>
@@ -1310,7 +1309,7 @@ export function MoriOperatorWorkTrackerTab({
                             }}
                           >
                             <span>
-                              {LOG_ACTOR_LABELS[log.actor] ?? log.actor} · {LOG_EVENT_LABELS[log.eventType]}
+                              {moriOperatorUiText(LOG_ACTOR_LABELS[log.actor] ?? log.actor)} · {moriOperatorUiText(LOG_EVENT_LABELS[log.eventType])}
                             </span>
                             <span>{formatShortTime(log.createdAt)}</span>
                           </div>

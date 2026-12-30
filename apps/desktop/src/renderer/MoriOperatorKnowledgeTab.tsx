@@ -1,3 +1,4 @@
+import {i18n} from "./i18n";
 import {
   AlertTriangle,
   ArrowUp,
@@ -61,7 +62,7 @@ const icons = { owner_only: LockKeyhole, project_shared: Users, external_safe: G
 function documentDate(timestamp: string) {
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleDateString(i18n.language, {
     ...(date.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}),
     month: "short",
     day: "numeric",
@@ -593,7 +594,7 @@ function DocumentList({
                   {t(visibilityNames[doc.visibilityScope])}
                 </span>
               )}
-              <time dateTime={doc.updatedAt} title={new Date(doc.updatedAt).toLocaleString()}>
+              <time dateTime={doc.updatedAt} title={new Date(doc.updatedAt).toLocaleString(i18n.language)}>
                 {documentDate(doc.updatedAt)}
               </time>
               <ChevronRight size={14} />
@@ -804,7 +805,7 @@ export function KnowledgeDocumentView({
           <div className="mori-kb-section">
             {feishu && (
               <div className="mori-kb-muted">
-                {doc.sourceUrl} · {new Date(doc.syncedAt).toLocaleString()}
+                {doc.sourceUrl} · {new Date(doc.syncedAt).toLocaleString(i18n.language)}
               </div>
             )}
             <div className="mori-kb-muted">{doc.localMarkdownPath}</div>

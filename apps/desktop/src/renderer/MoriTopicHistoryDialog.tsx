@@ -12,7 +12,7 @@ import { moriOperatorUiText } from "./mori-ui-copy";
 export function MoriTopicHistoryDialog({assistantId,session,floating=false,onClose}:{
   assistantId:string;session:TopicSidebarSession;floating?:boolean;onClose:()=>void;
 }) {
-  const {t}=useTranslation();
+  const {t,i18n}=useTranslation();
   const dialog=useRef<HTMLDialogElement>(null),scroll=useRef<HTMLDivElement>(null);
   const [history,setHistory]=useState<TopicSidebarHistory>();
   const [error,setError]=useState(false),[loading,setLoading]=useState(true),[opening,setOpening]=useState(false);
@@ -24,7 +24,7 @@ export function MoriTopicHistoryDialog({assistantId,session,floating=false,onClo
     // Pet history is strictly a desktop thread; reuse its existing trusted
     // read-only tray snapshot and never mutate the main conversation.
     const next=await window.eco.moriTraySnapshot(assistantId,session.threadId,cursor);
-    if(next.currentThreadId!==session.threadId)throw Error("会话已改变");
+    if(next.currentThreadId!==session.threadId)throw Error(moriOperatorUiText("会话已改变"));
     return {session,messages:next.messages.flatMap(m=>m.isDeleted||m.role!=="user"&&!(m.role==="assistant"&&(m.channel==="answer"||m.channel==="commentary"))?[]:
       [{key:m.messageId,role:m.role as "user"|"assistant",body:m.body,...(m.occurredAt?{at:m.occurredAt}:{}),...(m.attachments?.length?{attachmentCount:m.attachments.length}:{})}]),
       ...(next.messageCursor?{olderCursor:next.messageCursor}:{})};
@@ -73,7 +73,7 @@ export function MoriTopicHistoryDialog({assistantId,session,floating=false,onClo
         {t("moriSidebar.olderHistory")}</SettingsButton>:null}
       {history?.messages.map(m=><article className={"mori-topic-history-message is-"+m.role} key={m.key}>
         <header><strong>{m.source||t(m.role==="user"?"moriSidebar.historyUser":"moriSidebar.historyAssistant")}</strong>
-          {m.at?<time>{new Date(m.at).toLocaleString()}</time>:null}</header>
+          {m.at?<time>{new Date(m.at).toLocaleString(i18n.language)}</time>:null}</header>
         <MarkdownContent text={m.body} userPrompt={m.role==="user"}/>
         {m.attachmentCount?<small>{t("moriSidebar.historyAttachments",{count:m.attachmentCount})}</small>:null}
       </article>)}

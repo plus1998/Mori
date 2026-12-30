@@ -1,3 +1,4 @@
+import {i18n} from "./i18n";
 import { useCallback,useEffect,useLayoutEffect,useRef,useState } from "react";
 import {createPortal} from "react-dom";
 import { AlertCircle,CalendarClock,ChevronRight,Clock3,History,LoaderCircle,RefreshCw,X } from "lucide-react";
@@ -15,7 +16,7 @@ const key=(r:MoriFollowUpRow)=>r.kind+":"+r.id;
 const source=(r:MoriFollowUpRow)=>(r.kind==="legacy"?ui("历史跟进"):r.sourceTitle)+(r.platform==="feishu"?" · "+ui("飞书"):r.platform==="wechat"?" · "+ui("微信"):"");
 const state=(value:string)=>value.split(" · ").map(part=>ui(part)).join(" · ");
 function time(value?:string){
-  return value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString(undefined,{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}):"";
+  return value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString(i18n.language,{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}):"";
 }
 export function FollowUpList({rows,onOpen}:{rows:MoriFollowUpRow[];onOpen:(row:MoriFollowUpRow)=>void}){
   const [history,setHistory]=useState(false);
@@ -73,8 +74,8 @@ function FollowUpDialog({assistantId,initial,current,onClose,onChanged,onOpenIte
     <div className="mori-pending-dialog-body">
       <div className="mori-pending-context"><small>{ui("原来源")}</small><span>{source(row)}</span></div>
       <p><strong>{state(row.status)}</strong></p>
-      {row.nextAt&&<p>{ui("下次跟进")} · {new Date(row.nextAt).toLocaleString()}</p>}
-      {row.lastAt&&<p>{ui("上次跟进")} · {new Date(row.lastAt).toLocaleString()}</p>}
+      {row.nextAt&&<p>{ui("下次跟进")} · {new Date(row.nextAt).toLocaleString(i18n.language)}</p>}
+      {row.lastAt&&<p>{ui("上次跟进")} · {new Date(row.lastAt).toLocaleString(i18n.language)}</p>}
       {row.objective&&<section className="mori-pending-content"><h4>{ui("跟进内容")}</h4><pre>{row.objective}</pre></section>}
       {row.summary&&<section className="mori-pending-content"><h4>{ui("实际进展")}</h4><p>{row.summary}</p></section>}
       {row.platform!=="desktop"&&<p className="mori-pending-warning">{ui(row.platform==="feishu"?"请在原飞书会话处理后续安排。":"请在原微信会话处理后续安排。")}</p>}

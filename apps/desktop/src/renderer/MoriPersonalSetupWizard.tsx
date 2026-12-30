@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   AlertTriangle,
@@ -78,7 +79,7 @@ const FEISHU_STATUS_LABELS: Record<string, string> = {
 };
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -119,6 +120,7 @@ export function MoriPersonalSetupWizard({
   onOpenModelProviders,
   onOpenKnowledge,
 }: MoriPersonalSetupWizardProps) {
+  const { i18n: uiLocale } = useTranslation();
   // Never display a work assistant's snapshot inside the Personal setup wizard
   const assistantSnapshot =
     rawAssistantSnapshot &&
@@ -127,8 +129,8 @@ export function MoriPersonalSetupWizard({
       ? undefined
       : rawAssistantSnapshot;
   const readiness = useMemo(
-    () => evaluatePersonalSetupReadiness(assistantSnapshot, operatorSnapshot),
-    [assistantSnapshot, operatorSnapshot],
+    () => evaluatePersonalSetupReadiness(assistantSnapshot, operatorSnapshot, moriOperatorUiText),
+    [assistantSnapshot, operatorSnapshot, uiLocale.language],
   );
 
   const [step, setStep] = useState<PersonalSetupStepId>(
@@ -233,7 +235,7 @@ export function MoriPersonalSetupWizard({
   const validateAssistantModel = useCallback(
     (candidate: MoriAssistantSettings): string | null => {
       if (!assistantSnapshot) return "个人助理配置尚未加载完成，请稍后重试。";
-      if (agentOptions.invalid) return "请确认所选 Agent 的账号、模型和供应商设置。";
+      if (agentOptions.invalid) return moriOperatorUiText("请确认所选 Agent 的账号、模型和供应商设置。");
       if (!agentOptions.needsModelSettings) return null;
       const isCustom = candidate.modelSource === "custom";
       const selectedProvider = assistantSnapshot.customProviders.find(
@@ -241,7 +243,7 @@ export function MoriPersonalSetupWizard({
       );
       if (!isCustom) {
         if (candidate.accountIds.length === 0) {
-          return "请至少勾选 1 个 ChatGPT 账号，或切换为「自定义模型服务商」。";
+          return moriOperatorUiText("请至少勾选 1 个 ChatGPT 账号，或切换为「自定义模型服务商」。");
         }
         const hasUnavailable = candidate.accountIds.some(
           (id) => !assistantSnapshot.accounts.some((acc) => acc.id === id),
@@ -250,10 +252,10 @@ export function MoriPersonalSetupWizard({
           return "所选 ChatGPT 账号中存在不可用账号，请取消勾选并重新选择。";
         }
       } else if (!selectedProvider) {
-        return "请选择一个已启用的自定义模型服务商，或前往「模型服务商设置」添加。";
+        return moriOperatorUiText("请选择一个已启用的自定义模型服务商，或前往「模型服务商设置」添加。");
       }
       if (!candidate.model.trim()) {
-        return "请为个人助理选择或填写模型 ID。";
+        return moriOperatorUiText("请为个人助理选择或填写模型 ID。");
       }
       return null;
     },
@@ -263,7 +265,7 @@ export function MoriPersonalSetupWizard({
   // --- Step 1 Save ---
   const handleSaveStep1 = async () => {
     if (!asstForm || !assistantSnapshot) {
-      setError("个人助理配置尚未加载完成，请稍后重试。");
+      setError(moriOperatorUiText("个人助理配置尚未加载完成，请稍后重试。"));
       return;
     }
     const effectiveAsst: MoriAssistantSettings = {
@@ -305,7 +307,7 @@ export function MoriPersonalSetupWizard({
   // --- Step 2 WeChat Actions ---
   const handleBindWechat = async () => {
     if (!asstForm || !assistantSnapshot) {
-      setError("个人助理配置尚未加载完成，请稍后重试。");
+      setError(moriOperatorUiText("个人助理配置尚未加载完成，请稍后重试。"));
       return;
     }
     const effectiveAsst: MoriAssistantSettings = {
@@ -315,7 +317,7 @@ export function MoriPersonalSetupWizard({
     };
     const modelErr = validateAssistantModel(effectiveAsst);
     if (modelErr) {
-      setError(`请先在第 1 步完成模型配置：${modelErr}`);
+      setError(moriOperatorUiText("请先在第 1 步完成模型配置：{{v0}}", {v0: modelErr}));
       return;
     }
 
@@ -329,7 +331,7 @@ export function MoriPersonalSetupWizard({
       }
       await desktopApi().moriAssistantBindWechat();
       await onReloadAll();
-      setNotice("微信登录二维码已刷新，请使用个人微信扫一扫确认连接。");
+      setNotice(moriOperatorUiText("微信登录二维码已刷新，请使用个人微信扫一扫确认连接。"));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -343,7 +345,7 @@ export function MoriPersonalSetupWizard({
     try {
       await desktopApi().moriAssistantDisconnectWechat();
       await onReloadAll();
-      setNotice("已断开个人微信连接。");
+      setNotice(moriOperatorUiText("已断开个人微信连接。"));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -381,16 +383,16 @@ export function MoriPersonalSetupWizard({
 
   const handleSaveAndConnectPersonalFeishu = async () => {
     if (operatorSnapshot && !operatorSnapshot.secretStorageAvailable) {
-      setError("当前系统安全加密存储不可用，Mori 拒绝明文保存飞书 App Secret。");
+      setError(moriOperatorUiText("当前系统安全加密存储不可用，Mori 拒绝明文保存飞书 App Secret。"));
       return;
     }
     const trimmedAppId = feishuForm.appId.trim();
     if (!trimmedAppId) {
-      setError("请填写个人飞书应用的 App ID（不能与任何工作助理共用同一个 App ID）。");
+      setError(moriOperatorUiText("请填写个人飞书应用的 App ID（不能与任何工作助理共用同一个 App ID）。"));
       return;
     }
     if (!hasSavedFeishuSecret && !feishuAppSecret.trim()) {
-      setError("请填写个人飞书应用的 App Secret。");
+      setError(moriOperatorUiText("请填写个人飞书应用的 App Secret。"));
       return;
     }
 
@@ -426,7 +428,7 @@ export function MoriPersonalSetupWizard({
         );
       }
       await onReloadAll();
-      setNotice("个人飞书已保存并启动连接（仅回复本人私聊）。请在下方同步成员并绑定你的账号。");
+      setNotice(moriOperatorUiText("个人飞书已保存并启动连接（仅回复本人私聊）。请在下方同步成员并绑定你的账号。"));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -442,7 +444,7 @@ export function MoriPersonalSetupWizard({
         PERSONAL_FEISHU_CHANNEL_ID,
         PERSONAL_ASSISTANT_ID,
       );
-      setNotice(`已同步 ${res.syncedCount} 条个人飞书成员记录。`);
+      setNotice(moriOperatorUiText("已同步 {{v0}} 条个人飞书成员记录。", {v0: res.syncedCount}));
       await onReloadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -459,7 +461,7 @@ export function MoriPersonalSetupWizard({
         { channelId: targetChannelId, platformUserId },
         PERSONAL_ASSISTANT_ID,
       );
-      setNotice("已绑定你的飞书账号，现在可以直接在飞书私聊个人助理了。");
+      setNotice(moriOperatorUiText("已绑定你的飞书账号，现在可以直接在飞书私聊个人助理了。"));
       await onReloadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -623,7 +625,7 @@ export function MoriPersonalSetupWizard({
                 </span>
                 <span className="mori-op-wizard-step-copy">
                   <strong>{item.title}</strong>
-                  <small>{item.status === "done" ? "已完成" : item.subtitle}</small>
+                  <small>{item.status === "done" ? moriOperatorUiText("已完成") : item.subtitle}</small>
                 </span>
               </button>
             );
@@ -663,7 +665,7 @@ export function MoriPersonalSetupWizard({
                             : "fail"
                         }
                       >
-                        {asstForm?.enabled ? "已开启" : "未开启"}
+                        {asstForm?.enabled ? moriOperatorUiText("已开启") : moriOperatorUiText("未开启")}
                       </span>
                     </div>
                     <p className="mori-muted mori-op-wizard-card-desc">
@@ -858,17 +860,17 @@ export function MoriPersonalSetupWizard({
                                       <span>
                                         <strong>{account.name}</strong>
                                         <small>
-                                          {account.email ?? (account.isLoggedIn ? "已登录" : "需要登录")}
+                                          {account.email ?? (account.isLoggedIn ? moriOperatorUiText("已登录") : moriOperatorUiText("需要登录"))}
                                         </small>
                                       </span>
                                       <span className="mori-account-meta">
                                         {quota
-                                          ? `已用 ${Math.round(quota.usedPercent)}%`
+                                          ? moriOperatorUiText("已用 {{v0}}%", {v0: Math.round(quota.usedPercent)})
                                           : account.isLoggedIn
-                                            ? "已登录"
-                                            : "需要登录"}
+                                            ? moriOperatorUiText("已登录")
+                                            : moriOperatorUiText("需要登录")}
                                         {idx >= 0 ? (
-                                          <small>{idx === 0 ? "首选账号" : `备用 ${idx}`}</small>
+                                          <small>{idx === 0 ? moriOperatorUiText("首选账号") : moriOperatorUiText("备用 {{v0}}", {v0: idx})}</small>
                                         ) : null}
                                       </span>
                                     </label>
@@ -1010,7 +1012,7 @@ export function MoriPersonalSetupWizard({
                         {
                           {
                             connected: "已连接",
-                            waiting: "等待扫码",
+                            waiting: moriOperatorUiText("等待扫码"),
                             disconnected: "未连接",
                             error: "连接异常",
                           }[wechatStatus]
@@ -1041,15 +1043,15 @@ export function MoriPersonalSetupWizard({
                   )}
                   <strong>
                     {wechatStatus === "connected"
-                      ? "个人微信已连接，现在可以随时从微信发消息"
+                      ? moriOperatorUiText("个人微信已连接，现在可以随时从微信发消息")
                       : wechatStatus === "waiting"
-                        ? "请用手机微信扫一扫，确认连接"
-                        : "把个人助理接到微信（可跳过，仅桌面使用）"}
+                        ? moriOperatorUiText("请用手机微信扫一扫，确认连接")
+                        : moriOperatorUiText("把个人助理接到微信（可跳过，仅桌面使用）")}
                   </strong>
                   <p className="mori-muted" style={{ margin: 0, fontSize: 12 }}>
                     {wechatStatus === "connected"
-                      ? "保持桌面端运行、电脑唤醒并联网即可随时收发。"
-                      : "点击下方按钮会自动启用微信直连并生成登录二维码。"}
+                      ? moriOperatorUiText("保持桌面端运行、电脑唤醒并联网即可随时收发。")
+                      : moriOperatorUiText("点击下方按钮会自动启用微信直连并生成登录二维码。")}
                   </p>
                   <div className="mori-settings-actions" style={{ marginTop: 6 }}>
                     <SettingsButton
@@ -1061,10 +1063,10 @@ export function MoriPersonalSetupWizard({
                       {wechatBusy ? <LoaderCircle size={14} className="spinning" /> : <MessageCircle size={14} />}
                       <span>
                         {wechatStatus === "connected"
-                          ? "重新扫码连接"
+                          ? moriOperatorUiText("重新扫码连接")
                           : wechatStatus === "waiting"
-                            ? "刷新二维码"
-                            : "启用并生成二维码"}
+                            ? moriOperatorUiText("刷新二维码")
+                            : moriOperatorUiText("启用并生成二维码")}
                       </span>
                     </SettingsButton>
                     {wechatStatus !== "disconnected" ? (
@@ -1107,9 +1109,9 @@ export function MoriPersonalSetupWizard({
                     >
                       {feishuStatus === "connected"
                         ? ownerFeishuIdentities.length > 0
-                          ? "已就绪"
-                          : "待绑定本人"
-                        : FEISHU_STATUS_LABELS[feishuStatus] ?? "未配置"}
+                          ? moriOperatorUiText("已就绪")
+                          : moriOperatorUiText("待绑定本人")
+                        : moriOperatorUiText(FEISHU_STATUS_LABELS[feishuStatus] ?? "未配置")}
                     </span>
                   </span>
                   <a
@@ -1176,7 +1178,7 @@ export function MoriPersonalSetupWizard({
                           autoComplete="off"
                           value={feishuAppSecret}
                           disabled={feishuBusy}
-                          placeholder={hasSavedFeishuSecret ? "已加密保存，留空保持不变" : "请输入 App Secret"}
+                          placeholder={hasSavedFeishuSecret ? moriOperatorUiText("已加密保存，留空保持不变") : moriOperatorUiText("请输入 App Secret")}
                           onChange={(e) => {
                             setFeishuAppSecret(e.target.value);
                             setFeishuTestResult(null);
@@ -1213,7 +1215,7 @@ export function MoriPersonalSetupWizard({
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, color: "var(--op-pass, #16a34a)" }}>
                         <CheckCircle2 size={14} />
                         <span>
-                          {feishuTestResult.botName ? `机器人：${feishuTestResult.botName}` : "连接成功"}
+                          {feishuTestResult.botName ? moriOperatorUiText("机器人：{{v0}}", {v0: feishuTestResult.botName}) : moriOperatorUiText("连接成功")}
                         </span>
                       </span>
                     ) : null}
@@ -1515,7 +1517,7 @@ export function MoriPersonalSetupWizard({
                 onClick={() => void handleSaveStep1()}
               >
                 {busy ? <LoaderCircle size={14} className="spinning" /> : null}
-                <span>{asstForm?.enabled ? "保存，下一步" : "启用个人助理，下一步"}</span>
+                <span>{asstForm?.enabled ? moriOperatorUiText("保存，下一步") : moriOperatorUiText("启用个人助理，下一步")}</span>
                 <ArrowRight size={14} />
               </SettingsButton>
             ) : null}

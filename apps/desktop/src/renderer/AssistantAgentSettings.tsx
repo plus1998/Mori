@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   cloneRecommendedAccountPolicy,
   DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
@@ -12,7 +13,7 @@ import { SettingsSelect } from "./components/SettingsControls";
 import "./assistant-topic-activity.css";
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -41,7 +42,7 @@ export function useAssistantAgentSettings(settings?: MoriAssistantSettings) {
           (a) => a.id === settings.grokAccountId && a.enabled && a.updatedAt === settings.grokVersion,
         )
       )
-        throw new Error("Grok 账号已变更，请重新选择。");
+        throw new Error(moriOperatorUiText("Grok 账号已变更，请重新选择。"));
       const models = await desktopApi().listGrokModels(settings.grokAccountId);
       if (live) setGrokModels(models);
     })().catch((error) => {
@@ -64,7 +65,7 @@ export function useAssistantAgentSettings(settings?: MoriAssistantSettings) {
       if (!live) return;
       const connected = accounts.filter((a) => a.connected && a.loginGeneration);
       setAgyAccounts(connected);
-      if (!connected.length) throw new Error("请先在账号设置中登录 Antigravity。");
+      if (!connected.length) throw new Error(moriOperatorUiText("请先在账号设置中登录 Antigravity。"));
       if (!settings?.agyAccountId) return;
       if (
         !accounts.some(
@@ -72,9 +73,9 @@ export function useAssistantAgentSettings(settings?: MoriAssistantSettings) {
             a.id === settings.agyAccountId && a.connected && a.loginGeneration === settings.agyGeneration,
         )
       )
-        throw new Error("账号已退出或重新登录，请重新选择。");
+        throw new Error(moriOperatorUiText("账号已退出或重新登录，请重新选择。"));
       const catalog = await desktopApi().listAntigravityModels(settings.agyAccountId);
-      if (!catalog.models.length) throw new Error("该 Antigravity 账号没有可用模型。");
+      if (!catalog.models.length) throw new Error(moriOperatorUiText("该 Antigravity 账号没有可用模型。"));
       if (live) setAgyModels(catalog.models);
     })().catch((error) => {
       if (live) setAgyError(String(error));
@@ -133,7 +134,7 @@ export function AssistantAgentSettings({
       <section className="ma-config-section" aria-label={t("moriUi.assistant.mainLabel")}>
         <div className="ma-config-heading">
           <Bot size={17} aria-hidden />
-          <h3>{conversationOwnsRoute?"推荐账号与自动轮换策略":t("moriUi.assistant.main")}</h3>
+          <h3>{conversationOwnsRoute?moriOperatorUiText("推荐账号与自动轮换策略"):t("moriUi.assistant.main")}</h3>
           {!conversationOwnsRoute?<SettingsSelect
             aria-label={t("moriUi.assistant.mainAccountMode")}
             value={settings.accountMode}
@@ -158,7 +159,7 @@ export function AssistantAgentSettings({
             </SettingsSelect>
           )}
         </div>
-        {conversationOwnsRoute && <div className="ma-hint">{t("moriUi.assistant.chooseRouteInChat")} 推荐策略仅在对话中选择“推荐”时生效。</div>}
+        {conversationOwnsRoute && <div className="ma-hint">{t("moriUi.assistant.chooseRouteInChat")}{moriOperatorUiText("推荐策略仅在对话中选择“推荐”时生效。")}</div>}
         {(conversationOwnsRoute || settings.accountMode === "recommended") && (
           <RecommendedAccountsEditor
             value={settings.recommendedAccounts ?? DEFAULT_RECOMMENDED_ACCOUNT_POLICY}
@@ -257,8 +258,8 @@ export function AssistantAgentSettings({
         {needsSdk && !conversationOwnsRoute && (
           <div className="ma-hint" role={settings.modelSource !== "custom" ? "alert" : undefined}>
             {settings.modelSource !== "custom"
-              ? "请将下方模型来源改为自定义供应商。"
-              : "Pi 和 Claude Code 仅支持文字，使用下方的自定义供应商。"}
+              ? moriOperatorUiText("请将下方模型来源改为自定义供应商。")
+              : moriOperatorUiText("Pi 和 Claude Code 仅支持文字，使用下方的自定义供应商。")}
           </div>
         )}
       </section>

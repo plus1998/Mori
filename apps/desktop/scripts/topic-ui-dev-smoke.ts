@@ -1,3 +1,4 @@
+import {runAssistantBilingualScenario} from "./topic-assistant-bilingual-dev-scenario";
 /**
  * Real isolated macOS Electron app, not a mock renderer. Run with Bun after build:main + build:preload.
  * Default: isolated seeded card/restart checks. --native-rounds: empty database + real composer/IPC/bus
@@ -52,7 +53,8 @@ await Promise.all(
 const projectOrigin = process.argv.includes("--project-origin");
 const dockOverlap = process.argv.includes("--dock-overlap");
 const modelComposer=process.argv.includes("--composer-model");
-const workGroupMode=process.argv.includes("--work-group");
+const assistantBilingualMode=process.argv.includes("--assistant-bilingual");
+const workGroupMode=process.argv.includes("--work-group")||assistantBilingualMode;
 const trayPrimaryMode=process.argv.includes("--tray-primary");
 const activityNavigationMode=process.argv.includes("--activity-navigation");
 const globalLocaleMode=process.argv.includes("--global-locale");
@@ -468,6 +470,8 @@ try {
   const page = await openRealDesktop();
   if(globalLocaleMode){
     await runGlobalLocaleScenario(app!,page,root,process.argv.includes("--native-locale"));
+  }else if(assistantBilingualMode&&groupFixture){
+    await runAssistantBilingualScenario(page,root,groupFixture);
   }else if(initialLoadingMode&&groupFixture&&loadingFixture){
     await runInitialLoadScenario(app!,page,root,profile,groupFixture,loadingFixture);
   }else if(activityNavigationMode&&groupFixture){

@@ -158,7 +158,7 @@ import { WorkspacePanelSection } from "./WorkspaceFloatingCards";
 import "./mori-assistant.css";
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -190,7 +190,7 @@ function useAssistantsRegistry() {
         const [assistants,activeId]=await Promise.all([api.moriAssistantsList(),api.moriAssistantsActiveGet()]);
         if(current.seq!==generation.current)return;
         if(!current.invalidated){
-          if(!activeId||!assistants.some(a=>a.id===activeId))throw Error("当前助理尚未确认。");
+          if(!activeId||!assistants.some(a=>a.id===activeId))throw Error(moriOperatorUiText("当前助理尚未确认。"));
           setData({assistants,activeId});setError("");
         }
       }while(current.again);
@@ -228,7 +228,7 @@ function useAssistant(includeFeed = false, assistantId: string = PERSONAL_ASSIST
         current.again=false;
         const next=await desktopApi().moriAssistantSnapshot(undefined,includeFeed,assistantId);
         if(!valid())return;
-        if(next.assistantId!==assistantId)throw Error("助理已变化，请重试。");
+        if(next.assistantId!==assistantId)throw Error(moriOperatorUiText("助理已变化，请重试。"));
         setState({key,snapshot:next,error:"",initialLoading:false});
       }while(current.again);
     }catch(caught){
@@ -533,9 +533,9 @@ function MoriAssistantSettingsPanel({
   const workReadiness = useMemo(
     () =>
       !isPersonal && operatorSnapshot
-        ? evaluateOperatorSetupReadiness(operatorSnapshot, snapshot, { assistantId: effectiveAssistantId })
+        ? evaluateOperatorSetupReadiness(operatorSnapshot, snapshot, { assistantId: effectiveAssistantId, translate: moriOperatorUiText })
         : undefined,
-    [isPersonal, operatorSnapshot, snapshot, effectiveAssistantId],
+    [isPersonal, operatorSnapshot, snapshot, effectiveAssistantId, t],
   );
   const operatorActivated = isPersonal ? true : Boolean(operatorSnapshot?.activation?.enabled);
   // Keep a newly started onboarding wizard intact past its first enable/save step.
@@ -640,7 +640,7 @@ function MoriAssistantSettingsPanel({
     setError("");
   };
   const persist = async () => {
-    if (!settings) throw new Error("助手设置尚未就绪。");
+    if (!settings) throw new Error(moriOperatorUiText("助手设置尚未就绪。"));
     let value = settings;
     if (draftBase.current) {
       const original = draftBase.current;
@@ -700,7 +700,7 @@ function MoriAssistantSettingsPanel({
         ) : null}
       </section>
     );
-  if (!settings || !snapshot) return <p role="status">{error || "正在读取助手设置…"}</p>;
+  if (!settings || !snapshot) return <p role="status">{error || moriOperatorUiText("正在读取助手设置…")}</p>;
   const recommendedAccountMode = settings.accountMode === "recommended";
   const custom = !recommendedAccountMode && settings.modelSource === "custom";
   const selectedProvider = snapshot.customProviders.find((provider) => provider.id === settings.providerId);
@@ -731,16 +731,16 @@ function MoriAssistantSettingsPanel({
     <SettingsPage
       className="mori-settings is-customization"
       title={moriOperatorUiText(customizationTitle(tab))}
-      description={isPersonal?"个人助理专属设置":"工作助理专属设置"}
+      description={isPersonal?moriOperatorUiText("个人助理专属设置"):moriOperatorUiText("工作助理专属设置")}
     >
       {wizardOpen ? (
         <div className="mori-customization-setup" style={{ flex: 1, minHeight: 0, overflow: "auto", display: "flex", flexDirection: "column" }}>
           {setupInitiallyComplete.current===true ? (
-            <SettingsSection title="助理已启用">
-              <p className="mori-muted">在「自定义」中直接选择要修改的项目。Harness、模型与推理强度在对话输入区选择，不需要重新走一遍模型设置。</p>
+            <SettingsSection title={moriOperatorUiText("助理已启用")}>
+              <p className="mori-muted">{moriOperatorUiText("在「自定义」中直接选择要修改的项目。Harness、模型与推理强度在对话输入区选择，不需要重新走一遍模型设置。")}</p>
               <div className="mori-settings-actions">
-                <SettingsButton type="button" variant="primary" onClick={()=>openCustomization("directory")}>查看全部自定义</SettingsButton>
-                <SettingsButton type="button" variant="secondary" onClick={()=>openCustomization("feishu")}>配置飞书</SettingsButton>
+                <SettingsButton type="button" variant="primary" onClick={()=>openCustomization("directory")}>{moriOperatorUiText("查看全部自定义")}</SettingsButton>
+                <SettingsButton type="button" variant="secondary" onClick={()=>openCustomization("feishu")}>{moriOperatorUiText("配置飞书")}</SettingsButton>
                 <SettingsButton type="button" variant="secondary" onClick={()=>openCustomization("conversation")}>{moriOperatorUiText("启用与账号")}</SettingsButton>
               </div>
             </SettingsSection>
@@ -795,7 +795,7 @@ function MoriAssistantSettingsPanel({
             <fieldset disabled={locked}>
               {tab === "conversation" ? (
                   <>
-                    <SettingsSection title="助理状态" className="mori-settings-section">
+                    <SettingsSection title={moriOperatorUiText("助理状态")} className="mori-settings-section">
                       <SettingsGroup><SettingsRow label={t("moriUi.moriAssistant.enable")} description={t("moriUi.moriAssistant.configureHint")}
                         control={props=><Switch {...props} checked={settings.enabled} onCheckedChange={checked=>patch("enabled",checked)}
                           aria-label={t("moriUi.moriAssistant.enable")}/>}/>
@@ -848,17 +848,17 @@ function MoriAssistantSettingsPanel({
                                 <span>
                                   <strong>{account.name}</strong>
                                   <small>
-                                    {account.email ?? (account.isLoggedIn ? "已登录" : "需要登录")}
+                                    {account.email ?? (account.isLoggedIn ? moriOperatorUiText("已登录") : moriOperatorUiText("需要登录"))}
                                   </small>
                                 </span>
                                 <span className="mori-account-meta">
                                   {quota
-                                    ? `已用 ${Math.round(quota.usedPercent)}%`
+                                    ? moriOperatorUiText("已用 {{v0}}%", {v0: Math.round(quota.usedPercent)})
                                     : account.isLoggedIn
-                                      ? "已登录"
-                                      : "需要登录"}
+                                      ? moriOperatorUiText("已登录")
+                                      : moriOperatorUiText("需要登录")}
                                   {index >= 0 ? (
-                                    <small>{index === 0 ? "首选账号" : `备用 ${index}`}</small>
+                                    <small>{index === 0 ? moriOperatorUiText("首选账号") : moriOperatorUiText("备用 {{v0}}", {v0: index})}</small>
                                   ) : null}
                                 </span>
                               </label>
@@ -944,7 +944,7 @@ function MoriAssistantSettingsPanel({
                         }
                       >
                         <option value="all">
-                          {isPersonal ? "全部本地项目（推荐）" : "全部本地项目"}
+                          {isPersonal ? moriOperatorUiText("全部本地项目（推荐）") : moriOperatorUiText("全部本地项目")}
                         </option>
                         <option value="allowlist">{moriOperatorUiText("仅允许指定的项目")}</option>
                       </SettingsSelect>
@@ -952,7 +952,7 @@ function MoriAssistantSettingsPanel({
                     </label>
                   </div>
                 </SettingsSection> : null}
-              {tab === "collaboration" && !isPersonal ? <SettingsSection className="mori-settings-section" title="同群助理协作">
+              {tab === "collaboration" && !isPersonal ? <SettingsSection className="mori-settings-section" title={moriOperatorUiText("同群助理协作")}>
                 <SettingsGroup>
                     {!isPersonal && <SettingsRow
                       label={moriOperatorUiText("同群多工作助理协作")}
@@ -981,24 +981,24 @@ function MoriAssistantSettingsPanel({
                           />
                         </label>
                         <label>
-                          {isPersonal ? "身份标签" : "角色头衔"}
+                          {isPersonal ? moriOperatorUiText("身份标签") : moriOperatorUiText("角色头衔")}
                           <SettingsInput
                             value={settings.roleTitle}
                             maxLength={60}
-                            placeholder={isPersonal ? "个人助理" : "如：研发伙伴 / 产品文档伙伴"}
+                            placeholder={isPersonal ? moriOperatorUiText("个人助理") : moriOperatorUiText("如：研发伙伴 / 产品文档伙伴")}
                             onChange={(event) => patch("roleTitle", event.target.value)}
                           />
                         </label>
                       </div>
                       <label>
-                        {isPersonal ? "简介与风格说明（可选）" : "职责简介（用于区分不同工作伙伴的分工）"}
+                        {isPersonal ? moriOperatorUiText("简介与风格说明（可选）") : moriOperatorUiText("职责简介（用于区分不同工作伙伴的分工）")}
                         <SettingsInput
                           value={settings.roleDescription}
                           maxLength={500}
                           placeholder={
                             isPersonal
-                              ? "例如：回答简洁直接，帮我处理日常与个人事务…"
-                              : "一句话描述该工作伙伴负责什么…"
+                              ? moriOperatorUiText("例如：回答简洁直接，帮我处理日常与个人事务…")
+                              : moriOperatorUiText("一句话描述该工作伙伴负责什么…")
                           }
                           onChange={(event) => patch("roleDescription", event.target.value)}
                         />
@@ -1072,8 +1072,8 @@ function MoriAssistantSettingsPanel({
                   </SettingsGroup>
                   <p className="mori-settings-note">
                     {snapshot.mcpServers.length
-                      ? `已启用 ${settings.mcpServerIds.length} 个服务。可在全局 MCP 设置中添加和管理服务。`
-                      : "尚未配置 MCP 服务，请先在全局 MCP 设置中添加服务。"}
+                      ? moriOperatorUiText("已启用 {{v0}} 个服务。可在全局 MCP 设置中添加和管理服务。", {v0: settings.mcpServerIds.length})
+                      : moriOperatorUiText("尚未配置 MCP 服务，请先在全局 MCP 设置中添加服务。")}
                   </p>
                   {onOpenMcp ? (
                     <SettingsButton variant="secondary" type="button" onClick={onOpenMcp}>
@@ -1108,7 +1108,7 @@ function MoriAssistantSettingsPanel({
                   <SettingsGroup>
                     <SettingsRow
                       label={t("moriUi.moriAssistant.builtInBrowser")}
-                      description={`${t("moriUi.moriAssistant.builtInBrowserHint")} 登录状态与浏览记录独立保存，与其他助理互不干扰。`}
+                      description={moriOperatorUiText("{{v0}} 登录状态与浏览记录独立保存，与其他助理互不干扰。", {v0: t("moriUi.moriAssistant.builtInBrowserHint")})}
                       control={(controlProps) => (
                         <Switch
                           {...controlProps}
@@ -1123,8 +1123,8 @@ function MoriAssistantSettingsPanel({
               ) : null}
               {tab === "computer" ? (
                 <SettingsSection className="mori-settings-section" title={t("moriUi.moriAssistant.computerUse")}>
-                  <SettingsGroup><SettingsRow label="本机电脑操作"
-                    description={isPersonal?"允许个人助理协助操作你的电脑。":"默认关闭。仅在确实需要时允许工作助理操作当前电脑。"}
+                  <SettingsGroup><SettingsRow label={moriOperatorUiText("本机电脑操作")}
+                    description={isPersonal?moriOperatorUiText("允许个人助理协助操作你的电脑。"):moriOperatorUiText("默认关闭。仅在确实需要时允许工作助理操作当前电脑。")}
                     control={props=><Switch {...props} checked={settings.computerUseEnabled} onCheckedChange={checked=>patch("computerUseEnabled",checked)}/>}/>
                   </SettingsGroup>
                   <div className="mori-computer-capability">
@@ -1135,16 +1135,16 @@ function MoriAssistantSettingsPanel({
                         className={`mori-status-pill ${snapshot.computerUse.available ? "is-ready" : ""}`}
                       >
                         {snapshot.computerUse.available
-                          ? "已接入"
+                          ? moriOperatorUiText("已接入")
                           : snapshot.computerUse.enabled
-                            ? "不可用"
-                            : "未开启"}
+                            ? moriOperatorUiText("不可用")
+                            : moriOperatorUiText("未开启")}
                       </span>
                     </div>
                     <p>
                       {snapshot.computerUse.available
-                        ? `可让 Mori 查看和操作本机应用。${snapshot.computerUse.actionApprovalMode === "always_ask" ? "点击、输入等操作会先征求你的确认。" : "操作沿用电脑操作设置中的始终允许模式。"}`
-                        : snapshot.computerUse.reason}
+                        ? moriOperatorUiText("可让 Mori 查看和操作本机应用。{{v0}}", {v0: snapshot.computerUse.actionApprovalMode === "always_ask" ? moriOperatorUiText("点击、输入等操作会先征求你的确认。") : moriOperatorUiText("操作沿用电脑操作设置中的始终允许模式。")})
+                        : snapshot.computerUse.reason ? moriOperatorUiText(snapshot.computerUse.reason) : undefined}
                     </p>
                     {onOpenComputerUse ? (
                       <SettingsButton variant="secondary" type="button" onClick={onOpenComputerUse}>
@@ -1212,12 +1212,12 @@ function MoriAssistantSettingsPanel({
                       className={`mori-status-pill ${snapshot.wechat.status === "connected" ? "is-ready" : ""}`}
                     >
                       {
-                        {
+                        moriOperatorUiText({
                           connected: "微信已连接",
                           waiting: "等待扫码",
                           disconnected: "尚未连接",
                           error: "连接异常",
-                        }[snapshot.wechat.status]
+                        }[snapshot.wechat.status])
                       }
                     </span>
                     {snapshot.wechat.qrContent ? (
@@ -1229,15 +1229,15 @@ function MoriAssistantSettingsPanel({
                     )}
                     <strong>
                       {snapshot.wechat.status === "connected"
-                        ? "可以从微信发消息了"
+                        ? moriOperatorUiText("可以从微信发消息了")
                         : snapshot.wechat.status === "waiting"
-                          ? "用微信扫一扫，确认连接"
-                          : "把 Mori 带到微信"}
+                          ? moriOperatorUiText("用微信扫一扫，确认连接")
+                          : moriOperatorUiText("把 Mori 带到微信")}
                     </strong>
                     <p>
                       {snapshot.wechat.status === "connected"
-                        ? "保持桌面端运行、电脑唤醒并联网。"
-                        : "启用后生成二维码，使用微信扫码连接。"}
+                        ? moriOperatorUiText("保持桌面端运行、电脑唤醒并联网。")
+                        : moriOperatorUiText("启用后生成二维码，使用微信扫码连接。")}
                     </p>
                     <div className="mori-settings-actions">
                       <SettingsButton
@@ -1252,12 +1252,12 @@ function MoriAssistantSettingsPanel({
                         }
                       >
                         {snapshot.wechat.status === "connected"
-                          ? "重新连接"
+                          ? moriOperatorUiText("重新连接")
                           : snapshot.wechat.status === "waiting"
-                            ? "刷新二维码"
+                            ? moriOperatorUiText("刷新二维码")
                             : dirty
-                              ? "保存并生成二维码"
-                              : "生成登录二维码"}
+                              ? moriOperatorUiText("保存并生成二维码")
+                              : moriOperatorUiText("生成登录二维码")}
                       </SettingsButton>
                       {snapshot.wechat.status !== "disconnected" ? (
                         <SettingsButton
@@ -1314,7 +1314,7 @@ function MoriAssistantSettingsPanel({
                   ) : (
                     <>
                       <LoaderCircle size={14} className="spinning" />
-                      <span>{operatorLoading ? "正在加载数据…" : "正在准备数据…"}</span>
+                      <span>{operatorLoading ? moriOperatorUiText("正在加载数据…") : moriOperatorUiText("正在准备数据…")}</span>
                     </>
                   )}
                 </div>
@@ -1401,16 +1401,16 @@ function MoriAssistantSettingsPanel({
             <div className="mori-settings-actions">
               <span role="status" className="mori-save-status">
                 {busy || feishuForm.saving ? (
-                  "正在处理…"
+                  moriOperatorUiText("正在处理…")
                 ) : anyUnsaved ? (
-                  "有未保存的更改"
+                  moriOperatorUiText("有未保存的更改")
                 ) : saved ? (
                   <>
                     <Check size={13} />
                     {t("moriUi.moriAssistant.saved")}
                   </>
                 ) : (
-                  "设置已同步"
+                  moriOperatorUiText("设置已同步")
                 )}
               </span>
               {anyUnsaved ? (
@@ -1560,7 +1560,7 @@ export function MoriAssistantPanel({
       try{
         const confirmed=await desktopApi().moriAssistantsActiveSet(nextId);
         if(seq!==selectionEpoch.current)return;
-        if(confirmed!==nextId)throw Error("未能确认所选助理。");
+        if(confirmed!==nextId)throw Error(moriOperatorUiText("未能确认所选助理。"));
         setSelection({assistantId:nextId,pending:false});
       }catch(caught){
         if(seq===selectionEpoch.current)setSelection({assistantId:nextId,pending:false,error:caught instanceof Error?caught.message:String(caught)});
@@ -2350,7 +2350,7 @@ export function MoriAssistantPanel({
         source === "wechat"
           ? t("moriUi.moriAssistant.wechatMessageOrigin")
           : source === "feishu"
-            ? "来自飞书"
+            ? moriOperatorUiText("来自飞书")
             : source === "schedule"
               ? t("scheduling.messageOrigin")
               : undefined;
@@ -2418,12 +2418,12 @@ export function MoriAssistantPanel({
                 <h2>
                   {isPersonalAssistant
                     ? t("moriUi.moriAssistant.greeting")
-                    : `工作伙伴「${snapshot.settings.name || activeAssistantProfile?.name || "工作助理"}」尚未配置`}
+                    : moriOperatorUiText("工作伙伴「{{v0}}」尚未配置", {v0: snapshot.settings.name || activeAssistantProfile?.name || moriOperatorUiText("工作助理")})}
                 </h2>
                 <p>
                   {isPersonalAssistant
-                    ? "你的专属个人助手，记忆、资料、密码箱与浏览记录均独立保存，与工作伙伴互不干扰。"
-                    : "独立工作助手，拥有专属飞书应用、密码箱、知识库与浏览记录，可创建多个角色协作。"}
+                    ? moriOperatorUiText("你的专属个人助手，记忆、资料、密码箱与浏览记录均独立保存，与工作伙伴互不干扰。")
+                    : moriOperatorUiText("独立工作助手，拥有专属飞书应用、密码箱、知识库与浏览记录，可创建多个角色协作。")}
                 </p>
                 <div className="mori-onboarding">
                   {isPersonalAssistant ? (
@@ -2461,7 +2461,7 @@ export function MoriAssistantPanel({
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
                   <SettingsButton variant="primary" type="button" onClick={openAssistantWizard}>
                     <Compass strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                    <span>{isPersonalAssistant ? "开始个人助理引导" : "开始工作伙伴引导"}</span>
+                    <span>{isPersonalAssistant ? moriOperatorUiText("开始个人助理引导") : moriOperatorUiText("开始工作伙伴引导")}</span>
                   </SettingsButton>
                   <SettingsButton variant="secondary" type="button" onClick={openSettings}>
                     {t("moriUi.moriAssistant.configure")}
@@ -2546,7 +2546,7 @@ export function MoriAssistantPanel({
                     className="spinning"
                   />
                 ) : null}
-                {olderLoading ? "正在加载…" : "查看更早的消息"}
+                {olderLoading ? moriOperatorUiText("正在加载…") : moriOperatorUiText("查看更早的消息")}
               </SettingsButton>
             ) : null}
             {snapshot && (
@@ -2705,7 +2705,7 @@ export function MoriAssistantPanel({
                       ).finally(() => setAnswering(false));
                     }}
                   >
-                    {decision === "允许" ? "允许本次操作" : "拒绝"}
+                    {decision === "允许" ? moriOperatorUiText("允许本次操作") : moriOperatorUiText("拒绝")}
                   </SettingsButton>
                 ))}
               </div>
@@ -2739,13 +2739,13 @@ export function MoriAssistantPanel({
           <span>
             {isPersonalAssistant
               ? moriOperatorUiText("个人助理尚未启用，可在自定义的「快速引导」或「启用与账号」完成配置。")
-              : `工作伙伴「${snapshot.settings.name || activeAssistantProfile?.name || "工作助理"}」尚未启用，可通过快速引导完成配置。`}
+              : moriOperatorUiText("工作伙伴「{{v0}}」尚未启用，可通过快速引导完成配置。", {v0: snapshot.settings.name || activeAssistantProfile?.name || moriOperatorUiText("工作助理")})}
           </span>
           {hasFeedContent ? (
             <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
               <SettingsButton variant="primary" type="button" onClick={openAssistantWizard}>
                 <Compass strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                <span>{isPersonalAssistant ? "个人引导" : "工作引导"}</span>
+                <span>{isPersonalAssistant ? moriOperatorUiText("个人引导") : moriOperatorUiText("工作引导")}</span>
               </SettingsButton>
               <SettingsButton variant="secondary" type="button" onClick={openSettings}>
                 {t("moriUi.moriAssistant.configure")}
@@ -2973,15 +2973,15 @@ export function MoriAssistantPanel({
           .join(" · ")
       : undefined);
     const floatingStatusText = stopping
-      ? "正在停止…"
+      ? moriOperatorUiText("正在停止…")
       : snapshot?.status === "waiting"
         ? pendingInput?.kind === "approval"
-          ? "等待你确认操作"
+          ? moriOperatorUiText("等待你确认操作")
           : pendingInput?.kind === "vault_save"
             ? t("moriUi.moriAssistant.vaultWaitingPrompt")
-            : "等待你的回答"
+            : moriOperatorUiText("等待你的回答")
         : busy
-          ? "正在处理"
+          ? moriOperatorUiText("正在处理")
           : modelSummary;
     const collapseWindow = () =>
       void perform(async () => {
@@ -3266,14 +3266,14 @@ export function MoriAssistantPanel({
                 <small className="mori-header-status" role="status">
                   <span className="mori-presence is-busy" />
                   {stopping
-                    ? "正在停止…"
+                    ? moriOperatorUiText("正在停止…")
                     : snapshot?.status === "waiting"
                       ? pendingInput?.kind === "approval"
-                        ? "等待你确认操作"
+                        ? moriOperatorUiText("等待你确认操作")
                         : pendingInput?.kind === "vault_save"
                           ? t("moriUi.moriAssistant.vaultWaitingPrompt")
-                          : "等待你的回答"
-                      : "正在处理"}
+                          : moriOperatorUiText("等待你的回答")
+                      : moriOperatorUiText("正在处理")}
                 </small>
               ) : null}
             </div>
@@ -3490,10 +3490,10 @@ function MoriAssistantPetSurface({ mode }: { mode: "ball" | "notice" }) {
   const indicator = petError || status === "error" ? "error" : status === "waiting" ? "waiting" : undefined;
   const statusLabel =
     indicator === "error"
-      ? "Mori 遇到错误，点击查看"
+      ? moriOperatorUiText("Mori 遇到错误，点击查看")
       : indicator === "waiting"
-        ? "Mori 有待处理事项，点击查看"
-        : "与 Mori 对话";
+        ? moriOperatorUiText("Mori 有待处理事项，点击查看")
+        : moriOperatorUiText("与 Mori 对话");
   const pointerHits = (
     event: { clientX: number; clientY: number; currentTarget: HTMLButtonElement },
     map: MoriPetHitMap | undefined,
@@ -3535,7 +3535,7 @@ function MoriAssistantPetSurface({ mode }: { mode: "ball" | "notice" }) {
       type="button"
       className={`mori-ball is-${status}`}
       title={petError || error || snapshot?.error || statusLabel}
-      aria-label={petError ? `宠物加载失败：${petError}` : `${statusLabel}，打开或收起助手`}
+      aria-label={petError ? moriOperatorUiText("宠物加载失败：{{v0}}", {v0: petError}) : moriOperatorUiText("{{v0}}，打开或收起助手", {v0: statusLabel})}
       onPointerEnter={greetOnBodyEntry}
       onPointerLeave={(event) => {
         pointerInBody.current = false;

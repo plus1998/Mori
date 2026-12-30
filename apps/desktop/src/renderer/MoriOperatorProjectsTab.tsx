@@ -21,7 +21,7 @@ import {
 import { Switch } from "./components/Switch";
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -153,10 +153,10 @@ export function MoriOperatorProjectsTab({
       setProjectToAdd("");
       if (enabled) {
         setProjectDraft(toProjectDraft(saved));
-        showSuccess(`已将项目「${saved.displayName}」接入当前助理。`);
+        showSuccess(moriOperatorUiText("已将项目「{{v0}}」接入当前助理。", {v0: saved.displayName}));
       } else {
         setProjectDraft(null);
-        showSuccess(`已移除项目「${saved.displayName}」的授权路由。`);
+        showSuccess(moriOperatorUiText("已移除项目「{{v0}}」的授权路由。", {v0: saved.displayName}));
       }
       await onReload();
     } catch (err) {
@@ -199,7 +199,7 @@ export function MoriOperatorProjectsTab({
         assistantId,
       );
       setProjectDraft(toProjectDraft(saved));
-      showSuccess(`已保存项目「${saved.displayName}」的描述与路由配置。`);
+      showSuccess(moriOperatorUiText("已保存项目「{{v0}}」的描述与路由配置。", {v0: saved.displayName}));
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -236,7 +236,7 @@ export function MoriOperatorProjectsTab({
               onClick={() => (projectCandidates ? setProjectCandidates(null) : void openProjectPicker())}
             >
               {projectCandidates ? (
-                "取消"
+                moriOperatorUiText("取消")
               ) : (
                 <>
                   <Plus size={14} /> {moriOperatorUiText("添加项目")}
@@ -316,7 +316,7 @@ export function MoriOperatorProjectsTab({
                   <strong style={{ fontSize: 13 }}>{proj.displayName}</strong>
                   <small className="mori-muted">
                     {moriOperatorUiText("会话")} {proj.threadCount}
-                    {proj.runningThreadCount ? ` · 运行中 ${proj.runningThreadCount}` : ""}
+                    {proj.runningThreadCount ? " " + moriOperatorUiText("· 运行中 {{v0}}", {v0: proj.runningThreadCount}) : ""}
                   </small>
                 </div>
                 <small
@@ -328,7 +328,7 @@ export function MoriOperatorProjectsTab({
                 <small className="mori-muted" style={{ fontSize: 12 }}>
                   {proj.description
                     ? proj.description.slice(0, 72)
-                    : "（尚未填写项目描述，建议补充以便第一关准确路由）"}
+                    : moriOperatorUiText("（尚未填写项目描述，建议补充以便第一关准确路由）")}
                 </small>
               </button>
             );

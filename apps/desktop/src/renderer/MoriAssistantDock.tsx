@@ -56,7 +56,7 @@ function loadPetAssetCached(petKey: string): Promise<MoriPetAsset> {
   const existing = petAssetCache.get(petKey);
   if (existing) return existing;
   const loader = window.eco?.moriPetAsset?.(petKey);
-  if (!loader) return Promise.reject(new Error("桌宠资源接口不可用。"));
+  if (!loader) return Promise.reject(new Error(moriOperatorUiText("桌宠资源接口不可用。")));
   const pending = loader.catch((error: unknown) => {
     petAssetCache.delete(petKey);
     throw error;
@@ -215,7 +215,7 @@ export function MoriAssistantDock({
               type="button"
               className={`mori-dock-item${active ? " is-active" : ""}`}
               aria-current={active ? "page" : undefined}
-              title={active ? `${item.name} · 点击展开助理侧边栏` : `切换到 ${item.name}`}
+              title={active ? moriOperatorUiText("{{v0}} · 点击展开助理侧边栏", {v0: item.name}) : moriOperatorUiText("切换到 {{v0}}", {v0: item.name})}
               onClick={() => {
                 if (active) onOpenSidebar();
                 else onSelectAssistant(item.id);
@@ -272,8 +272,8 @@ export function MoriHeaderAssistantSwitcher({
           key={item.id}
           type="button"
           className="mori-header-switcher-item"
-          title={`切换到 ${item.name}`}
-          aria-label={`切换到 ${item.name}`}
+          title={moriOperatorUiText("切换到 {{v0}}", {v0: item.name})}
+          aria-label={moriOperatorUiText("切换到 {{v0}}", {v0: item.name})}
           onClick={() => onSelectAssistant(item.id)}
         >
           <span className="mori-header-switcher-figure">
@@ -304,7 +304,7 @@ export function MoriHeaderAssistantSwitcher({
 export function MoriRemoveAssistantAction({assistant,onRemove}:{assistant:AssistantProfileSummary;onRemove:()=>void}) {
   const personal=assistant.kind==="personal";
   const blocked=personal || assistant.removalBlocked!==false || assistant.status==="running" || assistant.status==="waiting" || (assistant.pendingApprovalCount??0)>0;
-  const hint=personal ? "内置个人助理不可移除。" : blocked ? "仍有运行、排队、待确认、待核对或后续跟进，暂不能移除。" : "仅从助理列表移除，本地资料会保留。";
+  const hint=personal ? moriOperatorUiText("内置个人助理不可移除。") : blocked ? moriOperatorUiText("仍有运行、排队、待确认、待核对或后续跟进，暂不能移除。") : moriOperatorUiText("仅从助理列表移除，本地资料会保留。");
   const hintId=useId();
   return <div className="mori-customization-remove">
     <button type="button" className="mori-customization-remove-button" aria-haspopup="dialog" aria-describedby={hintId}
@@ -371,8 +371,8 @@ function TopicSessionRow({session:s,currentSessionId,sessionBusy,onOpenSession}:
   return <li><button type="button" className={"mori-sidebar-session-item"+(s.threadId===currentSessionId?" is-active":"")}
     disabled={sessionBusy} onClick={()=>onOpenSession(s)}>
     {s.kind==="project"?<ListChecks size={14} aria-hidden/>:s.platform==="feishu"?
-      <img className="mori-session-platform-icon" src="./platform-icons/feishu.png" alt="飞书" width={14} height={14}/>:
-      s.platform==="wechat"?<MessageCircle size={14} aria-label="微信"/>:<MessageCircle size={14} aria-hidden/>}
+      <img className="mori-session-platform-icon" src="./platform-icons/feishu.png" alt={moriOperatorUiText("飞书")} width={14} height={14}/>:
+      s.platform==="wechat"?<MessageCircle size={14} aria-label={moriOperatorUiText("微信")}/>:<MessageCircle size={14} aria-hidden/>}
     <span className="mori-sidebar-session-title">{s.title}</span>
     {s.kind==="project"?<span className="mori-topic-sidebar-state">{i18n.t("moriSidebar.projectSession")}</span>:
       s.threadId===currentSessionId?<Check size={13} aria-hidden/>:
@@ -581,7 +581,7 @@ export function MoriAssistantSidebar({
       </header>:<header className="mori-sidebar-header">
         <div
           className="mori-sidebar-hero"
-          title={onCollapseSidebar ? "点击收起侧边栏" : undefined}
+          title={onCollapseSidebar ? moriOperatorUiText("点击收起侧边栏") : undefined}
           onClick={() => onCollapseSidebar?.()}
         >
           <div className="mori-sidebar-hero-avatar">

@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { useEffect, useRef, useState } from "react";
 import {
   MORI_PET_ANIMATIONS,
@@ -70,14 +71,14 @@ export function MoriPetSprite({
   }, [animation, definition, look, pet.key, paused, visible]);
   useEffect(() => {
     const image = new Image();
-    image.onerror = () => errorHandler.current?.("宠物精灵图无法解码。");
+    image.onerror = () => errorHandler.current?.(moriOperatorUiText("宠物精灵图无法解码。"));
     image.onload = () => {
       const canvas = document.createElement("canvas");
       canvas.width = image.naturalWidth;
       canvas.height = image.naturalHeight;
       const context = canvas.getContext("2d", { willReadFrequently: true });
       if (!context) {
-        errorHandler.current?.("无法检查宠物精灵图。");
+        errorHandler.current?.(moriOperatorUiText("无法检查宠物精灵图。"));
         return;
       }
       context.drawImage(image, 0, 0);
@@ -127,7 +128,7 @@ export function MoriPetSprite({
     }
     const context = canvas.getContext("2d");
     if (!context) {
-      errorHandler.current?.("无法绘制宠物。");
+      errorHandler.current?.(moriOperatorUiText("无法绘制宠物。"));
       return;
     }
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -161,7 +162,7 @@ export function MoriPetSprite({
     mask.width = mask.height = Math.round(size);
     const maskContext = mask.getContext("2d", { willReadFrequently: true });
     if (!maskContext) {
-      errorHandler.current?.("无法生成宠物点击范围。");
+      errorHandler.current?.(moriOperatorUiText("无法生成宠物点击范围。"));
       return;
     }
     maskContext.drawImage(canvas, 0, 0, mask.width, mask.height);

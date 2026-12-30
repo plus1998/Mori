@@ -1,3 +1,4 @@
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -41,7 +42,7 @@ function loadAtlas(key: string) {
     canvas.width = image.naturalWidth;
     canvas.height = image.naturalHeight;
     const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) throw new Error("无法读取头像素材。");
+    if (!context) throw new Error(moriOperatorUiText("无法读取头像素材。"));
     context.drawImage(image, 0, 0);
     return { image, pixels: context.getImageData(0, 0, canvas.width, canvas.height).data };
   })();
@@ -83,7 +84,7 @@ export function MoriAvatar({
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 256;
       const context = canvas.getContext("2d");
-      if (!context) throw new Error("无法绘制头像。");
+      if (!context) throw new Error(moriOperatorUiText("无法绘制头像。"));
       // Draw only this cell, including when the crop extends outside its edges.
       context.drawImage(image, crop.originX, crop.originY, MORI_PET_CELL_WIDTH, MORI_PET_CELL_HEIGHT,
         (crop.originX - crop.x) * 256 / crop.size, (crop.originY - crop.y) * 256 / crop.size,
