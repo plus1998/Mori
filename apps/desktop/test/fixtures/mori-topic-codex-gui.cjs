@@ -178,9 +178,14 @@ async function run(turn, text) {
         !snapshot.executions.some((e) => e.state === "succeeded" && e.specRevision === revision &&
           JSON.parse(e.receipt).result?.includes(worker + " 调研样本已核对")))
       throw Error("Internal review missing the exact current worker result");
+    const latest=await call("mori_topic_review_state",{
+      topicId:snapshot.topicId,itemId:snapshot.itemId,expectedSpecRevision:snapshot.specRevision,
+    });
+    if(latest.specRevision!==snapshot.specRevision||!Number.isSafeInteger(latest.revision))throw Error("Missing current review revision");
     const reviewed=await call("mori_topic_review", {
       topicId: snapshot.topicId,
       itemId: snapshot.itemId,
+      expectedRevision:latest.revision,
       expectedSpecRevision: snapshot.specRevision,
       decision: "accepted",
       evidence: worker + "的当前原生调研回执与目标一致。" + (worker === "Codex" ? "已核对补充说明。" : ""),
