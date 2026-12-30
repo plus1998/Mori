@@ -591,10 +591,8 @@ export class MoriAssistantRuntime implements AssistantSession {
     });
     void completion.catch(() => {});
     this.completion = { resolve, reject };
-    const timer = setTimeout(
-      () => reject(new Error("助手运行超过 30 分钟，请停止后检查任务状态。")),
-      30 * 60_000,
-    );
+    // A live turn can contain long legitimate tools. Transport/process
+    // failure and explicit interruption settle it; wall time cannot prove it stopped.
     try {
       const required = requiredAssistantTools(this.deps.tools, source);
       const threadId = this.threadId;
@@ -625,7 +623,6 @@ export class MoriAssistantRuntime implements AssistantSession {
       this.markTurnReady(result.turn.id);
       await completion;
     } finally {
-      clearTimeout(timer);
       this.waitingForTools = undefined;
       this.completion = undefined;
       this.turnId = undefined;

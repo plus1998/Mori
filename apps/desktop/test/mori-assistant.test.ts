@@ -2,7 +2,7 @@ import { selectDispatch } from "../src/main/operator-dispatch-selection";
 import { createDispatchProbe } from "../src/main/operator-dispatch-probe";
 import { selectRecommendedAccount } from "../src/main/recommended-account-resolver";
 import { OperatorStore } from "../src/main/operator-store";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test, spyOn } from "bun:test";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -589,6 +589,18 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    const request=JSON.parse(text.slice('v3-quota-tool:'.length).split('\\n')[0]);
    callMcp(tasks,request.name,request.args,true).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.startsWith('foreground-tool-check:')){
+   (async()=>{
+     const a=JSON.parse(text.slice('foreground-tool-check:'.length).split('\\n')[0]);
+     await callMcp(tasks,'mori_topic_begin_direct',{topicId:a.topicId,itemId:a.itemId,expectedSpecRevision:a.specRevision,actionKey:'begin'},false,true);
+     await callMcp(tasks,'mori_run_project_bash',{projectPath:a.projectPath,command:a.command,actionKey:'long-bash'},false,true);
+     await callMcp(tasks,'mori_topic_complete_direct',{topicId:a.topicId,itemId:a.itemId,expectedSpecRevision:a.specRevision,evidence:'实际工具已经正常结束',actionKey:'complete'},false,true);
+     await callMcp(tasks,'mori_topic_review',{topicId:a.topicId,itemId:a.itemId,expectedSpecRevision:a.specRevision,decision:'accepted',evidence:'已真实核对结果',actionKey:'review'},false,true);
+     text='长任务真实完成';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
+  else if(text.startsWith('foreground-process-exit')){process.exit(3);}
+  else if(text.startsWith('foreground-silent'))return;
   else if(text.startsWith('legacy-personal-native-check:')){
    (async()=>{
      const input=JSON.parse(text.slice('legacy-personal-native-check:'.length).split('\\n')[0]);
@@ -634,7 +646,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    send({method:'item/completed',params:{threadId:thread,item:{id:'reason-'+turn,type:'reasoning',summary:['先分析问题','再组织回答']}}});
    complete();
   }
-  else if(text==='activity-chat'||text.startsWith('activity-block-original-main')){
+  else if(text==='activity-chat'||text.startsWith('activity-block-original-main')||text.startsWith('activity-foreground-long')){
    send({method:'item/started',params:{threadId:thread,item:{id:'reasoning-'+turn,type:'reasoning'}}});
    void finish();
   }
@@ -7855,4 +7867,79 @@ test("legacy personal reminder migrates actual native creation and a restricted 
     expect(f.service.getRunAnswerText("work-followup-scheduled-legacy-native")).toContain("原周期已保留");
     expect(f.conversations.conversationV2().getRun(threadId,"mori-run-work-followup-scheduled-legacy-native")?.status).toBe("completed");
   }finally{await f.service.close();f.db.close();operator.close();}
+},35000);
+
+test("foreground native progress beyond former five minute limit retains exact lease and explicit stop",async()=>{
+  const f=await scopedWorkerFixture();
+  const realNow=Date.now;let offset=0;
+  const now=spyOn(Date,"now").mockImplementation(()=>realNow()+offset);
+  const opts={topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId};
+  const waitFor=async(predicate:()=>boolean)=>{for(let i=0;i<400&&!predicate();i++)await Bun.sleep(10);expect(predicate()).toBe(true);};
+  try{
+    const lane=f.service["laneFor"](f.threadId),v2=f.conversations.conversationV2();
+    const running=f.service.send("activity-foreground-long","desktop","long-native",[],opts);
+    void running.catch(()=>{});
+    await waitFor(()=>lane.nativeTurnReady);await Bun.sleep(80);
+    offset=301_000;
+    f.service["observeForegroundProgress"](lane);
+    expect(lane.foregroundStallNotice).toBe(true);
+    expect(v2.getRun(f.threadId,"mori-run-long-native")?.status).toBe("running");
+    const lease=lane.topicLeases.get(f.topic.id)!;
+    expect(f.operator.topics.validateLease(lease)).toBe(true);
+    expect(lane.runAbort?.signal.aborted).toBe(false);
+    await fs.writeFile(path.join(f.root,"activity-reply"),"go");
+    await waitFor(()=>!lane.foregroundStallNotice&&lane.foregroundProgressAt>=realNow()+offset-1000);
+    offset=603_000;
+    f.service["observeForegroundProgress"](lane);
+    expect(lane.foregroundStallNotice).toBe(true);
+    expect(v2.getRun(f.threadId,"mori-run-long-native")?.status).toBe("running");
+    expect(f.operator.topics.validateLease(lane.topicLeases.get(f.topic.id)!)).toBe(true);
+    await fs.writeFile(path.join(f.root,"activity-complete"),"go");
+    await running;
+    expect(v2.getRun(f.threadId,"mori-run-long-native")?.status).toBe("completed");
+    const held=f.service.send("foreground-silent","desktop","long-silent",[],opts);
+    void held.catch(()=>{});await waitFor(()=>lane.nativeTurnReady);await Bun.sleep(80);
+    offset+=301_000;
+    f.service["observeForegroundProgress"](lane);
+    expect(lane.foregroundStallNotice).toBe(true);
+    expect(v2.getRun(f.threadId,"mori-run-long-silent")?.status).toBe("running");
+    await f.service.cancel(f.threadId);
+    await expect(held).rejects.toThrow("停止");
+    expect(v2.getRun(f.threadId,"mori-run-long-silent")?.status).toBe("cancelled");
+    await expect(f.service.send("foreground-process-exit","desktop","lost-native",[],opts)).rejects.toThrow();
+    expect(v2.getRun(f.threadId,"mori-run-lost-native")?.status).toBe("failed");
+  }finally{now.mockRestore();await f.close();}
+},35000);
+
+test("foreground actual long Bash is active beyond previous wall limit, not treated as stalled",async()=>{
+  const project=await fs.realpath(await temp());
+  const f=await scopedWorkerFixture(undefined,service=>{service["deps"].desktopProjects=()=>[{path:project,name:"隔离长工具"}];});
+  const realNow=Date.now;let offset=0;
+  const now=spyOn(Date,"now").mockImplementation(()=>realNow()+offset);
+  try{
+    const item=f.operator.createTopicWorkItem({topicId:f.topic.id,title:"真实长工具",objective:"等测试闸门打开后读取结果",sourceKey:"long-bash-origin",actionKey:"item",auth:f.auth});
+    const cmd="printf ready > started.txt; while [ ! -f release.txt ]; do sleep 0.04; done; cat release.txt";
+    const running=f.service.send("foreground-tool-check:"+JSON.stringify({topicId:f.topic.id,itemId:item.id,specRevision:item.specRevision,projectPath:project,command:cmd}),
+      "desktop","long-bash-native",[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
+    void running.catch(()=>{});
+    const lane=f.service["laneFor"](f.threadId);
+    for(let i=0;i<400&&!lane.activeTools.size;i++)await Bun.sleep(10);
+    // Wait for actual Bash to be in the regulated tool boundary, not brief begin_direct.
+    const bashActive=()=>Boolean(f.db.prepare("SELECT 1 FROM conversation_tool_calls_v2 WHERE run_id=? AND name='mori_run_project_bash' AND status IN ('started','running')").get("mori-run-long-bash-native"));
+    for(let i=0;i<400&&!bashActive();i++)await Bun.sleep(10);
+    expect(bashActive()).toBe(true);
+    for(let i=0;i<400&&!await fs.stat(path.join(project,"started.txt")).catch(()=>undefined);i++)await Bun.sleep(10);
+    expect(await fs.readFile(path.join(project,"started.txt"),"utf8")).toBe("ready");
+    expect(lane.activeTools.size).toBe(1);
+    offset=301000;
+    f.service["observeForegroundProgress"](lane);
+    await Bun.sleep(650);
+    expect(lane.foregroundStallNotice).toBe(false);
+    expect(lane.runAbort?.signal.aborted).toBe(false);
+    expect(f.operator.topics.validateLease(lane.topicLeases.get(f.topic.id)!)).toBe(true);
+    await fs.writeFile(path.join(project,"release.txt"),"actual tool result");
+    await running;
+    expect(f.service.getRunAnswerText("long-bash-native")).toContain("长任务真实完成");
+    expect(f.operator.topics.getCurrentWorkItem(item.id,f.auth)?.businessState).toBe("accepted");
+  }finally{now.mockRestore();await f.close();}
 },35000);
