@@ -41,13 +41,21 @@ test("SDK 和 ACP 本体按实际配置获取派发指令，分身和验收会�
   };
   const config = { ...settings, agent: "pi" as const, subtaskAgent: "codex" as const };
   const prompt = assistantInstructions(host, config, "test");
-  expect(prompt).toContain("继承本轮实际模型、Harness、推理");
+  expect(prompt).toContain("理解用户的请求。能直接回答的就直接回答；需要实际执行的工作，调用 mori_start_subtask 委派处理。涉及具体项目的开发、修改、测试或提交，调用 mori_start_task。");
+  expect(prompt).not.toContain("继承本轮实际模型、Harness、推理");
+  expect(prompt).not.toContain("不必机械委派");
   expect(prompt).not.toContain("默认分身为 codex");
-  expect(prompt).toContain("需要三个调查就派三个独立可寻址工作");
+  expect(prompt).toContain("独立任务可以并行。派发后向用户简短确认，结束当前回合，不等待任务完成。用户补充要求时，交给正在处理该事项的执行者。");
+  expect(prompt).toContain("根据执行结果和实际证据验收，证据不足则安排继续处理。维护事项进度，仅在确实需要用户决策或授权时向用户提问，并及时向用户反馈结果。");
   expect(prompt).toContain("mori_steer_subtask");
   const personal = assistantInstructions({ ...host, assistantKind: "personal" }, config, "test");
-  expect(personal).toContain("你是个人助理");
+  expect(personal).toContain("理解用户的请求");
+  expect(personal).not.toContain("你是个人助理");
   expect(personal).toContain("不等待、不轮询");
+  const worker = assistantInstructions({...host, worker:true}, config,"test");
+  expect(worker).toContain("完成交办的任务，根据实际执行结果报告进度、证据和结论。遇到阻碍、需要补充信息或发现超出任务范围的工作时，向交办方说明。\n\n不要擅自扩大任务范围、另行派发或直接向用户回复。");
+  expect(worker).not.toContain("你是工作助理的分身");
+  expect(worker).not.toContain("mori_start_task");
   for (const variant of [{ worker: true }, { tools: [] }]) {
     expect(assistantInstructions({ ...host, ...variant }, config, "test")).not.toContain(
       "mori_start_subtask",

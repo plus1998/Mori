@@ -61,18 +61,19 @@ test("real Gateway rejects unknown, inactive, wrong-model, wrong-face and revoke
 test("actual Pi main and worker use different registered OpenAI Chat bindings, reuse own session and revoke on close",async()=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),"mori-sdk-bound-"));
   const calls:string[]=[];
+  const prompts:string[]=[];
   const upstream=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
     expect(new URL(req.url).pathname).toBe("/v1/chat/completions");
     expect(req.headers.get("authorization")).toBe("Bearer test-upstream-secret");
     const body=await req.json() as {model:string};
-    calls.push(body.model);return chatSse(body.model);
+    calls.push(body.model);prompts.push(JSON.stringify(body));return chatSse(body.model);
   }});
   const bridge=await createMoriSdkTestBridge(upstream.url.origin,"openai_chat_completions");
   const baseline=globalClaudeBridgeBindingRegistry.size();
   const settings={...DEFAULT_MORI_ASSISTANT_SETTINGS,agent:"pi" as const,modelSource:"custom" as const,model:"custom-model",providerId:"custom"};
   let allowed=true;
   const outputs:string[]=[];
-  const host=(worker:boolean)=>({worker,cwd:root,tools:[],verifyModelRequest(){if(worker&&!allowed)throw new Error("revoked worker");},
+  const host=(worker:boolean)=>({worker,cwd:root,tools:worker?[]:["mori_start_subtask","mori_start_task"].map(name=>({name,description:"test",inputSchema:{type:"object",properties:{}}})),verifyModelRequest(){if(worker&&!allowed)throw new Error("revoked worker");},
     callTool:async()=>{throw new Error("Unexpected tool");},onActivity(){},onText(_id:string,text:string,final:boolean){if(final)outputs.push(text);}});
   const main=new AssistantSdkSession(host(false),"pi",path.join(root,"main"),bridge.route,()=>{});
   const worker=new AssistantSdkSession(host(true),"pi",path.join(root,"worker"),bridge.route,()=>{});
@@ -82,6 +83,9 @@ test("actual Pi main and worker use different registered OpenAI Chat bindings, r
     expect(live).toHaveLength(2);expect(live[0]!.credential).not.toBe(live[1]!.credential);
     await Promise.all([main.send("main",settings),worker.send("worker",settings)]);
     expect(outputs).toEqual(["ok","ok"]);
+    expect(prompts.some(prompt=>prompt.includes("需要实际执行的工作，调用 mori_start_subtask 委派处理")&&prompt.includes("涉及具体项目的开发、修改、测试或提交，调用 mori_start_task"))).toBe(true);
+    expect(prompts.some(prompt=>prompt.includes("完成交办的任务，根据实际执行结果报告进度、证据和结论")&&prompt.includes("不要擅自扩大任务范围、另行派发或直接向用户回复")&&!prompt.includes("项目开发用 mori_start_task"))).toBe(true);
+    expect(prompts.every(prompt=>!prompt.includes("不必机械委派"))).toBe(true);
     await main.send("continuation",settings);
     expect(calls).toEqual(["custom-model","custom-model","custom-model"]);
     expect(globalClaudeBridgeBindingRegistry.size()).toBe(baseline+2);

@@ -4402,6 +4402,9 @@ require("node:readline").createInterface({input:process.stdin}).on("line", async
     if(prompt.split("\\n").includes("verify agy-host")) {
       const {server,headers,tools}=global.mcp;
       if(!tools.some(t=>t.name==="mori_start_subtask")) throw Error("dispatch tool missing");
+      if(!prompt.includes("需要实际执行的工作，调用 mori_start_subtask 委派处理") ||
+         !prompt.includes("涉及具体项目的开发、修改、测试或提交，调用 mori_start_task") ||
+         prompt.includes("不必机械委派")) throw Error("approved dispatch instructions missing");
       if(!tools.some(t=>t.name==="mori_run_project_bash") || !prompt.includes("egoBrowserNodejs=true")) throw Error("Bash tool or instructions missing");
       const bash = await fetch(server.url,{method:"POST",headers,
         body:JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"mori_run_project_bash",arguments:{command:"printf agy-host-ok"}}})});
@@ -5617,7 +5620,14 @@ test("v3 scoped worker inherits approved Bash and file capabilities, not recursi
       expect(worker.taskTools).not.toContain("mori_start_task");
       expect(worker.taskTools).not.toContain("mori_im_send_message");
       expect(worker.taskTools).not.toContain("mori_topic_create_item");
+      expect(worker.baseInstructions).toContain("完成交办的任务，根据实际执行结果报告进度、证据和结论");
+      expect(worker.baseInstructions).toContain("不要擅自扩大任务范围、另行派发或直接向用户回复");
+      expect(worker.baseInstructions).not.toContain("项目开发用 mori_start_task");
+      expect(worker.developerInstructions).not.toContain("仅在主人明确授权时对外发送");
     }
+    const main=(await logs("runtime-workspaces.jsonl")).find(row=>row.taskTools?.includes("mori_start_subtask")&&!row.taskTools?.includes("mori_ask_subtask"));
+    expect(main?.developerInstructions).toContain("需要实际执行的工作，调用 mori_start_subtask 委派处理");
+    expect(main?.developerInstructions).not.toContain("不必机械委派");
     const results=(await logs("runtime-tool-results.jsonl")).filter(x=>x.name==="mori_run_project_bash");
     expect(results).toHaveLength(2);
     expect(results[0].result.content[0].text).toContain(project);
