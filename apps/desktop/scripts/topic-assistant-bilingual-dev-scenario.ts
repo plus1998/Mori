@@ -8,24 +8,74 @@ import type { WorkGroupFixture } from "./topic-work-group-dev-scenario";
 const copy = (text: string, locale: "zh-CN" | "en-US") =>
   moriOperatorUiTranslations[locale][moriOperatorUiKey(text)] ?? text;
 
-export async function runAssistantBilingualScenario(page: Page, root: string, fixture: WorkGroupFixture) {
+export async function runAssistantBilingualScenario(page: Page, root: string, fixture: WorkGroupFixture, personalThreadId: string) {
   const sidebar=page.locator(".mori-codex-sidebar");
   const dock=page.locator(".mori-assistant-dock");
   const snapshots: Record<string, string> = {};
   const nav=page.locator(".settings-nav");
-  const openSidebar = async (locale: "zh-CN" | "en-US") => {
-    if (!await sidebar.isVisible()) await page.getByRole("button",{name:locale==="zh-CN"?"打开工作区卡片":"Open workspace cards"}).click();
-    await expect(sidebar).toBeVisible();
+  const readyComposer=page.locator('.mori-composer-wrap [contenteditable="true"]');
+  const nameOf=(personal:boolean)=>personal?"Mori":"Shell 群消息验收";
+  async function captureSelectionFailure(label:string){
+    // Only synthetic test profile content is recorded. Retain actual
+    // shell/loading/error and visible active assistant state for diagnosis.
+    const state=await page.evaluate(()=>({
+      activeDock:document.querySelector(".mori-dock-item[aria-current=page]")?.textContent,
+      sidebar:document.querySelector(".mori-codex-sidebar")?.textContent,
+      loading:[...document.querySelectorAll(".mori-initial-loading")].map(e=>({text:e.textContent,busy:e.getAttribute("aria-busy")})),
+      tabCount:document.querySelectorAll(".mori-codex-sidebar [role=tab]").length,
+      composerCount:document.querySelectorAll('.mori-composer-wrap [contenteditable="true"]').length,
+      body:document.body.innerText,
+    }));
+    await fs.writeFile(path.join(root,"bilingual-selection-"+label+".json"),JSON.stringify(state,null,2));
+    await page.screenshot({path:path.join(root,"bilingual-selection-"+label+".png")});
+  }
+  const openSidebar = async (locale: "zh-CN" | "en-US", personal:boolean) => {
+    const open=page.getByRole("button",{name:locale==="zh-CN"?"打开工作区卡片":"Open workspace cards",exact:true});
+    let requested=0, lastRequest=0;
+    try{
+      // Opening is scoped to the selected assistant's actual workspace.
+      // The initial composer shell exists even before the snapshot and scope
+      // are ready; never toggle it based only on shell visibility.
+      await expect.poll(async()=>{
+        if(await sidebar.isVisible()){
+          return await sidebar.getByRole("tab").count()===4 &&
+            (await sidebar.locator(".mori-sidebar-hero-name").textContent())?.trim()===nameOf(personal);
+        }
+        // A scope-transition may close the old panel. Only click the actual
+        // visible Open action, never a blind toggle; bound recovery attempts.
+        if(requested<2&&Date.now()-lastRequest>=1500&&await open.isVisible()){
+          requested++;lastRequest=Date.now();await open.click();
+        }
+        return false;
+      },{timeout:30000,intervals:[100,250,500,1000]}).toBe(true);
+      await expect(sidebar).toBeVisible();
+      await expect(sidebar.getByRole("tab")).toHaveCount(4);
+      await expect(sidebar.locator(".mori-sidebar-hero-name")).toHaveText(nameOf(personal));
+    }catch(err){await captureSelectionFailure(locale+"-"+personal+"-sidebar");throw err;}
   };
   async function selectAssistant(personal:boolean,locale:"zh-CN"|"en-US") {
-    if(await sidebar.isVisible()) {
-      const close=page.getByRole("button",{name:locale==="zh-CN"?"收起工作区卡片":"Collapse workspace cards"});
-      if(await close.isVisible())await close.click();
-    }
-    await expect(dock).toBeVisible();
-    await dock.getByRole("button",{name:personal?"Mori":"Shell 群消息验收",exact:true}).click();
-    await expect.poll(()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet())).toBe(personal?"personal":fixture.assistantId);
-    await expect(page.locator(".mori-messages")).toBeVisible();
+    const id=personal?"personal":fixture.assistantId;
+    try{
+      if(await sidebar.isVisible()) {
+        const close=page.getByRole("button",{name:locale==="zh-CN"?"收起工作区卡片":"Collapse workspace cards",exact:true});
+        if(await close.isVisible())await close.click();
+      }
+      await expect(dock).toBeVisible();
+      await dock.getByRole("button",{name:nameOf(personal),exact:true}).click();
+      await expect.poll(()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet()),{timeout:30000}).toBe(id);
+      // The registry may confirm selection before the assistant's scoped
+      // snapshot reaches the renderer. Wait for the real selected composer.
+      await expect(readyComposer).toBeVisible({timeout:30000});
+      await expect.poll(async()=>{
+        if(await dock.isVisible())return await dock.getByRole("button",{name:nameOf(personal),exact:true}).getAttribute("aria-current")==="page";
+        return await sidebar.isVisible()&&(await sidebar.locator(".mori-sidebar-hero-name").textContent())?.trim()===nameOf(personal);
+      },{timeout:30000}).toBe(true);
+      const snapshot=await page.evaluate(id=>window.eco!.moriAssistantSnapshot(undefined,false,id),id);
+      expect(snapshot.assistantId).toBe(id);
+      expect(snapshot.currentThreadId).toBe(personal?personalThreadId:fixture.threadId);
+      await expect(readyComposer).toBeVisible({timeout:30000});
+      await expect(page.locator(".mori-initial-loading:visible")).toHaveCount(0,{timeout:30000});
+    }catch(err){await captureSelectionFailure(locale+"-"+personal+"-select");throw err;}
   }
   const setLanguage = async (locale:"zh-CN"|"en-US") => {
     await page.getByRole("button",{name:locale==="en-US"?"设置":"Settings",exact:true}).click();
@@ -51,7 +101,7 @@ export async function runAssistantBilingualScenario(page: Page, root: string, fi
     for (const personal of [false,true]){
       await selectAssistant(personal,locale);
       if(!personal)await verifyGroup(locale);
-      await openSidebar(locale);
+      await openSidebar(locale,personal);
       const tabs=sidebar.getByRole("tab");
       await expect(tabs).toHaveCount(4);
       await sidebar.getByRole("tab",{name:locale==="zh-CN"?"活动":"Activity",exact:true}).click();

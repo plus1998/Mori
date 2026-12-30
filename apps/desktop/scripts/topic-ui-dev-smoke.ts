@@ -471,7 +471,7 @@ try {
   if(globalLocaleMode){
     await runGlobalLocaleScenario(app!,page,root,process.argv.includes("--native-locale"));
   }else if(assistantBilingualMode&&groupFixture){
-    await runAssistantBilingualScenario(page,root,groupFixture);
+    await runAssistantBilingualScenario(page,root,groupFixture,threadId);
   }else if(initialLoadingMode&&groupFixture&&loadingFixture){
     await runInitialLoadScenario(app!,page,root,profile,groupFixture,loadingFixture);
   }else if(activityNavigationMode&&groupFixture){
