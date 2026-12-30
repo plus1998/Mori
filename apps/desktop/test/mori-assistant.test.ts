@@ -5661,6 +5661,25 @@ test("v3 actual pending worker question uses one decision token and does not blo
   }finally{await f.close();}
 },35000);
 
+
+test("v3 discretionary group continuation may complete native reply silently without a forced Feishu send",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const channelId="feishu:test",chatId="authorized-review-group",platformMessageId="om_discretionary";
+    const thread=await f.service.resolveOrCreateImSession(channelId+"::"+chatId,chatId,"feishu");
+    const scope=f.operator.topics.resolveScope({platform:"feishu",channelId,chatId,threadKey:"main",chatType:"group",principalId:"owner",authorityVersion:"owner-grant"});
+    const auth={scopeId:scope.id,principalId:"owner",authorityVersion:"owner-grant",contextFingerprint:"verified-group",isOwner:true};
+    const calls:string[]=[];
+    f.service.onImToolCall=async(name,args)=>{calls.push(name);return {sent:true,messageId:"unexpected",...args};};
+    await f.service.send("不是给助理的问题，安静结束","feishu","v3-discretionary-quiet",[],
+      {topicAuthority:auth,targetThreadId:thread,sourceKey:"discretionary-origin",
+       imMeta:{platform:"feishu",channelId,chatId,chatType:"group",platformMessageId,senderPlatformId:"ou_owner",senderIsOwner:true,
+         mentionedBot:false,ambientReview:true,requireFeishuReply:false}});
+    expect(calls).toHaveLength(0);
+    expect(f.service.getRunAnswerText("v3-discretionary-quiet")).toBeTruthy();
+    expect(f.operator.topics.catalog(auth.scopeId,auth)).toHaveLength(0);
+  }finally{await f.close();}
+},35000);
 test("v3 Main direct tracked work uses actual native final answer for evidence, not invented worker",async()=>{
   const f=await scopedWorkerFixture();
   try{

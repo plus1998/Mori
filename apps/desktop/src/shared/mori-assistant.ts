@@ -123,6 +123,8 @@ export interface MoriAssistantImMessageMeta {
   /** Verified at ingress: direct, standalone text with no quote or attachment. */
   standaloneFeishuText?: true;
   requireFeishuReply?: boolean;
+  /** Host verified an uncertain, authorized group continuation. No automatic reply. */
+  ambientReview?: true;
   platform: "feishu" | "wechat" | string;
   channelId?: string;
   chatType: "group" | "direct";

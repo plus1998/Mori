@@ -726,20 +726,21 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
     const channelId = operator.defaultFeishuChannelId;
     const owner=await configureVerifiedTestOwner(operator,"oc_chat");
     const run = operator["deps"].runOwnerOperator!;
-    const received: Array<{ prompt: string; required?: boolean; candidates?: string[] }> = [];
+    const received: Array<{ prompt: string; required?: boolean; candidates?: string[]; ambientReview?:true }> = [];
     service.send = async (prompt, source, _id, _images, options) => {
       expect(source).toBe("feishu");
       expect(options?.imMeta?.senderIsOwner).toBe(true);
-      received.push({ prompt: String(prompt), required: options?.imMeta?.requireFeishuReply, candidates: options?.imMeta?.mentionCandidateIds });
+      received.push({ prompt: String(prompt), required: options?.imMeta?.requireFeishuReply, ambientReview:options?.imMeta?.ambientReview, candidates: options?.imMeta?.mentionCandidateIds });
     };
     service.getRunAnswerText = () => "ok";
-    const receive = (text: string, rawMeta = {}) => run({
+    const receive = (text: string, rawMeta = {}, ambientReview=false) => run({
+      ...(ambientReview?{ambientReview:true,ambientContext:"同一请求人的已验证上下文"}:{}),
       batch: { id: "batch", combinedText: text, attachments: [], eventIds: [], createdAt: new Date().toISOString() },
       triageRun: { state: { recalledMemories: [], recalledKnowledge: [] } },
       message: {
         channelId, platform: "feishu", platformMessageId: "om_ping",
         address: { channelId, platform: "feishu", chatType: "group", chatId: "oc_chat" },
-        senderPlatformId: "owner", mentionedBot: true, text, attachments: [], rawMeta,
+        senderPlatformId: "owner", mentionedBot: !ambientReview, text, attachments: [], rawMeta,
       },
       principal: owner,
     } as unknown as Parameters<typeof run>[0]);
@@ -756,7 +757,13 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
     await receive("", { quotedMessageId: "om_previous", quotedText: "无需回复" });
     await receive("仅记录，不用在飞书回复");
     await receive("卡了吗");
-    expect(received.map(entry => entry.required)).toEqual([true, true, false, true]);
+    await receive("也检查这一项",{},true);
+    expect(received.map(entry => entry.required)).toEqual([true, true, false, true,false]);
+    expect(received[4]?.ambientReview).toBe(true);
+    expect(received[4]?.prompt).toContain("直接安静结束");
+    expect(received[4]?.prompt).toContain("同一请求人的已验证上下文");
+    expect(received[4]?.prompt).not.toContain("活动页访问超时");
+    expect(received[4]?.candidates).toBeUndefined();
     expect(received[2]?.prompt).not.toContain("progressOnly=true");
     expect(received[2]?.prompt).toContain('"requireFeishuReply":false');
     expect(received[3]?.prompt).toContain('"requireFeishuReply":true');

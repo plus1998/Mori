@@ -808,6 +808,170 @@ describe("OperatorHost", () => {
     }finally{await host.close();}
   });
 
+
+  test("non-@ owner continuation uses bounded same-source context, optional Main and durable quiet decisions", async () => {
+    const {mkdtempSync,rmSync}=await import("node:fs");
+    const base=mkdtempSync("/tmp/mori-ambient-jev-");
+    const channelId=DEFAULT_FEISHU_CHANNEL_ID;
+    let adapter!:FakeFeishuAdapter;
+    const seen:Array<{message:string;context:string}>=[], runs:Array<{source:string;review:boolean;context:string}>=[];
+    const signals=new Map<string,Array<number|"error"|"timeout"|"delayed">>();
+    let release!:()=>void, entered!:()=>void;
+    const blocked=new Promise<void>(resolve=>release=resolve);
+    const inFlight=new Promise<void>(resolve=>entered=resolve);
+    const host=new OperatorHost({
+      dataDir:base,dbPath:base+"/operator.sqlite",secretCodec:createTestSecretCodec(),desktopProjects:()=>[{path:"/private/NEVER_SEND",name:"私人项目"}],
+      createFeishuAdapter:cfg=>(adapter=new FakeFeishuAdapter(cfg)),resolveTriageModelRoute:testJevRoute,
+      triageFetcher:(async(_url,init)=>{
+        const state=(JSON.parse(String(init?.body)) as {state:{message:string;context:string}}).state;
+        seen.push(state);
+        const next=signals.get(state.message)?.shift()??0.05;
+        if(next==="error")throw Error("synthetic connection failure");
+        if(next==="timeout")await new Promise<void>((_res,rej)=>init?.signal?.addEventListener("abort",()=>rej(init.signal!.reason),{once:true}));
+        if(next==="delayed"){entered();await blocked;}
+        const score=typeof next==="number"?next:0.97;
+        return Response.json({answers:{related:{type:"noul",noul:score},urgent:{type:"noul",noul:0.1},correction:{type:"noul",noul:0.1},risk:{type:"noul",noul:0.02}}});
+      }) as typeof fetch,
+      runOwnerOperator:async({batch,message,principal,ambientReview,ambientContext})=>{
+        runs.push({source:message.platformMessageId,review:ambientReview===true,context:ambientContext??""});
+        if(batch.combinedText==="optional failure")throw Error("synthetic model failure");
+        if(batch.combinedText==="optional quiet")return ""; // successful Main decision not to engage
+        const auth=host.topicAuthority(message,principal);
+        const meta={platform:"feishu" as const,channelId,chatId:message.address.chatId,chatType:"group" as const,
+          senderPlatformId:message.senderPlatformId,platformMessageId:message.platformMessageId,senderIsOwner:true,
+          ...(ambientReview?{ambientReview:true as const}:{})};
+        const args={channelId,chatId:message.address.chatId,chatType:"group",replyToMessageId:message.platformMessageId,text:"合成结果"};
+        if(ambientReview)await expect(host.executeMoriImTool("mori_im_send_message",{...args,chatId:"forbidden-group"},meta,auth)).rejects.toThrow("原消息");
+        await host.executeMoriImTool("mori_im_send_message",args,meta,auth);
+        return "合成结果";
+      },
+    });
+    const msg=(id:string,text:string,ext:Partial<NormalizedInboundMessage>={})=>({...makeInbound({
+      platformEventId:id,platformMessageId:"om_"+id,text,mentionedBot:false,...ext,
+    }),senderType:"user" as const});
+    const finish=async(message:NormalizedInboundMessage)=>{
+      for(let i=0;i<1000;i++){
+        const row=host.store.findInboundEventByPlatformMessageId(channelId,message.platformMessageId);
+        const receipt=row&&host.store.inbox.getBySourceRef(row.id);
+        const batch=row?.batchId&&host.store.getMessageBatch(row.batchId);
+        if(receipt&&["consumed","unknown","rejected","cancelled"].includes(receipt.state))return {row,receipt,batch:batch||undefined};
+        if(row?.ingestStatus==="ignored_chat_not_allowed")return {row,receipt:undefined,batch:undefined};
+        await Bun.sleep(5);
+      }
+      throw Error("synthetic event did not settle");
+    };
+    const receive=async(message:NormalizedInboundMessage)=>{await host.handleInboundMessage(message);return finish(message);};
+    try {
+      await host.initialize();
+      const cfg={appId:"cli_ambient_test",processingMode:"active" as const,groupScopeMode:"allowlist" as const,
+        allowedChatIds:["oc_test_group_1"],groupRequireMention:false,directMessageMode:"owner_only" as const};
+      await host.saveFeishuChannel({config:cfg,appSecret:"fixture"});
+      await host.setActivation({enabled:true,enabledPlatforms:["feishu"]});
+      host.publishPolicy({bundle:{...DEFAULT_OPERATOR_POLICY_BUNDLE,
+        triageModel:{providerId:"prov_jev",modelId:"jev-latest",candidateModelId:"cand_jev"},
+        flowControl:{...DEFAULT_OPERATOR_POLICY_BUNDLE.flowControl,maxTriageConcurrency:4,debounceWindowMs:0}},requireTriageModel:true});
+      await host.toggleChannel({channelId,enabled:true});
+      host.bindOwnerIdentity({channelId,platformUserId:"ou_owner_001"});
+      // A first natural request receives a medium classifier confidence;
+      // it may be reviewed by Main but never auto-acked or forced to reply.
+      signals.set("请查今天的积分签到",[0.74]);
+      const first=msg("first","请查今天的积分签到");
+      const a=await receive(first);
+      expect(a.receipt?.classification).toBe("related");
+      expect(a.batch?.status).toBe("replied");
+      expect(runs.at(-1)).toMatchObject({source:first.platformMessageId,review:true});
+      expect(adapter.sentTexts.at(-1)?.address.replyToMessageId).toBe(first.platformMessageId);
+      expect(adapter.reactions).toEqual([]);
+      // Cold/unrelated context from another author or group is never sent to JEV.
+      const quiet=msg("quiet","同事闲聊",{senderPlatformId:"ou_colleague"});
+      expect((await receive(quiet)).receipt?.classification).toBe("ambient_quiet");
+      const other=msg("outside","NEVER_OTHER_GROUP",{address:{...first.address,chatId:"outside",replyToMessageId:"om_outside"}});
+      const beforeOther=seen.length;
+      expect((await receive(other)).row?.ingestStatus).toBe("ignored_chat_not_allowed");
+      expect(seen).toHaveLength(beforeOther);
+      // The user's immediate exact self-quote provides context even if JEV is unavailable.
+      signals.set("也看看为什么失败",["error"]);
+      const quote=msg("quote","也看看为什么失败",{rawMeta:{parentId:first.platformMessageId}});
+      expect((await receive(quote)).batch?.status).toBe("replied");
+      expect(runs.at(-1)).toMatchObject({source:quote.platformMessageId,review:true});
+      expect(seen.at(-1)?.context).toContain("请查今天的积分签到");
+      expect(seen.at(-1)?.context).not.toContain("同事闲聊");
+      expect(seen.at(-1)?.context).not.toContain("NEVER_OTHER_GROUP");
+      expect(seen.at(-1)?.context).not.toContain("/private/NEVER_SEND");
+      // A low, confident negative remains silent even with recent bot replies.
+      const count=runs.length;
+      expect((await receive(msg("chatter","今天吃什么"))).receipt?.classification).toBe("ambient_quiet");
+      const mentions=seen.length;
+      expect((await receive(msg("other-target","请小李回答",{rawMeta:{mentionedOther:true}}))).receipt?.classification).toBe("ambient_quiet");
+      expect(seen).toHaveLength(mentions);
+      expect(runs).toHaveLength(count);
+      // Unmarked continuation with a recent confirmed same-requester reply.
+      signals.set("optional quiet",[0.53]);
+      const optional=msg("optional-quiet","optional quiet");
+      expect((await receive(optional)).receipt?.classification).toBe("ambient_pending");
+      expect(runs.at(-1)).toMatchObject({source:optional.platformMessageId,review:true});
+      expect(adapter.sentTexts.some(x=>x.address.replyToMessageId===optional.platformMessageId)).toBe(false);
+      signals.set("optional failure",[0.53]);
+      const failed=msg("optional-failed","optional failure");
+      expect((await receive(failed)).receipt?.state).toBe("unknown");
+      expect(adapter.sentTexts.some(x=>x.address.replyToMessageId===failed.platformMessageId)).toBe(false);
+      // A foreign quote must not inherit the user's earlier reply context.
+      signals.set("foreign quote",[0.4,0.4]);
+      const foreign=msg("foreign-quote","foreign quote",{rawMeta:{parentId:quiet.platformMessageId}});
+      const f=await receive(foreign);
+      expect(f.receipt?.classification).toBe("ambient_pending");
+      expect(runs.some(x=>x.source===foreign.platformMessageId)).toBe(false);
+      expect(seen.filter(x=>x.message==="foreign quote").every(x=>x.context==="")).toBe(true);
+      expect(host.store.listTraceSteps(f.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
+        classification:"ambient_pending",reason:"not_confirmed",anchor:"none",attempts:[{status:"classified",related:0.4},{status:"classified",related:0.4}],
+      });
+      // Concurrent explicit @ must proceed without awaiting slow JEV; recall
+      // the ambiguous event before its classifier returns, never create a turn.
+      signals.set("slow classification",["delayed"]);
+      const slow=msg("slow","slow classification",{rawMeta:{parentId:quiet.platformMessageId}});
+      await host.handleInboundMessage(slow);
+      await inFlight;
+      const ping=msg("explicit","看这个",{mentionedBot:true});
+      const pingResult=await receive(ping);
+      expect(pingResult.batch?.status).toBe("replied");
+      expect(seen.some(x=>x.message==="看这个")).toBe(false);
+      await host.handleInboundRecall({channelId,platform:"feishu",platformMessageId:slow.platformMessageId,chatId:slow.address.chatId,occurredAt:new Date().toISOString(),recallType:"message_owner"});
+      release();await Bun.sleep(25);
+      expect((await finish(slow)).receipt?.recalledAt).toBeDefined();
+      expect(runs.some(x=>x.source===slow.platformMessageId)).toBe(false);
+      // Real timeout, one bounded recheck for unanchored owner utterance.
+      signals.set("timed request",["timeout",0.91]);
+      const timed=msg("timed","timed request",{rawMeta:{parentId:quiet.platformMessageId}});
+      const tr=await receive(timed);
+      expect(tr.batch?.status).toBe("replied");
+      expect(host.store.listTraceSteps(tr.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
+        reason:"classified_related", attempts:[{status:"unavailable",cause:"timeout"},{status:"classified",related:0.91}],
+      });
+      // Explicit platform reply to actual Shell audit bypasses classifier.
+      const beforeReply=seen.length;
+      const reply=msg("reply","继续核查",{rawMeta:{parentId:adapter.sentTexts.length?"om_reply_"+adapter.sentTexts.length:"never"}});
+      expect((await receive(reply)).batch?.status).toBe("replied");
+      expect(seen).toHaveLength(beforeReply);
+      await host.handleInboundMessage(reply);await Bun.sleep(20);
+      expect(runs.filter(x=>x.source===reply.platformMessageId)).toHaveLength(1);
+      // Circuit: unknown/unavailable is distinguishable and not retried forever.
+      for(let i=0;i<3;i++){
+        signals.set("lost-"+i,["error","error"]);
+        await receive(msg("lost-"+i,"lost-"+i,{rawMeta:{parentId:quiet.platformMessageId}}));
+      }
+      const n=seen.length;
+      const cir=await receive(msg("circuit","circuit",{rawMeta:{parentId:quiet.platformMessageId}}));
+      expect(cir.receipt?.classification).toBe("ambient_pending");
+      expect(seen).toHaveLength(n);
+      expect(host.store.listTraceSteps(cir.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
+        reason:"not_confirmed",attempts:[{status:"unavailable",cause:"circuit_open"}]});
+      // True @-only policy cannot be bypassed by context / circuit fallback.
+      await host.saveFeishuChannel({config:{...cfg,groupRequireMention:true}});
+      const strict=await receive(msg("strict","继续看看"));
+      expect(strict.row?.ingestStatus).toBe("ignored_no_mention");
+      expect(runs.some(x=>x.source==="om_strict")).toBe(false);
+    } finally {release();await host.close();rmSync(base,{recursive:true,force:true});}
+  },20000);
   test("defaults Operator to inactive on a fresh store, gates IM tools until activated, and supports clean deactivation", async () => {
     let fakeAdapter: FakeFeishuAdapter | undefined;
     const host = new OperatorHost({

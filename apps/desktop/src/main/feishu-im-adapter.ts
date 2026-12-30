@@ -1577,6 +1577,9 @@ export class FeishuIMAdapter implements IMChannelAdapter {
             ...(typeof raw.tenant_key==="string" ? {eventTenantKey:raw.tenant_key}:{}),
             messageType,
             inThread,
+            // A structured @ to another recipient must not be mistaken for
+            // a natural continuation addressed to this bot. IDs stay here.
+            ...(!mentionedBot && mentions.length > 0 ? { mentionedOther: true } : {}),
             senderType,
             senderTypeRaw: rawSenderType,
             ...(chatType === "group" && groupDisplayText !== cleanedText ? { groupDisplayText } : {}),

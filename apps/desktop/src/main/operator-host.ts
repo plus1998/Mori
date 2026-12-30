@@ -227,6 +227,8 @@ export interface OperatorHostDeps {
   imOnlyApprovals?: boolean;
   prepareColleagueSession?: () => Promise<PreparedAssistantSession>;
   configuredAssistantModel?: () => string;
+  /** Public assistant name/role label only; never instructions, memory or project data. */
+  receptionIdentity?: () => {name:string;roleTitle:string};
   /** Assistant instance identity owning this operator/memory/knowledge engine. Defaults to "work_default" for legacy callers. */
   assistantId?: string;
   assistantKind?: AssistantKind;
@@ -319,6 +321,9 @@ export interface OperatorHostDeps {
   /** Privileged Owner Mori Operator runtime (ONLY invoked for principal.role === "owner"). */
   runOwnerOperator?: (input: {
     singleApprovalId?: string;
+    /** A bounded, authorized continuation needs Main to decide whether to engage; never force a group reply. */
+    ambientReview?: boolean;
+    ambientContext?: string;
     batch: MessageBatchRecord;
     triageRun: TriageRunRecord;
     message: NormalizedInboundMessage;
@@ -586,10 +591,14 @@ export class OperatorHost {
             await this.executeReadyBatch(batch,message,live);
             if(this.closed)return;
             const actual=this.store.getMessageBatch(batch.id);
-            for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{
-              state:actual?.status==="failed" ? "unknown" : "consumed",
-              receipt:batch.id, ...(actual?.error ? {reason:actual.error} : {}),
-            });
+            for (const entry of attempts) {
+              const latest=this.store.inbox.get(entry.key);
+              if(latest?.recalledAt!==undefined)continue;
+              this.store.inbox.settle(entry.key,entry.attemptId!,{
+                state:actual?.status==="failed" ? "unknown" : "consumed",
+                receipt:batch.id, ...(actual?.error ? {reason:actual.error} : {}),
+              });
+            }
           } catch(error) {
             if(this.closed)return;
             for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{state:"unknown",reason:String(error)});
@@ -655,6 +664,8 @@ export class OperatorHost {
           if(scope?.platform==="feishu"){
             const inThread=Boolean(address.inThread||(record.payload.opts as OutboundSendOptions|undefined)?.replyInThread);
             const origin=address.replyToMessageId?this.store.findInboundEventByPlatformMessageId(address.channelId,address.replyToMessageId):undefined;
+            const originReceipt=origin&&this.store.inbox.getBySourceRef(origin.id);
+            if(originReceipt?.recalledAt!==undefined)return "原飞书消息已撤回，未发送。";
             if(scope.threadKey!=="main"){
               if(!inThread||!origin||origin.threadKey!==scope.threadKey||origin.chatId!==scope.chatId)return false;
             }else{
@@ -2533,12 +2544,22 @@ export class OperatorHost {
    * create/update interactive cards, and recall messages sent by the bot.
    */
   async executeMoriImTool(name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta, capturedAuthority?:TopicAuthority): Promise<unknown> {
+    if(meta?.ambientReview&&!capturedAuthority)throw new Error("待判断群消息缺少原授权。");
     if(capturedAuthority&&!this.verifyTopicAuthority(capturedAuthority))throw new Error("原请求授权已变化");
     if(meta?.scheduledDelivery&&["mori_im_send_card","mori_im_update_card","mori_im_send_image","mori_im_send_file"].includes(name))
       throw new Error("定时事项请通过一次原址的简明文字回报，不自动复制卡片或附件。");
     if(capturedAuthority && ["mori_im_send_message","mori_im_send_card","mori_im_update_card","mori_im_send_file","mori_im_send_image"].includes(name)){
       if(!meta?.scheduledDelivery&&meta?.platformMessageId&&this.store.inbox.outboundHeld(capturedAuthority.scopeId,capturedAuthority.principalId,meta.platformMessageId))
         throw new Error("原请求人已暂停尚未发送的内容，必须重新确认，不得绕过发送。");
+      if(meta?.ambientReview) {
+        // Discretionary reception is not authorization to proactively send
+        // elsewhere. Even if Main elects to engage, address only this source.
+        if(meta.platform!=="feishu"||meta.chatType!=="group"||!meta.platformMessageId||
+          (args.channelId||this.defaultFeishuChannelId)!==meta.channelId||
+          args.chatId!==meta.chatId||args.replyToMessageId!==meta.platformMessageId||
+          args.platformUserId||args.chatType!=="group"||name==="mori_im_update_card")
+          throw new Error("待判断的群消息只允许直接回复该条原消息，不得更换群聊、收件人或卡片。");
+      }
       const internalPattern=/\b(?:S-[a-f\d]{12}|W-\d{3,}|(?:wi|topic|scope|action|reply|share|subscription|lease|smsg|worker|execution|attempt)_[a-f\d-]{12,})\b/i;
       const textFields=["text","title","markdownBody","fileName"];
       const labels=Array.isArray(args.buttons)?args.buttons.map(b=>b&&typeof b==="object"?(b as Record<string,unknown>).label:undefined):[];
@@ -4932,7 +4953,10 @@ export class OperatorHost {
 
     // The optional bounded urgency hint can only prioritize an already authorized message.
     // Hardware/explicit card controls never depend on a model signal.
-    const hint=!exactSendHold&&this.coordinator.busy&&(message.mentionedBot||message.address.chatType!=="group")
+    const queueState=this.coordinator.getStats();
+    const queueFull=queueState.queued>0||queueState.activeTotal>=
+      Math.max(1,extractFlowControl(publishedPolicy.bundle).maxTriageConcurrency);
+    const hint=!exactSendHold&&queueFull&&(message.mentionedBot||message.address.chatType!=="group")
       ? await this.classifyInboundJev(message.text)
       : undefined;
     const urgent=exactSendHold||(hint?.status==="classified"&&(hint.urgent>=0.8||hint.correction>=0.85)&&hint.risk<0.9);
@@ -5127,18 +5151,94 @@ export class OperatorHost {
   }
 
   /** Admin manual diagnostics use exactly the same bounded, non-business JEV path. */
-  async classifyInboundJev(text:string,context?:string):Promise<JevSignal> {
-    if(this.triageCircuit.openUntilMs>Date.now())return {status:"unavailable",reason:"轻分类临时熔断"};
+  async classifyInboundJev(text:string,context?:string,timeoutMs?:number):Promise<JevSignal> {
+    if(this.triageCircuit.openUntilMs>Date.now())return {status:"unavailable",cause:"circuit_open",reason:"轻分类临时熔断"};
     const selection=this.store.getPublishedPolicy().bundle.triageModel;
     try {
       const route=selection && this.deps.resolveTriageModelRoute?.(selection);
-      const result=await classifyJevMessage({...(route?{route}:{}),text,...(context?{context}:{}),
+      const result=await classifyJevMessage({...(route?{route}:{}),text,...(context?{context}:{}),...(timeoutMs?{timeoutMs}:{}),
         ...(this.deps.triageFetcher?{fetcher:this.deps.triageFetcher}:{}),
       });
       if(result.status==="classified"){this.triageCircuit.consecutiveFailures=0;this.triageCircuit.openUntilMs=0;}
-      else if(route&&++this.triageCircuit.consecutiveFailures>=3){this.triageCircuit.openUntilMs=Date.now()+60_000;}
+      else if(route&&result.cause!=="not_configured"&&++this.triageCircuit.consecutiveFailures>=3){this.triageCircuit.openUntilMs=Date.now()+60_000;}
       return result;
-    } catch{return {status:"unavailable",reason:"轻分类服务未就绪"};}
+    } catch{return {status:"unavailable",cause:"invalid_or_transport",reason:"轻分类服务未就绪"};}
+  }
+
+  /** Build a small *group-visible* hint, not business routing or model memory.
+   * Exact same channel/chat/tenant/platform-thread, requester and live Inbox
+   * grant are required; raw quotedText, other people, private topics, tools,
+   * paths and attachment content are deliberately not supplied. */
+  private ambientContext(batch:MessageBatchRecord,message:NormalizedInboundMessage,auth:TopicAuthority): {
+    text:string; anchor:"none"|"own_quote"|"recent_reply"|"recent_pending"; sources:string[]; sentRef?:string;
+  } {
+    const before=Date.parse(batch.createdAt);
+    const cutoff=before-5*60_000;
+    const ids=new Set([message.rawMeta.parentId,message.rawMeta.quotedMessageId]
+      .filter((id):id is string=>typeof id==="string"&&!!id&&id!==message.platformMessageId));
+    const seen=new Set<string>();
+    const lines:string[]=[];
+    let sentRef:string|undefined;
+    let anchor:"none"|"own_quote"|"recent_reply"|"recent_pending"="none";
+    const safe=(event:InboundEventRecord|undefined) => {
+      if(!event||event.ingestStatus!=="accepted"||event.chatType!=="group"||
+        event.senderPlatformId!==message.senderPlatformId||event.principalId!==auth.principalId||
+        event.channelId!==batch.channelId||event.chatId!==batch.chatId||
+        batch.eventIds.includes(event.id)||event.platformMessageId===message.platformMessageId||
+        event.rawMeta.senderType==="app"||event.rawMeta.senderType==="unknown")return;
+      const when=Date.parse(event.receivedAt);
+      if(!Number.isFinite(when)||when>before||when<cutoff)return;
+      const receipt=this.store.inbox.getBySourceRef(event.id);
+      if(!receipt||receipt.recalledAt!==undefined||!["claimed","accepted","consumed"].includes(receipt.state)||
+        receipt.identity.platform!==message.platform||receipt.identity.channelId!==batch.channelId||
+        receipt.identity.targetId!==this.assistantId||receipt.identity.sourceId!==event.platformMessageId||
+        receipt.scopeId!==auth.scopeId||receipt.principalId!==auth.principalId||
+        receipt.authorityVersion!==auth.authorityVersion)return;
+      return {event,receipt};
+    };
+    const push=(event:InboundEventRecord,label:string) => {
+      if(seen.has(event.id))return;
+      seen.add(event.id);
+      const text=event.textContent.trim().slice(0,280)|| (event.attachments.length?"[含附件]":"[无文字]");
+      lines.push(label+"："+text);
+    };
+    for(const id of ids) {
+      const quoted=safe(this.store.workGroupReplySource(batch.channelId,this.assistantId,batch.chatId,id));
+      if(quoted){push(quoted.event,"同一发件人刚才被引用的消息"); anchor="own_quote";}
+    }
+    // A sent non-recalled reply linked to the same authorised requester is
+    // a stronger continuation signal than simply being the latest group talk.
+    const outbound=this.store.listRecentOutboundMessages({channelId:batch.channelId,chatId:batch.chatId,
+      sinceIso:new Date(cutoff).toISOString(),limit:12});
+    for(const out of outbound) {
+      if(out.recalledAt||out.chatType!=="group"||!out.replyToMessageId||Date.parse(out.createdAt)>before)continue;
+      const source=safe(this.store.workGroupReplySource(batch.channelId,this.assistantId,batch.chatId,out.replyToMessageId));
+      if(!source)continue;
+      if(anchor==="none")anchor="recent_reply";
+      push(source.event,"同一发件人已处理的消息");
+      sentRef=out.platformMessageId;
+      lines.push("本助理在原群已送达的回复："+(out.msgType==="text"?out.contentPreview.slice(0,240):"[已回复附件]"));
+      break;
+    }
+    if(!ids.size) {
+      // Only a very recent pending *same-sender* message can supplement the
+      // evidence. A whole chat history or another person's quoted text cannot.
+      for(const row of this.store.listRecentInboundEventsForChat(batch.channelId,batch.chatId,12)) {
+        const prior=safe(row);
+        if(!prior||before-Date.parse(row.receivedAt)>90_000||prior.receipt.classification==="ambient_quiet")continue;
+        // In simultaneous ingress the older receipt may still be classifying.
+        const pending=prior.receipt.classification==="ambient_pending"||
+          (prior.receipt.state==="claimed"&&prior.receipt.classification===undefined);
+        if(!pending)continue;
+        push(row,"同一发件人近期尚待判断的消息");
+        if(anchor==="none")anchor="recent_pending";
+        break;
+      }
+    }
+    // If the person explicitly quoted another message unrelated to Shell,
+    // older routine group replies must not by themselves become an anchor.
+    if(ids.size&&anchor!=="own_quote")return {text:"",anchor:"none",sources:[]};
+    return {text:lines.join("\n").slice(0,1200),anchor,sources:[...seen],...(sentRef?{sentRef}:{})};
   }
 
   private async executeReadyBatch(
@@ -5198,15 +5298,85 @@ export class OperatorHost {
     const explicitReply=typeof message.rawMeta.parentId==="string" &&
       this.store.isChatReplyTarget(batch.channelId,batch.chatId,message.rawMeta.parentId);
     const holdControl=batch.eventIds.some(id=>{const receipt=this.store.inbox.getBySourceRef(id);return receipt&&this.store.inbox.isHoldControl(receipt.key);});
+    const batchAuth=this.topicAuthority(message,principal);
+    const current=()=>!this.closed&&this.verifyTopicAuthority(batchAuth)&&batch.eventIds.every(id=>{
+      const entry=this.store.inbox.getBySourceRef(id);
+      return entry?.recalledAt===undefined&&entry?.state==="claimed"&&entry.scopeId===batchAuth.scopeId&&
+        entry.principalId===batchAuth.principalId&&entry.authorityVersion===batchAuth.authorityVersion;
+    });
+    const skipAmbient=(classification:"ambient_quiet"|"ambient_pending",reason:string,detail:Record<string,unknown>={})=>{
+      if(this.closed)return;
+      this.store.saveMessageBatch({...batch,status:"ignored",updatedAt:nowIso()});
+      for(const id of batch.eventIds)if(this.store.inbox.getBySourceRef(id)?.recalledAt===undefined)
+        this.store.inbox.classifySource(id,classification);
+      this.store.appendTraceStep({batchId:batch.id,stage:"gate1_triage",status:"skipped",
+        summary:"群消息保持静默，原消息已留存。",detail:{classification,reason,...detail}});
+      this.store.appendTraceStep({batchId:batch.id,stage:"gate2_operator",status:"skipped",summary:"群消息未交助理处理",detail:{reason}});
+      this.notifyChanged();
+    };
+    let ambientReview=false;
+    let ambientReviewContext:string|undefined;
+    if(ambient&&message.rawMeta.mentionedOther===true&&!singleApprovalId&&!holdControl){
+      skipAmbient("ambient_quiet","addressed_elsewhere");return;
+    }
     if(ambient && !explicitReply && !singleApprovalId && !holdControl){
-      const signal=await this.classifyInboundJev(batch.combinedText);
-      if(signal.status!=="classified" || signal.related<0.80 || signal.risk>=0.90){
-        this.store.saveMessageBatch({...batch,status:"ignored",updatedAt:nowIso()});
-        for(const id of batch.eventIds)this.store.inbox.classifySource(id,signal.status==="classified"&&signal.related<=0.2?"ambient_quiet":"ambient_pending");
-        this.store.appendTraceStep({batchId:batch.id,stage:"gate1_triage",status:"skipped",summary:"未明确指向的群消息：轻分类未确认相关，保持静默。",detail:{classification:signal.status}});
-        this.store.appendTraceStep({batchId:batch.id,stage:"gate2_operator",status:"skipped",summary:"群消息未交助理处理",detail:{}});
-        this.notifyChanged();return;
+      const gateStarted=Date.now();
+      if(!current()){skipAmbient("ambient_pending","authority_or_recall");return;}
+      const cfg=normalizeFeishuChannelConfig(this.store.getChannelPublic(message.channelId)?.config);
+      if(cfg.groupRequireMention){skipAmbient("ambient_quiet","mention_required");return;}
+      const context=this.ambientContext(batch,message,batchAuth);
+      const identity=this.deps.receptionIdentity?.();
+      const contextCurrent=()=>context.sources.every(id=>{
+        const source=this.store.inbox.getBySourceRef(id);
+        return !!source&&source.recalledAt===undefined&&["claimed","accepted","consumed"].includes(source.state)&&
+          source.scopeId===batchAuth.scopeId&&source.principalId===batchAuth.principalId&&source.authorityVersion===batchAuth.authorityVersion;
+      })&&(!context.sentRef||this.store.isChatReplyTarget(batch.channelId,batch.chatId,context.sentRef));
+      const classificationContext=[
+        ...(identity?[JSON.stringify({助理:identity.name.slice(0,80),职责:identity.roleTitle.slice(0,80)})]:[]),
+        context.text,
+      ].filter(Boolean).join("\n").slice(0,1200);
+      // Broad owner identity alone is not evidence that a group utterance is
+      // addressed to Mori. Strong recent evidence allows a *discretionary*
+      // Main turn; unanchored uncertainty gets at most one bounded recheck.
+      const mayReview=principal.role==="owner"&&Boolean(this.deps.runOwnerOperator);
+      const concrete=context.anchor==="own_quote"||context.anchor==="recent_reply";
+      const samples: Array<Record<string,unknown>>=[];
+      const classify=async(timeoutMs:number)=>{
+        const started=Date.now();
+        const signal=await this.classifyInboundJev(batch.combinedText,classificationContext||undefined,timeoutMs);
+        samples.push(signal.status==="classified"?
+          {status:signal.status,related:signal.related,risk:signal.risk,latencyMs:Date.now()-started}:
+          {status:signal.status,cause:signal.cause,latencyMs:Date.now()-started});
+        return signal;
+      };
+      let signal=await classify(1800);
+      if(!current()){skipAmbient("ambient_pending","authority_or_recall");return;}
+      if(!contextCurrent()){skipAmbient("ambient_pending","context_recalled");return;}
+      const negative=(s:JevSignal)=>s.status==="classified"&&(s.related<=0.2||s.risk>=0.9);
+      const positive=(s:JevSignal)=>s.status==="classified"&&s.related>=0.8&&s.risk<0.9;
+      const candidate=(s:JevSignal)=>mayReview&&s.status==="classified"&&s.risk<0.9&&
+        (s.related>=(context.anchor==="none"?0.65:0.45));
+      if(mayReview&&!negative(signal)&&!positive(signal)&&!candidate(signal)&&
+        !(signal.status==="unavailable"&&concrete)&&
+        (signal.status==="classified"||signal.cause==="timeout"||signal.cause==="invalid_or_transport")){
+        signal=await classify(2400);
+        if(!current()){skipAmbient("ambient_pending","authority_or_recall");return;}
+        if(!contextCurrent()){skipAmbient("ambient_pending","context_recalled");return;}
       }
+      const detail={anchor:context.anchor,attempts:samples,gateLatencyMs:Date.now()-gateStarted};
+      const reason=positive(signal)?"classified_related":
+        negative(signal)?(signal.status==="classified"&&signal.risk>=0.9?"classified_risk":"classified_unrelated"):
+        candidate(signal)?"owner_discretionary_context":
+        mayReview&&concrete&&signal.status==="unavailable"?"owner_discretionary_unavailable":"not_confirmed";
+      ambientReview=reason==="owner_discretionary_context"||reason==="owner_discretionary_unavailable";
+      if(ambientReview)ambientReviewContext=context.text;
+      if(!positive(signal)&&!ambientReview){
+        skipAmbient(reason==="classified_unrelated"?"ambient_quiet":"ambient_pending",reason,detail);return;
+      }
+      this.store.appendTraceStep({batchId:batch.id,stage:"gate1_triage",status:"ok",
+        summary:ambientReview?"相关性待本助理判断，未强制回复或自动确认。":"轻分类确认相关，交给助理。",
+        durationMs:Date.now()-gateStarted,detail:{...detail,reason,ambientReview}});
+      for(const id of batch.eventIds)this.store.inbox.classifySource(id,ambientReview?"ambient_pending":"related");
     }
     // A genuine same-group human quote can grant shared identity only; the
     // other requester's original native context and work evidence stay private.
@@ -5218,11 +5388,12 @@ export class OperatorHost {
     if (principal.role === "owner" && this.deps.runOwnerOperator) {
       try {
         assertOwnerStillBound();
-        acknowledgeAmbient();
+        if(!singleApprovalId&&!current()){if(ambient)skipAmbient("ambient_pending","authority_or_recall");return;}
+        if(!ambientReview)acknowledgeAmbient();
         const startedAt = nowIso();
-        const recalledMemories = singleApprovalId ? [] : await this.memory.recallForTriage(batch.chatType === "group" ? PUBLIC_MEMORY_PREVIEW : memoryCaller, batch.combinedText);
+        const recalledMemories = singleApprovalId || ambientReview ? [] : await this.memory.recallForTriage(batch.chatType === "group" ? PUBLIC_MEMORY_PREVIEW : memoryCaller, batch.combinedText);
         assertOwnerStillBound();
-        const recalledKnowledge = singleApprovalId ? [] : await this.knowledge.recallForTriage(
+        const recalledKnowledge = singleApprovalId || ambientReview ? [] : await this.knowledge.recallForTriage(
           batch.chatType === "group" ? this.groupKnowledgeCaller(memoryCaller) : memoryCaller,
           batch.combinedText,
         );
@@ -5285,16 +5456,25 @@ export class OperatorHost {
           latencyMs: 0,
           createdAt: startedAt,
         };
+        if (!singleApprovalId&&!current()){if(ambient)skipAmbient("ambient_pending","authority_or_recall");return;}
+        if (!ambient || explicitReply || singleApprovalId || holdControl) this.store.appendTraceStep({
+          batchId: batch.id, stage: "gate1_triage",status:"skipped",
+          summary: "主人明确指向本助理，直接进入主助理。",
+          detail: {reception:"authorized_main"},
+        });
+        const receipt=batch.eventIds.map(id=>this.store.inbox.getBySourceRef(id)).find(x=>x!==undefined);
         this.store.appendTraceStep({
           batchId: batch.id,
-          stage: "gate1_triage",
-          status: "skipped",
-          summary: "主人消息直接进入主 Agent（不经第一关分诊或快捷拦截）。",
-          detail: { reception: "authorized_main" },
+          stage: "context_assemble",status:"ok",
+          summary: ambientReview ? "主人群消息进入本助理自行判断。" : "主人消息进入主助理。",
+          detail: { reception: "authorized_main", ambientReview,
+            ingressToDispatchMs:Math.max(0,Date.now()-(receipt?.receivedAt??Date.parse(batch.createdAt))),
+            batchToDispatchMs:Math.max(0,Date.now()-Date.parse(batch.createdAt)) },
         });
         const desktopSummary = await this.deps.runOwnerOperator({
           batch,
           triageRun: syntheticRun,
+          ...(ambientReview?{ambientReview:true,ambientContext:ambientReviewContext??""}:{}),
           ...(singleApprovalId ? { singleApprovalId } : {}),
           message,
           principal,
@@ -5306,7 +5486,8 @@ export class OperatorHost {
           limit: 20,
         }).filter((outbound) => outbound.replyToMessageId
           ? outbound.replyToMessageId === message.platformMessageId
-          : !message.address.inThread);
+          : !ambientReview && !message.address.inThread);
+        if(ambientReview&&sentOutbound.length>0)for(const id of batch.eventIds)this.store.inbox.classifySource(id,"related");
         this.store.saveMessageBatch({
           ...batch,
           status: sentOutbound.length > 0 ? "replied" : "ignored",
@@ -5324,6 +5505,8 @@ export class OperatorHost {
             runtime: "owner_direct",
             activeOutboundCount: sentOutbound.length,
             desktopSummaryLength: desktopSummary.length,
+            ambientReview,
+            operatorDurationMs:Math.max(0,Date.now()-Date.parse(startedAt)),
           },
         });
       } catch (error) {
@@ -5334,7 +5517,7 @@ export class OperatorHost {
           error: msg,
           updatedAt: nowIso(),
         });
-        const errorReply = await this.replyOwnerFailureToIm(batch, message, error);
+        const errorReply = ambientReview ? {sent:false} : await this.replyOwnerFailureToIm(batch, message, error);
         this.store.appendTraceStep({
           batchId: batch.id,
           stage: "gate2_operator",
