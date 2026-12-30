@@ -599,6 +599,7 @@ export const IPC_CHANNELS = {
   ttsReadAloudCancel: "tts-read-aloud:cancel",
   videoSettingsGet: "video-settings:get",
   videoSettingsSave: "video-settings:save",
+  videoApprovalImage: "video-generation:approval-image",
   videoReview: "video-generation:review",
   videoReviewDiscard: "video-generation:discard-review",
   videoCreate: "video-generation:create",
@@ -3211,6 +3212,7 @@ export interface BashApprovalNetworkPolicyAmendment {
 }
 
 export interface BashApprovalRequest {
+  videoReview?: import("./video-generation").VideoReview;
   mcpToolApproval?: import("./mcp").McpToolApprovalTarget;
   defaultToNo?: boolean;
   suppressAlwaysAllowRule?: boolean;

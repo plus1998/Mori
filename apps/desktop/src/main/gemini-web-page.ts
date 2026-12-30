@@ -3,21 +3,63 @@ import type { installGeminiWebChannel } from "./gemini-web-channel";
 // Runs in an isolated target of the selected account. No page state, signed
 // resource URLs or Google headers are returned to the desktop or the agent.
 export function createGeminiVideoPage(install: typeof installGeminiWebChannel) {
-  const buttons = () => Array.from(document.querySelectorAll("button"));
+  const buttons = () => Array.from(document.querySelectorAll<HTMLElement>("button,[role=button]"));
   const label = (b: HTMLElement | undefined) => b?.ariaLabel || b?.innerText || "";
+  const visible = (b: HTMLElement) =>
+    !b.matches(":disabled,[aria-disabled=true]") && b.getClientRects().length > 0;
   const find = (pattern: RegExp) => buttons().find((b) => pattern.test(label(b)));
   const input = () =>
+    document.querySelector<HTMLElement>('[data-test-id="prompt-input"][contenteditable=true]') ??
     document.querySelector<HTMLElement>(
       "[contenteditable=true][role=textbox], [contenteditable=true][aria-label]",
     );
-  const ratioButton = () => find(/宽高比|寬高比|長寬比|aspect ratio/i);
-  const formatButton = () => find(/^(格式|Format)/i);
-  const menu = (pattern: RegExp, role = "menuitemradio") =>
-    Array.from(document.querySelectorAll<HTMLElement>("[role=" + role + "]")).find((e) =>
-      pattern.test(label(e)),
+  // Gemini's compact composer uses Material Symbols inside icon-only buttons.
+  // Scope the "+" to the input, never to the sidebar's new-chat control.
+  const symbol = (el: HTMLElement, icon: RegExp) => icon.test(el.innerText?.trim().split(/\s+/)[0] ?? "");
+  function toolsButton() {
+    for (let group = input()?.parentElement; group && group !== document.body; group = group.parentElement) {
+      const menus = Array.from(group.querySelectorAll<HTMLElement>("button,[role=button]")).filter(visible);
+      const plus = menus.find((b) => symbol(b, /^(plus|add|add_circle|[+＋])$/));
+      if (plus) return plus;
+      if (group.tagName === "FORM") {
+        const triggers = menus.filter((b) => b.getAttribute("aria-haspopup") === "menu");
+        if (triggers.length === 1) return triggers[0];
+        break;
+      }
+    }
+    return buttons().find(
+      (b) =>
+        visible(b) &&
+        /选择工具|選擇工具|打开输入菜单|開啟輸入選單|open input menu|tools and upload|add files and tools|^tools$/i.test(
+          label(b),
+        ),
     );
+  }
+  const ratioButton = () =>
+    buttons().find(
+      (b) => /宽高比|寬高比|長寬比|aspect ratio/i.test(label(b)) || symbol(b, /^crop_(16_9|9_16)$/),
+    );
+  const formatButton = () => {
+    const ratio = ratioButton();
+    const pair = ratio?.parentElement?.parentElement?.querySelectorAll<HTMLElement>(
+      "button[aria-haspopup=menu]",
+    );
+    if (pair?.length === 2 && pair[0] === ratio) return pair[1];
+    return find(/^(格式|Format)/i);
+  };
+  function menu(pattern: RegExp, icon: RegExp, tool = false) {
+    const selector = tool ? "[role=menuitemcheckbox],[role=menuitem]" : "[role=menuitemradio]";
+    return Array.from(document.querySelectorAll<HTMLElement>(selector)).find(
+      (e) => visible(e) && (symbol(e, icon) || pattern.test(label(e))),
+    );
+  }
   const video = /创作视频|生成视频|製作影片|生成影片|建立影片|create (?:a )?video|generate (?:a )?video/i;
-  const isVideo = () => !!find(/取消选择.*生成视频|取消選取.*影片|(?:deselect|remove|unselect).*(?:video)/i);
+  const isVideo = () =>
+    buttons().some(
+      (b) =>
+        /取消选择.*生成视频|取消選取.*影片|(?:deselect|remove|unselect).*(?:video)/i.test(label(b)) ||
+        (symbol(b, /^movie$/) && !!ratioButton() && !b.closest("[role=menu]")),
+    );
   const format = /视频|影片|video/i;
   const wait = async <T>(fn: () => T, issue: string, seconds = 12) => {
     const until = Date.now() + seconds * 1000;
@@ -60,8 +102,15 @@ export function createGeminiVideoPage(install: typeof installGeminiWebChannel) {
       names.every((name, i) => removed[i]?.includes(name))
     );
   };
-  const checkRatio = (ratio: string) => label(ratioButton()).includes(ratio);
-  const checkFormat = () => format.test(formatButton()?.ariaLabel || "");
+  const ratioIcon = (ratio: string) => (ratio === "9:16" ? /^crop_9_16$/ : /^crop_16_9$/);
+  const checkRatio = (ratio: string) => {
+    const b = ratioButton();
+    return b && (label(b).includes(ratio) || symbol(b, ratioIcon(ratio)));
+  };
+  const checkFormat = () => {
+    const b = formatButton();
+    return b && (format.test(b.ariaLabel || "") || symbol(b, /^drive_video$/));
+  };
   const checkPage = () => {
     if (location.origin !== "https://gemini.google.com" || !/^\/(?:u\/\d+\/)?app\/?$/.test(location.pathname))
       throw new Error("请先登录 Gemini 网页，并从空白会话开始。");
@@ -75,28 +124,20 @@ export function createGeminiVideoPage(install: typeof installGeminiWebChannel) {
     async prepare(ratio: string) {
       checkPage();
       if (!isVideo()) {
-        const tools = await wait(
-          () => find(/选择工具|選擇工具|tools and upload|add files and tools|^tools$/i),
-          "未找到 Gemini 工具菜单，请检查网页登录状态和语言。",
-          25,
-        );
-        tools.click();
-        (
-          await wait(
-            () => menu(video, "menuitemcheckbox"),
-            "此 Gemini 账号未显示创作视频入口，请检查订阅资格。",
-          )
-        ).click();
+        await wait(input, "Gemini 已登录，但编辑器未加载，请检查网页是否有待处理的引导或提示。", 30);
+        const tools = await wait(toolsButton, "Gemini 已登录，但未找到输入框旁的工具菜单。", 15);
+        if (tools.getAttribute("aria-expanded") !== "true") tools.click();
+        (await wait(() => menu(video, /^movie$/, true), "Gemini 工具菜单中未找到创作视频选项。")).click();
       }
       const aspect = await wait(ratioButton, "Gemini 未显示画幅选项。");
-      if (!label(aspect).includes(ratio)) {
+      if (!checkRatio(ratio)) {
         aspect.click();
-        (await wait(() => menu(new RegExp(ratio)), "Gemini 不支持所选画幅。")).click();
+        (await wait(() => menu(new RegExp(ratio), ratioIcon(ratio)), "Gemini 不支持所选画幅。")).click();
         await wait(() => checkRatio(ratio), "Gemini 未应用所选画幅。");
       }
       if (!checkFormat()) {
         (await wait(formatButton, "未找到 Gemini 视频格式。")).click();
-        (await wait(() => menu(format), "未找到 Gemini 视频选项。")).click();
+        (await wait(() => menu(format, /^drive_video$/), "未找到 Gemini 视频选项。")).click();
       }
       await wait(
         () => isVideo() && checkFormat() && checkRatio(ratio) && composer(),

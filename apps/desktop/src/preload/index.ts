@@ -1871,6 +1871,9 @@ const api = {
   saveVideoSettings(settings: VideoSettings): Promise<VideoSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.videoSettingsSave, settings);
   },
+  readVideoApprovalImage(id: string, index: number): Promise<{ dataBase64: string; mimeType: string }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoApprovalImage, id, index);
+  },
   reviewVideo(context: GenerationToolContext, input: VideoInput, candidateId: string, hashes: string[]): Promise<VideoReview> {
     return ipcRenderer.invoke(IPC_CHANNELS.videoReview, context, input, candidateId, hashes);
   },

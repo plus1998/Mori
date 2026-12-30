@@ -15975,6 +15975,8 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.videoSettingsSave, (value: unknown) => videoGeneration.save(value));
   registerDesktopCommand(IPC_CHANNELS.videoPending, async (value: unknown) =>
     videoGeneration.pending((await generationContext(value)).threadId));
+  registerDesktopCommand(IPC_CHANNELS.videoApprovalImage, (id: string, index: number) =>
+    videoGeneration.readApprovalImage(id, index));
   registerDesktopCommand(IPC_CHANNELS.videoReview, async (value: unknown, input: unknown, candidateId: string, hashes: unknown) =>
     videoGeneration.review(await generationContext(value), input, candidateId, hashes));
   registerDesktopCommand(IPC_CHANNELS.videoReviewDiscard, async (value: unknown, id: string) =>
@@ -30620,11 +30622,11 @@ function createWebSearchToolPermissionHandler(
   };
 }
 
-async function approveVideoGeneration({ context, command, description, reason, signal }: VideoApproval) {
+async function approveVideoGeneration({ context, command, description, reason, signal, videoReview }: VideoApproval) {
   signal.throwIfAborted();
   const { threadId, generationRoot } = context;
   await confirmGeneration({
-    threadId, toolUseId: "video-approval-" + randomUUID(),
+    threadId, toolUseId: videoReview.id, videoReview,
     agentId: agentLifecycle.usagePlannerAgentId(threadId) ?? `${threadId}:main`,
     command, description, reason, cwd: generationRoot, riskScore: 75, riskLevel: "high",
     kind: "video_generation", defaultToNo: true, suppressAlwaysAllowRule: true,

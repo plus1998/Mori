@@ -496,6 +496,30 @@ test("manual generation requires a single-use review even with agent auto-approv
   expect(approvals).toHaveLength(0);
 });
 
+test("agent previews are scoped to a pending approval and bind the image submitted", async () => {
+  const { root, service, context, calls, settings, deps } = await setup();
+  service.save(settings);
+  const file = path.join(root, "first.png");
+  const image =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+  await fs.writeFile(file, Buffer.from(image, "base64"));
+  let id = "";
+  deps.authorize = async ({ videoReview }) => {
+    id = videoReview.id;
+    expect(videoReview.input.input_images).toEqual([file]);
+    expect(JSON.stringify(videoReview)).not.toContain(image);
+    expect(JSON.stringify(videoReview)).not.toContain("private-test-key");
+    await expect(service.readApprovalImage(id, 1)).rejects.toThrow("不存在");
+    expect(await service.readApprovalImage(id, 0)).toEqual({ mimeType: "image/png", dataBase64: image });
+    await fs.appendFile(file, "replacement");
+    await expect(service.readApprovalImage(id, 0)).rejects.toThrow("参考图已更改");
+  };
+  const input = { prompt: "Transition", input_images: [file] };
+  await expect(service.execute(context, { input }, signal)).rejects.toThrow("参考图内容已更改");
+  await expect(service.readApprovalImage(id, 0)).rejects.toThrow("审批已结束");
+  expect(calls).toHaveLength(0);
+});
+
 test("direct Seedance review binds the preview to the submitted image and detects replacement", async () => {
   const { root, service, context, calls, settings, approvals, responses, success } = await setup();
   service.save(settings);

@@ -107,7 +107,10 @@ export async function videoImages(files: string[], signal: AbortSignal, hashes?:
     const image = await readImageViewFile(file);
     if (!["image/png", "image/jpeg", "image/webp"].includes(image.mimeType))
       throw new Error("视频参考图仅支持 PNG、JPEG 或 WebP。");
-    if (hashes && createHash("sha256").update(image.dataBase64).digest("hex") !== hashes[images.length])
+    // Other clients can resolve an agent approval while desktop previews are loading.
+    // Direct reviews always supply one validated digest per image.
+    const expected = hashes?.[images.length];
+    if (expected !== undefined && createHash("sha256").update(image.dataBase64).digest("hex") !== expected)
       throw new Error("参考图内容已更改，请重新添加并核对：" + image.fileName);
     encodedBytes += image.dataBase64.length;
     if (encodedBytes > VIDEO_MAX_ENCODED_IMAGE_BYTES)

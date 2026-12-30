@@ -54,6 +54,7 @@ const settingsSchema = z.strictObject({
 });
 
 export interface VideoApproval {
+  videoReview: VideoReview;
   context: GenerationExecutionContext;
   command: string;
   description: string;
@@ -103,6 +104,10 @@ export class VideoGeneration implements McpHubServer {
   readonly requestTimeoutMs = 35 * 60_000;
   private readonly claims = new BrowserMcpToolClaimRouter();
   private readonly active = new Set<string>();
+  private readonly approvalImages = new Map<
+    string,
+    { paths: string[]; hashes: string[]; signal: AbortSignal }
+  >();
   private readonly reviews = new Map<
     string,
     {
@@ -207,6 +212,32 @@ export class VideoGeneration implements McpHubServer {
       .map((row) => String(row.task_id));
   }
 
+  // Only a live approval may request a preview. Do not put image bytes into
+  // the conversation event or accept an arbitrary path from the renderer.
+  async readApprovalImage(id: string, index: number) {
+    const pending = this.approvalImages.get(id);
+    const file = Number.isInteger(index) && pending?.paths[index];
+    if (!pending || !file) throw new Error("视频审批已结束或参考图不存在。");
+    const [image] = await videoImages([file], pending.signal);
+    if (!image || this.approvalImages.get(id) !== pending) throw new Error("视频审批已结束。");
+    const hash = createHash("sha256").update(image.dataBase64).digest("hex");
+    if (pending.hashes[index] && pending.hashes[index] !== hash)
+      throw new Error("参考图已更改，请重新提交审批。");
+    pending.hashes[index] = hash;
+    return { mimeType: image.mimeType, dataBase64: image.dataBase64 };
+  }
+
+  private videoReview(id: string, route: VideoRoute, input: NormalizedVideo): VideoReview {
+    return {
+      id,
+      providerName: route.providerName,
+      model: route.modelId,
+      endpoint: route.endpoint,
+      apiCompat: route.apiCompat,
+      input: structuredClone(input),
+    };
+  }
+
   // Only the desktop panel can request a review. The agent never receives a review ID.
   review(
     context: GenerationExecutionContext,
@@ -232,14 +263,7 @@ export class VideoGeneration implements McpHubServer {
       hashes: checked,
       approvalMode: settings.approvalMode,
     });
-    return {
-      id,
-      providerName: route.providerName,
-      model: route.modelId,
-      endpoint: route.endpoint,
-      apiCompat: route.apiCompat,
-      input: structuredClone(input),
-    };
+    return this.videoReview(id, route, input);
   }
 
   discardReview(threadId: string, id: string) {
@@ -360,30 +384,40 @@ export class VideoGeneration implements McpHubServer {
           " · " +
           (web ? prompt.slice(prompt.indexOf("\n") + 1) : prompt).slice(0, 100);
         if (!direct && approvalMode !== "always_allow") {
-          await this.deps.authorize({
-            context,
-            signal,
-            command: [
-              web ? "使用 Gemini 网页订阅额度生成 1 个视频" : "付费生成 1 个视频",
-              duration + " 秒",
-              resolution,
-              ratio,
-              generate_audio ? "有声" : "无声",
-            ].join(" · "),
-            description: [route.providerName, route.modelId, route.endpoint].join(" · "),
-            reason: [
-              web
-                ? "将向所选账号的 Gemini 网页提交提示词和参考图，并保留会话记录。停止等待仍可能消耗订阅额度。"
-                : "本次将向服务商提交付费任务，停止等待仍可能计费。",
-              ...(route.apiCompat === "gemini_interactions_video"
-                ? ["Gemini 将在服务端保存本次交互，以便取回视频。"]
-                : []),
-              prompt,
-              ...(input_images.length
-                ? [image_mode === "frames" ? "首帧 / 尾帧" : "参考图", ...input_images]
-                : []),
-            ].join("\n"),
-          });
+          const id = `video-approval-${randomUUID()}`;
+          const previews = { paths: input_images, hashes: [] as string[], signal };
+          this.approvalImages.set(id, previews);
+          try {
+            await this.deps.authorize({
+              videoReview: this.videoReview(id, route, input),
+              context,
+              signal,
+              command: [
+                web ? "使用 Gemini 网页订阅额度生成 1 个视频" : "付费生成 1 个视频",
+                duration + " 秒",
+                resolution,
+                ratio,
+                generate_audio ? "有声" : "无声",
+              ].join(" · "),
+              description: [route.providerName, route.modelId, route.endpoint].join(" · "),
+              reason: [
+                web
+                  ? "将向所选账号的 Gemini 网页提交提示词和参考图，并保留会话记录。停止等待仍可能消耗订阅额度。"
+                  : "本次将向服务商提交付费任务，停止等待仍可能计费。",
+                ...(route.apiCompat === "gemini_interactions_video"
+                  ? ["Gemini 将在服务端保存本次交互，以便取回视频。"]
+                  : []),
+                prompt,
+                ...(input_images.length
+                  ? [image_mode === "frames" ? "首帧 / 尾帧" : "参考图", ...input_images]
+                  : []),
+              ].join("\n"),
+            });
+            // A file replaced after preview must never be submitted as the approved image.
+            if (previews.hashes.length) hashes = previews.hashes;
+          } finally {
+            this.approvalImages.delete(id);
+          }
         }
         route = recheck();
         if (route.apiCompat === "gemini_web") {

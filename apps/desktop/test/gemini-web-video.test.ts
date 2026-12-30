@@ -198,6 +198,65 @@ test("resuming a web task opens just the original conversation and downloads wit
   await expect(web.run("one", { taskId: "gw_../app" }, signal, () => {})).rejects.toThrow("无效");
 });
 
+test("compact Gemini selects the composer's icon-only menu, video tool and portrait format", async () => {
+  const clicks: string[] = [];
+  const control = (innerText: string, name = innerText) => ({
+    innerText,
+    matches: () => false,
+    getClientRects: () => [1],
+    getAttribute: () => null,
+    closest: () => null,
+    click: () => clicks.push(name),
+  });
+  const plus = control("plus");
+  const editor = {
+    parentElement: { querySelectorAll: () => [plus] },
+    __reactFiberFake: { memoizedProps: { uploadsPending: false, onSend() {} } },
+  };
+  const pair: ReturnType<typeof control>[] = [];
+  const ratio = {
+    ...control("crop_16_9"),
+    parentElement: { parentElement: { querySelectorAll: () => pair } },
+  };
+  pair.push(ratio, control("drive_video"));
+  const portrait = control("crop_9_16");
+  const page = runInNewContext(`(${createGeminiVideoPage.toString()})`, {
+    location: { origin: "https://gemini.google.com", pathname: "/app" },
+    document: {
+      querySelector: () => editor,
+      querySelectorAll(selector: string) {
+        if (selector.includes("menuitemcheckbox")) return [control("movie", "select video")];
+        if (selector.includes("menuitemradio")) return [portrait];
+        if (clicks.includes("crop_9_16")) ratio.innerText = "crop_9_16";
+        return [
+          control("plus", "sidebar"),
+          plus,
+          ...(clicks.includes("select video") ? [control("movie"), ratio] : []),
+        ];
+      },
+    },
+  })(() => {
+    throw new Error("prepare must not submit");
+  });
+  await page.prepare("9:16");
+  expect(clicks).toEqual(["plus", "select video", "crop_16_9", "crop_9_16"]);
+});
+
+test("a missing input menu after sign-in is not reported as a login failure", async () => {
+  let now = 0;
+  const editor = { parentElement: { tagName: "FORM", querySelectorAll: () => [] } };
+  const page = runInNewContext(`(${createGeminiVideoPage.toString()})`, {
+    location: { origin: "https://gemini.google.com", pathname: "/app" },
+    document: { querySelector: () => editor, querySelectorAll: () => [] },
+    Date: { now: () => now },
+    setTimeout(resolve: () => void) {
+      now += 60_000;
+      resolve();
+    },
+  })(() => ({}));
+  await expect(page.prepare("9:16")).rejects.toThrow("已登录，但未找到输入框旁的工具菜单");
+});
+
 test("the page verifies the active composer, attachment order and ratio before invoking a single turn", async () => {
   const sent: string[] = [];
   const editor = {
