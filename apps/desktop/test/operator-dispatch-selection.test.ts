@@ -271,4 +271,5 @@ test("explicit ACP Neon uses exact native ID and independent High without changi
   });
   expect(narrowed).toMatchObject({coreKind:"acp",antigravityAccountId:"agy-allowed",modelId,antigravityThinkingLevel:"high"});
   expect(requested).toEqual([["agy-allowed",modelId]]);
+  await expect(selectDispatch(policy,"/fixture",undefined,probe,explicit,async()=>({provider:"antigravity",accountId:"agy-allowed",modelId:other,thinkingLevel:"high",skipped:[]}))).rejects.toThrow("未能满足明确指定");
 });

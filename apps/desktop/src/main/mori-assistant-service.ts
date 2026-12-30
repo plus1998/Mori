@@ -7403,7 +7403,9 @@ export class MoriAssistantService {
       const dispatchReasoningEffort = !explicit.providerId && !explicit.modelId && !explicit.accountId
         ? dispatchDefaults?.reasoningEffort
         : undefined;
-      const dispatchAgyThinkingLevel = dispatchDefaults?.antigravityThinkingLevel;
+      // Only carry native effort proven for the exact selected account/model.
+      const dispatchAgyThinkingLevel = dispatchDefaults?.antigravityAccountId===antigravityAccountId&&dispatchDefaults?.modelId===modelId
+        ? dispatchDefaults?.antigravityThinkingLevel : undefined;
       if(explicit.antigravityThinkingLevel&&(coreKind!=="acp"||!antigravityAccountId||dispatchAgyThinkingLevel!==explicit.antigravityThinkingLevel))
         throw Error("派发解析未确认所选 Antigravity 模型的明确思考强度");
       if((explicit.acpAgentId==="antigravity"&&!antigravityAccountId)||(explicit.acpAgentId==="grok"&&!grokAccountId))
