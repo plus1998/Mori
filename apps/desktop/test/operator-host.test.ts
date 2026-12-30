@@ -2679,3 +2679,75 @@ test("pure @ wake after B reuses the other Main turn's actual Outbox receipt; in
     expect(adapter.sentTexts).toHaveLength(5);
   }finally{await host.close();}
 });
+
+test("ordinary accepted Task result retains actual original source and independent Outbox intents after progress or move",async()=>{
+  let adapter!:FakeFeishuAdapter;
+  const host=new OperatorHost({
+    dataDir:"/tmp",dbPath:":memory:",secretCodec:createTestSecretCodec(),desktopProjects:()=>[],broadcastChanged:()=>{},
+    createFeishuAdapter:cfg=>(adapter=new FakeFeishuAdapter(cfg)),resolveTriageModelRoute:testJevRoute,
+    runOwnerOperator:async()=>"",
+    triageFetcher:(async()=>{throw Error("unexpected external classifier");}) as typeof fetch,
+  });
+  try{
+    await host.initialize();
+    const channelId=DEFAULT_FEISHU_CHANNEL_ID,chatId="oc_test_group_1",senderPlatformId="ou_owner_001";
+    await host.saveFeishuChannel({config:{appId:"cli_ordinary_task_result",processingMode:"active",groupScopeMode:"allowlist",
+      allowedChatIds:[chatId],groupRequireMention:false,directMessageMode:"owner_only"},appSecret:"fixture"});
+    host.publishPolicy({bundle:{...DEFAULT_OPERATOR_POLICY_BUNDLE,triageModel:{providerId:"prov_jev",modelId:"jev-latest",candidateModelId:"cand_jev"}},requireTriageModel:true});
+    await host.toggleChannel({channelId,enabled:true});
+    host.bindOwnerIdentity({channelId,platformUserId:senderPlatformId});
+    const principal=host.store.findPrincipalByIdentity(channelId,senderPlatformId)!;
+    const stage=(id:string,text:string)=>{
+      const inbound=makeInbound({platformEventId:"evt-"+id,platformMessageId:id,text,mentionedBot:false,senderType:"user",
+        rawMeta:{senderType:"user",messageType:"text",inThread:false},
+        address:{platform:"feishu",channelId,chatId,chatType:"group",threadKey:id,replyToMessageId:id}});
+      const auth=host.topicAuthority(inbound,principal);
+      const event=host.store.stageInbound(inbound,{platform:"feishu",channelId,targetId:"work_default",sourceId:id,
+        scopeId:auth.scopeId,principalId:principal.id,authorityVersion:auth.authorityVersion});
+      const claim=host.store.inbox.claim(event.key)!;
+      host.store.inbox.settle(event.key,claim.attemptId!,{state:"consumed"});
+      const topic=host.store.topics.createTopic({scopeId:auth.scopeId,title:"Original "+id,auth});
+      const item=host.store.createTopicWorkItem({topicId:topic.id,title:"Task",objective:"Actual delivery",sourceKey:event.key,actionKey:"item",auth});
+      const subscription=host.store.topics.subscribeReply({topicId:topic.id,itemId:item.id,requestRef:event.key,
+        address:{platform:"feishu",channelId,chatId,threadKey:"main",replyToMessageId:id},auth});
+      const meta={platform:"feishu",channelId,chatId,chatType:"group" as const,senderPlatformId,
+        senderIsOwner:true,mentionedBot:false,platformMessageId:id,requireFeishuReply:false,ambientReview:true as const};
+      return {auth,event,topic,item,subscription,meta};
+    };
+    const first=stage("om_original_task","处理这项开发任务"),{auth,event,meta,subscription,item,topic}=first;
+    const proof=host.resolveFeishuTaskResultSource(meta,auth,subscription.id)!;
+    expect(proof).toMatchObject({noReply:false,source:{messageId:meta.platformMessageId,sourceRef:event.record.id,inboxKey:event.key,contentVersion:1}});
+    expect(host.resolveFeishuTaskResultSource({...meta,chatId:"wrong-chat"},auth,subscription.id)).toBeUndefined();
+    const addr={channelId,chatId,chatType:"group",replyToMessageId:meta.platformMessageId,replyInThread:false};
+    // Original start/progress was already really sent; that fact is not a
+    // prohibition on the later independent finished Task result.
+    await host.executeMoriImTool("mori_im_send_message",{...addr,text:"已开始处理",progressOnly:true},meta,auth);
+    const moved=host.store.topics.createTopic({scopeId:auth.scopeId,title:"Moved topic",auth});
+    host.store.topics.moveWorkItem({itemId:item.id,topicId:topic.id,toTopicId:moved.id,expectedSpecRevision:item.specRevision,expectedRevision:item.revision,
+      sourceKey:"user-move",actionKey:"move",auth});
+    expect(host.store.topics.getCurrentWorkItem(item.id,auth)?.topicId).toBe(moved.id);
+    expect(host.resolveFeishuTaskResultSource(meta,auth,subscription.id)).toEqual(proof);
+    const resultMeta={...meta,requireFeishuReply:true,topicResultReply:true as const,topicResultReplyId:"task-result-1",
+      topicResultSubscriptionId:subscription.id,topicResultSource:proof.source};
+    const report={...addr,text:"已完成实际任务并核对结果。"};
+    expect(await host.executeMoriImTool("mori_im_send_message",report,resultMeta,auth)).toMatchObject({sent:true,messageId:"om_reply_2",replyToMessageId:meta.platformMessageId});
+    expect((await host.executeMoriImTool("mori_im_send_message",report,resultMeta,auth) as {messageId:string}).messageId).toBe("om_reply_2");
+    await expect(host.executeMoriImTool("mori_im_send_message",{...report,text:"重复改写同一个最终结果"},resultMeta,auth)).rejects.toThrow("不重复发送");
+    expect(adapter.sentTexts).toHaveLength(2);
+    const receipt=host.store.listOutboxByStatus(["sent"]).find(r=>r.messageId==="om_reply_2");
+    expect(receipt?.payload).toMatchObject({sourceKey:meta.platformMessageId,originalReplyRef:event.key,originalReplyVersion:1,resultIntentKey:"task-result-1"});
+    // This is a new genuine task result, not a retry of the earlier result,
+    // and an independently addressed progress update remains legitimate.
+    await host.executeMoriImTool("mori_im_send_message",{...addr,text:"独立进度已核对",progressOnly:true},resultMeta,auth);
+    expect(await host.executeMoriImTool("mori_im_send_message",report,{...resultMeta,topicResultReplyId:"task-result-2"},auth)).toMatchObject({messageId:"om_reply_4"});
+    expect(adapter.sentTexts).toHaveLength(4);
+    const silent=stage("om_silent_task","处理这项任务，不需要回复。");
+    expect(host.resolveFeishuTaskResultSource(silent.meta,silent.auth,silent.subscription.id)?.noReply).toBeTrue();
+    // Positive source version and recall checks stay intact at the actual
+    // send boundary, not merely in the Main's first read of the source.
+    expect(host.store.inbox.recall({platform:"feishu",channelId,targetId:"work_default",sourceId:meta.platformMessageId},chatId,[auth.scopeId])).toBe(1);
+    expect(host.resolveFeishuTaskResultSource(meta,auth,subscription.id)).toBeUndefined();
+    await expect(host.executeMoriImTool("mori_im_send_message",report,{...resultMeta,topicResultReplyId:"task-result-after-recall"},auth)).rejects.toThrow("未发送");
+    expect(adapter.sentTexts).toHaveLength(4);
+  }finally{await host.close();}
+},20000);
