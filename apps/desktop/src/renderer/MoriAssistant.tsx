@@ -1507,6 +1507,7 @@ export function MoriAssistantPanel({
   cardsControl = null,
   browserFullscreen = false,
   onBrowserEnabledChange,
+  onOpenAssistantBrowser,
   onWorkspaceChange,
   chatRequest,
   onChatRequestConsumed,
@@ -1524,6 +1525,7 @@ export function MoriAssistantPanel({
   cardsControl?: ReactNode;
   browserFullscreen?: boolean;
   onBrowserEnabledChange?: (enabled: boolean) => void;
+  onOpenAssistantBrowser?: (assistantId:string,browserId?:string)=>void;
   onWorkspaceChange?: (workspace: { id: string; path: string }) => void;
   /** Menu-bar tray open: show the selected assistant’s conversation and activity. */
   chatRequest?: { assistantId: string; nonce: number;historyThreadId?:string };
@@ -1616,9 +1618,9 @@ export function MoriAssistantPanel({
     window.addEventListener(WORKSPACE_FILE_REFERENCE_EVENT, openFile);
     return () => window.removeEventListener(WORKSPACE_FILE_REFERENCE_EVENT, openFile);
   }, [floating]);
-  const browserEnabled = snapshot?.settings.builtInBrowserEnabled ?? false;
+  const browserEnabled = snapshot?.assistantId===activeAssistantId ? snapshot.settings.builtInBrowserEnabled : undefined;
   useEffect(() => {
-    onBrowserEnabledChange?.(browserEnabled);
+    onBrowserEnabledChange?.(browserEnabled===true);
   }, [browserEnabled, onBrowserEnabledChange]);
   const [draft, setDraft] = useState("");
   const [answer, setAnswer] = useState("");
@@ -3228,6 +3230,8 @@ export function MoriAssistantPanel({
             }}
             onOpenCustomization={openCustomization}
             onRemoveAssistant={openAssistantRemoval}
+            browserEnabled={browserEnabled}
+            onOpenBrowser={onOpenAssistantBrowser}
           />,
           cardsTarget,
         )}

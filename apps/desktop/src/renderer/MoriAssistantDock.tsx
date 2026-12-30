@@ -35,6 +35,7 @@ import { MoriPetSprite } from "./MoriPetSprite";
 import { WorkPortrait } from "./WorkPortrait";
 import { MoriActivityItemDialog, MoriActivityPending } from "./MoriActivityPending";
 import { MoriFollowUps } from "./MoriFollowUps";
+import { MoriBrowserSidebar } from "./MoriBrowserSidebar";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import "./mori-assistant-dock.css";
 
@@ -302,11 +303,12 @@ export function MoriRemoveAssistantAction({assistant,onRemove}:{assistant:Assist
   </div>;
 }
 
-export type MoriSidebarTab = "topics" | "followups" | "customize";
+export type MoriSidebarTab = "topics" | "followups" | "web" | "customize";
 
 const SIDEBAR_TABS: ReadonlyArray<{ id: MoriSidebarTab; label: string }> = [
   { id: "topics", label: "活动" },
   { id: "followups", label: "跟进" },
+  { id: "web", label: "网页" },
   { id: "customize", label: "自定义" },
 ];
 
@@ -425,6 +427,8 @@ export function MoriAssistantSidebar({
   onOpenPrimaryPending,
   onOpenCustomization,
   onRemoveAssistant,
+  browserEnabled,
+  onOpenBrowser,
 }: {
   assistant: AssistantProfileSummary;
   isPersonal: boolean;
@@ -440,6 +444,8 @@ export function MoriAssistantSidebar({
   onOpenPrimaryPending:()=>void;
   onOpenCustomization: (tab: MoriCustomizationTab) => void;
   onRemoveAssistant: () => void;
+  browserEnabled?:boolean|undefined;
+  onOpenBrowser?: ((assistantId:string,browserId?:string)=>void)|undefined;
 }) {
 
   const sidebarId = useId();
@@ -492,7 +498,7 @@ export function MoriAssistantSidebar({
                 className={`mori-sidebar-tab${selected ? " is-active" : ""}`}
                 onClick={() => onSelectTab(tab.id)}
               >
-                <span>{tab.id === "topics" ? i18n.t("moriSidebar.topics") : tab.id === "followups" ? i18n.t("moriSidebar.followups") : moriOperatorUiText(tab.label)}</span>
+                <span>{tab.id === "topics" ? i18n.t("moriSidebar.topics") : tab.id === "followups" ? i18n.t("moriSidebar.followups") : tab.id === "web" ? i18n.t("moriSidebar.web") : moriOperatorUiText(tab.label)}</span>
               </button>
             );
           })}
@@ -506,6 +512,8 @@ export function MoriAssistantSidebar({
             onOpenSession={onOpenTopicSession} pendingInput={pendingInput} onOpenPrimaryPending={onOpenPrimaryPending} />
         ) : activeTab === "followups" ? (
           <MoriFollowUps key={assistant.id} assistantId={assistant.id}/>
+        ) : activeTab === "web" ? (
+          <MoriBrowserSidebar assistant={assistant} enabled={browserEnabled} onOpenBrowser={onOpenBrowser}/>
         ) : activeTab === "customize" ? (
           <div className="mori-sidebar-customizations" aria-label={moriOperatorUiText("自定义")}>
             {assistantCustomizationGroups(isPersonal).map(({ title, entries }) => (

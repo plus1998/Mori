@@ -70,8 +70,8 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   const tabs=sidebar.getByRole("tab");
   const activity=sidebar.getByRole("tab",{name:"活动",exact:true});
   async function expectActivityDefault() {
-    await expect(tabs).toHaveCount(3);
-    expect(await tabs.evaluateAll(nodes=>nodes.map(node=>node.textContent?.trim().replace(/\d+\+?$/,"")))).toEqual(["活动","跟进","自定义"]);
+    await expect(tabs).toHaveCount(4);
+    expect(await tabs.evaluateAll(nodes=>nodes.map(node=>node.textContent?.trim().replace(/\d+\+?$/,"")))).toEqual(["活动","跟进","网页","自定义"]);
     await expect(activity).toHaveAttribute("aria-selected","true");
     await expect(sidebar.getByRole("button",{name:"新建对话",exact:true})).toHaveCount(0);
     await expect(sidebar.getByRole("textbox",{name:"搜索活动或会话…"})).toHaveCount(0);
@@ -354,6 +354,7 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   await expect(page.locator("html")).toHaveAttribute("lang","en-US");
   await nav.getByRole("button",{name:"Back",exact:true}).click();
   await expect(sidebar.getByRole("tab",{name:"Follow-ups",exact:true})).toBeVisible();
+  await expect(sidebar.getByRole("tab",{name:"Web",exact:true})).toBeVisible();
   await sidebar.getByRole("tab",{name:"Customize",exact:true}).click();
   const englishGeometry=await inspectMenu(zhPersonal,"en-US","customization-personal-english");
   await sidebar.getByRole("button",{name:"Message rules",exact:true}).click();
@@ -570,7 +571,7 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   await fs.writeFile(path.join(root, "customization-reconciliation.json"), JSON.stringify({
     personalEntries:17,workEntries:17,personalDialogsOpened:17,workDialogsOpened:17,
     personalGeometry,workGeometry,englishGeometry,configuredGeometry,allLabelsLocalized:true,
-    threeTabsOnly:true,personalDefaultActivity:true,primaryFeedAndComposerUnchanged:true,workFeedUnchanged:true,switchBackDefaultsActivity:true,workEventRulesSavedAndRestored:true,
+    fourTabsOnly:true,personalDefaultActivity:true,primaryFeedAndComposerUnchanged:true,workFeedUnchanged:true,switchBackDefaultsActivity:true,workEventRulesSavedAndRestored:true,
     avatarAndIdentitySaved:true,avatarFirstCreation:true,backPreservesIdentityDraft:true,cancelRestoresOriginalRegistry:true,threeOriginalAvatarCollections:true,actualImportedPetSelected:true,customImageAndBuiltinMutuallyExclusive:true,personalPetSavedAndDiscardPreserved:true,personalUploadExistingRestrictionRetained:true,workCustomAvatarSavedAndReverted:true,customImageCreationPersisted:true,customImageSha256:createHash("sha256").update(customCreatedImage).digest("hex"),workspaceRemoteAndProjectScopeSaved:true,computerPermissionSaved:true,backgroundSavedAndRestored:true,workCollaborationSaved:true,globalAssistantPageAbsent:true,creationAndSwitch:true,creationFromCollapsedDock:true,personalRemovalDisabled:true,removeCurrentOnlyCancelled:true,
     assistantId: final.assistantId,
     sameThread: final.currentThreadId === original.currentThreadId,

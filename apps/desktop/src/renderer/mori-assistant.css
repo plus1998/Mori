@@ -1298,29 +1298,6 @@
   padding: 12px;
   overflow: hidden;
 }
-.mori-cards-sections > .mori-cards-session-panel {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  min-width: 0;
-  overflow: hidden;
-}
-.workspace-floating-cards .mori-cards-sections .workspace-mori-card-action {
-  width: 100%;
-  min-height: 34px;
-  padding: 6px 10px;
-}
-.mori-card-sessions > .workspace-panel-section {
-  margin-top: 6px;
-}
-.mori-card-sessions .workspace-panel-section-header {
-  padding-inline: 10px;
-}
-.mori-card-sessions .workspace-panel-section-body {
-  padding-inline: 0;
-}
-
 /* ── Standalone pet conversation window (?mori=panel) ──────────────────── */
 /* The main window header is 28px and the Feed clears the traffic-light toolbar.
  * This window has its own 44px header, so the mark shrinks and the clearance goes. */

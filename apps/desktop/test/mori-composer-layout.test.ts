@@ -34,7 +34,7 @@ test("assistant chats and both setup wizards share the main chat picker without 
   }
 });
 
-test("Mori session controls and its browser entry share the workspace cards", () => {
+test("Mori session controls and its scoped Web tab share one sidebar portal", () => {
   const mori = source("MoriAssistant.tsx");
   const app = source("App.tsx");
   const sidebar = source("MoriAssistantDock.tsx");
@@ -44,14 +44,17 @@ test("Mori session controls and its browser entry share the workspace cards", ()
   expect(sidebar).toContain("moriAssistantTopicSidebar(assistantId)");
   expect(mori).toContain("onOpenTopicSession={openActivityHistory}");
   expect(sidebar).not.toContain("onOpenTask(task.id)");
-  expect(app).toContain("sessionControlsRef: setMoriCardsTarget");
+  expect(app).toContain("moriSidebarTarget={setMoriCardsTarget}");
   expect(mori).not.toContain('className="mori-tasks"');
   expect(app).toContain('cardsTarget={moriCardsTarget}');
   expect(app).not.toContain('ref={setMoriCardsTarget}');
   const cards = source("WorkspaceFloatingCards.tsx");
-  expect(app).toContain('<WorkspaceFloatingCards moriBrowser=');
-  expect(cards).toContain('onClick={moriBrowser.onToggle}');
-  expect(cards).toContain('ref={moriBrowser.sessionControlsRef}');
+  expect(app).toContain('<WorkspaceFloatingCards moriSidebarTarget=');
+  expect(cards).toContain('ref={moriSidebarTarget}');
+  expect(cards).not.toContain('workspace-mori-card-action');
+  expect(sidebar).toContain('<MoriBrowserSidebar');
+  expect(mori).toContain('onOpenBrowser={onOpenAssistantBrowser}');
+  expect(app).toContain('const pages=moriSidebarBrowserTabs(state,assistantId)');
   expect(mori).not.toContain('t("moriUi.moriAssistant.browser")');
   expect(mori).not.toContain('mori-workspace-card');
 });
@@ -138,10 +141,10 @@ test("inactive project conversation clears visibility and Electron drag regions 
   expect(css).not.toContain(".mori-work-nav");
 });
 
-test("assistant navigation has only the three live tabs and defaults to real activity on assistant change and tray link", () => {
+test("assistant navigation has only the four live tabs and defaults to real activity on assistant change and tray link", () => {
   const mori=source("MoriAssistant.tsx"), dock=source("MoriAssistantDock.tsx");
   const tabList=dock.match(/const SIDEBAR_TABS:[\s\S]*?= \[([\s\S]*?)\];/)![1]!;
-  expect([...tabList.matchAll(/id: "([^"]+)"/g)].map(x=>x[1])).toEqual(["topics","followups","customize"]);
+  expect([...tabList.matchAll(/id: "([^"]+)"/g)].map(x=>x[1])).toEqual(["topics","followups","web","customize"]);
   expect(mori).toContain('navigation?.assistantId === activeAssistantId ? navigation.tab : "topics"');
   expect(mori).toContain('setNavigation({ assistantId: nextId, tab: "topics" })');
   expect(mori).toContain('setNavigation({ assistantId: activeAssistantId, tab: "topics" })');

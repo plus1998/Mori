@@ -5,6 +5,7 @@
  * shared goal CAS and actual consumed native follow-up. No external hosts or accounts.
  */
 import { verifyTopicPanelSurface } from "./topic-panel-style-dev-scenario";
+import { runWebSidebarScenario } from "./topic-web-sidebar-dev-scenario";
 import { runCustomizationScenario } from "./topic-customization-dev-scenario";
 import { assertSidebarHeaderPinned } from "./topic-sidebar-scroll-dev-scenario";
 import { runNativeTopicScenario } from "./topic-native-dev-scenario";
@@ -46,6 +47,7 @@ const projectOrigin = process.argv.includes("--project-origin");
 const dockOverlap = process.argv.includes("--dock-overlap");
 const modelComposer=process.argv.includes("--composer-model");
 const workGroupMode=process.argv.includes("--work-group");
+const webSidebarMode=process.argv.includes("--web-sidebar");
 const nativeRounds = projectOrigin || modelComposer || process.argv.includes("--native-rounds");
 const threadId = "topic-fixture-" + randomUUID();
 const otherThreadId="topic-other-"+randomUUID(), otherHistoryId="topic-history-"+randomUUID();
@@ -258,7 +260,7 @@ if(process.argv.includes("--customization")){
   await fs.writeFile(path.join(source,"pet.json"),JSON.stringify({displayName:"隔离桌宠",spriteVersionNumber:2,spritesheetPath:"spritesheet.png"}));
   await new MoriPets(profile).import(source);
 }
-const groupFixture=workGroupMode?await seedWorkGroupFixture(profile,home):undefined;
+const groupFixture=(workGroupMode||webSidebarMode)?await seedWorkGroupFixture(profile,home):undefined;
 const fake = path.join(root, "codex-fixture.cjs");
 if (nativeRounds) {
   await fs.copyFile(path.join(desktop, "test/fixtures/mori-topic-codex-gui.cjs"), fake);
@@ -423,7 +425,9 @@ try {
   }
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
-  if(groupFixture){
+  if(webSidebarMode&&groupFixture){
+    await runWebSidebarScenario(page,root,threadId,groupFixture,process.argv.includes("--dark")?"dark":"light");
+  }else if(groupFixture){
     if(await page.locator(".mori-codex-sidebar").isVisible())await page.getByRole("button",{name:"收起工作区卡片"}).click();
     await runWorkGroupScenario(page,root,groupFixture);
   } else if (process.argv.includes("--customization")) {
@@ -435,7 +439,7 @@ try {
     const reopened=await openRealDesktop();
     const sidebar=reopened.locator(".mori-codex-sidebar");
     if(!await sidebar.isVisible())await reopened.getByRole("button",{name:"打开工作区卡片"}).click();
-    await expect(sidebar.getByRole("tab")).toHaveCount(3);
+    await expect(sidebar.getByRole("tab")).toHaveCount(4);
     await expect(sidebar.getByRole("tab",{name:"活动",exact:true})).toHaveAttribute("aria-selected","true");
     await expect(sidebar.getByRole("button",{name:"新建对话",exact:true})).toHaveCount(0);
     await expect(sidebar.getByRole("textbox",{name:"搜索活动或会话…"})).toHaveCount(0);

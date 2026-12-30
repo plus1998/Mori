@@ -385,6 +385,7 @@ import {
   useBrowserStateSelector,
   useBrowserTaskInstances,
 } from "./browser-state-store";
+import { moriSidebarBrowserTabs } from "./mori-browser-sidebar";
 import { ClarificationPanel } from "./ClarificationPanel";
 import { ComposerClarification } from "./ComposerClarification";
 import { useClarificationComposer } from "./use-clarification-composer";
@@ -8507,6 +8508,37 @@ function App() {
     },
     [browserThreadId, currentProjectPath, revealTaskPanel, selectBrowserTaskTab, showAppMessageError],
   );
+
+  // The sidebar is a read projection of the selected assistant only. Recheck
+  // scope and live tab membership at the explicit click (including after a
+  // close or assistant switch). A stale row never creates or navigates a page.
+  const openAssistantBrowser = useCallback((assistantId:string,browserId?:string) => {
+    const scope=moriBrowserScopeId(assistantId);
+    if(!moriOpen||activeMoriAssistantId!==assistantId||!moriBrowserEnabled||
+      browserScopeIdRef.current!==scope||taskPanelUiThreadIdRef.current!==scope)return;
+    const state=browserStateStore.getState();
+    const pages=moriSidebarBrowserTabs(state,assistantId);
+    if(!pages)return;
+    const target=browserId?pages.find(page=>page.id===browserId):pages.find(page=>page.focused)??pages.at(-1);
+    if(browserId&&!target)return;
+    if(target?.windowed){
+      void window.eco?.browserFocus?.({browserId:target.id,reveal:true})
+        .catch(error=>showAppMessageError(errorMessage(error)));
+      return;
+    }
+    if(target){openBrowserTaskPanel({browserId:target.id});return;}
+    // Reuse the current scope's already-open blank start tab, not an external
+    // host page or a new instance. An explicit open may create one start tab
+    // if none exists; navigation still requires the normal user action.
+    const closing=pendingTaskPanelTabsCloseRef.current??[];
+    const existing=openTaskPanelTabIds.find(id=>isNewTaskPanelTabId(id)&&!closing.includes(id));
+    if(existing){
+      setTaskPanelFullscreen(false);
+      setSelectedSubagentAgentId(undefined);
+      setTaskPanelActiveTab(existing);
+      if(!taskDrawerOpenRef.current||taskPanelClosingRef.current)revealTaskPanel();
+    }else openBrowserTaskPanel();
+  },[moriOpen,activeMoriAssistantId,moriBrowserEnabled,openBrowserTaskPanel,openTaskPanelTabIds,revealTaskPanel,showAppMessageError]);
 
   const navigateNewTaskPanelTab = useCallback(
     async (sourceTabId: string, url: string) => {
@@ -17220,6 +17252,7 @@ function App() {
                 }
                 browserFullscreen={taskPanelFullscreenOpen}
                 onBrowserEnabledChange={setMoriBrowserEnabled}
+                onOpenAssistantBrowser={openAssistantBrowser}
                 onWorkspaceChange={setMoriWorkspace}
                 cardsControl={!settingsOpen ? renderWorkspaceCardsToggle() : null}
                 settingsOpen={settingsOpen}
@@ -17578,11 +17611,7 @@ function App() {
                 }
               >
                 {moriOpen ? (
-                  <WorkspaceFloatingCards moriBrowser={{
-                    open: taskPanelOpen,
-                    ...(moriBrowserEnabled ? { onToggle: toggleTaskPanelForCurrentProject } : {}),
-                    sessionControlsRef: setMoriCardsTarget,
-                  }} />
+                  <WorkspaceFloatingCards moriSidebarTarget={setMoriCardsTarget} />
                 ) : <WorkspaceFloatingCards
                   {...(activeThread?.workLocation?.worktree && {
                     worktreeControl: (
