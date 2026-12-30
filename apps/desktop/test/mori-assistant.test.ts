@@ -225,12 +225,9 @@ async function fixture(options: {
   callBrowserTool?: MoriAssistantDeps["callBrowserTool"];
   browserSettings?: MoriAssistantDeps["browserSettings"];
   sshBookmarks?: MoriAssistantDeps["sshBookmarks"];
-<<<<<<< HEAD
   auditRoot?: string;
   auditBeforeInitialize?: (service:MoriAssistantService,db:DatabaseSync)=>void|Promise<void>;
-=======
   persistentDatabase?:boolean;
->>>>>>> e18cb9bb5 (Preserve unresolved Main reviews and permit explicit bounded verification)
 } = {}) {
   const root = options.auditRoot ?? await fs.realpath(await temp());
   if (options.legacySkill) {
@@ -413,6 +410,12 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      const evidence=JSON.parse(raw);
      const reviewMode=evidence.objective.includes('自动验收成功')||evidence.title==='review-auto-worker';
      const failedMode=evidence.objective.includes('验收原生中断');
+     if(evidence.objective.includes('audit-owner-review')){
+       const selection={topicId:evidence.topicId,itemId:evidence.itemId,expectedSpecRevision:evidence.specRevision};
+       const current=await callMcp(tasks,'mori_topic_review_state',selection,false,true);
+       await callMcp(tasks,'mori_topic_request_owner_review',{...selection,expectedRevision:current.revision,prompt:'请核对主管是否认可当前实际交付结果。',actionKey:'owner-review-required'},false,true);
+       text='内部人工验收请求已登记，但本句不应进入对话。';complete();return;
+     }
      if(evidence.objective.includes('audit-revision')){
        const inputLog=require('node:fs').readFileSync(${JSON.stringify(path.join(root,"runtime-inputs.jsonl"))},'utf8').trim().split('\\n').map(line=>JSON.parse(line));
        const reviews=inputLog.filter(x=>x.text.includes('[本体内部验收]')).length;
@@ -475,7 +478,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
        item=await invoke('mori_topic_revise_item',{topicId:topic.id,itemId:prior.items[0].id,objective:prior.items[0].objective+'；补充核对',expectedSpecRevision:prior.items[0].specRevision,actionKey:'revise-original'});
      } else {
        topic=await invoke('mori_topic_select',{title:'签到调查',actionKey:'new-topic'});
-       item=await invoke('mori_topic_create_item',{topicId:topic.id,title:'核对签到流程',objective:mode==='fixture-direct-audit-revision'?'调查并交付核对结果；audit-revision':mode==='fixture-direct-review-im-auto'?'调查并交付核对结果；自动验收成功；原群仅回报一次':mode==='fixture-direct-review-auto'?'调查并交付核对结果；自动验收成功':mode==='fixture-direct-review-failed'?'调查并交付核对结果；验收原生中断':'调查并交付核对结果',actionKey:'new-item'});
+       item=await invoke('mori_topic_create_item',{topicId:topic.id,title:'核对签到流程',objective:mode==='fixture-direct-owner-review'?'调查并交付需主管实际确认的结果；audit-owner-review':mode==='fixture-direct-audit-revision'?'调查并交付核对结果；audit-revision':mode==='fixture-direct-review-im-auto'?'调查并交付核对结果；自动验收成功；原群仅回报一次':mode==='fixture-direct-review-auto'?'调查并交付核对结果；自动验收成功':mode==='fixture-direct-review-failed'?'调查并交付核对结果；验收原生中断':'调查并交付核对结果',actionKey:'new-item'});
      }
      await invoke('mori_topic_begin_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,actionKey:'direct-start'});
      if(mode==='fixture-direct-revoke'){
@@ -493,7 +496,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
        await invoke('mori_im_send_message',{channelId:'feishu:fixture',chatId:'exact-original-group',chatType:'group',replyToMessageId:'om-review-im',replyInThread:true,text:'已核对原签到事项。'});
      }
      await invoke('mori_topic_complete_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,evidence:'真实文件写入和读回通过',actionKey:'direct-complete'});
-     if(['fixture-direct-await-review','fixture-direct-review-auto','fixture-direct-review-failed','fixture-direct-review-im-auto','fixture-direct-audit-revision'].includes(mode)){text='已有直接工作结果，仍待正式验收。';complete();return;}
+     if(['fixture-direct-await-review','fixture-direct-review-auto','fixture-direct-review-failed','fixture-direct-review-im-auto','fixture-direct-audit-revision','fixture-direct-owner-review'].includes(mode)){text='已有直接工作结果，仍待正式验收。';complete();return;}
      if(mode==='fixture-direct-after-complete'){
        await denied('mori_run_project_bash',{command:'printf BAD >> guard-proof.txt',actionKey:'late-after-completion'});
        await denied('mori_topic_review',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,decision:'accepted',evidence:'不应通过',actionKey:'late-review'});
@@ -607,11 +610,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 `,
     { mode: 0o755 },
   );
-<<<<<<< HEAD
-  const db = new DatabaseSync(options.auditRoot ? path.join(root,"audit-conversation.sqlite") : ":memory:");
-=======
-  const db = new DatabaseSync(options.persistentDatabase?path.join(root,"test-conversations.sqlite"):":memory:");
->>>>>>> e18cb9bb5 (Preserve unresolved Main reviews and permit explicit bounded verification)
+  const db = new DatabaseSync(options.auditRoot ? path.join(root,"audit-conversation.sqlite") : options.persistentDatabase ? path.join(root,"test-conversations.sqlite") : ":memory:");
   const conversations = new ConversationStore(db);
   conversations.initialize();
   const todos = new ProjectTodoStore(db, (bytes) => `data:image/png;base64,${bytes.toString("base64")}`);
@@ -6681,7 +6680,6 @@ test("v3 completed Feishu direct work is reviewed by Main without sending a seco
   }finally{await f.close();}
 },20000);
 
-<<<<<<< HEAD
 // Synthetic direct provider / native harness, no production data.
 test("P1 real scoped move preserves owner obligation and requires new exact owner token",async()=>{
   const f=await directTopicDecisionFixture();
@@ -7205,7 +7203,6 @@ test("v3 durable queue rank and edit CAS across two independent SQLite connectio
     expect(a.get(first.inboxKey)?.attemptCount).toBe(1);
   }finally{dbA.close();dbB.close();}
 });
-=======
 test("v3 no-conclusion internal review is durable, private and manually recoverable without replay; same-spec stale CAS uses exact read",async()=>{
  const f=await directTopicDecisionFixture();
  try{
@@ -7322,4 +7319,22 @@ test("v3 cold restart reads exact old consumed and unknown internal review recei
    await f.service.close().catch(()=>{});f.bus.dispose();try{f.operator.close()}catch{};f.db.close();
  }
 },30000);
->>>>>>> e18cb9bb5 (Preserve unresolved Main reviews and permit explicit bounded verification)
+
+test("v3 private internal review surfaces genuine explicit owner decision in the existing Activity card only",async()=>{
+ const f=await directTopicDecisionFixture();
+ try{
+   await f.send("fixture-direct-owner-review","explicit-owner-decision");
+   const item=f.operator.topics.catalog(f.auth.scopeId,f.auth)[0]!.items[0]!;
+   for(let n=0;n<700&&f.operator.topics.latestMainReviewWake(item.id,item.topicId,f.auth)?.outcome!=="settled";n++)await Bun.sleep(10);
+   const wake=f.operator.topics.latestMainReviewWake(item.id,item.topicId,f.auth)!;
+   expect(wake.outcome).toBe("settled");
+   expect(f.operator.topics.getCurrentWorkItem(item.id,f.auth)?.businessState).toBe("awaiting_review");
+   const {listTopicActivity}=await import("../src/main/mori-topic-activity");
+   const row=listTopicActivity(f.operator,f.service,f.threadId).topics[0]!.items[0]!;
+   expect(row.stage).toBe("user_review");expect(row.actions).toContain("review");expect(row.actions).not.toContain("retry_review");
+   expect(row.ownerReview?.prompt).toBe("请核对主管是否认可当前实际交付结果。");
+   const feed=(await f.service.snapshot(undefined,true)).feed!;
+   expect(feed.messages.some(m=>m.body.includes("内部人工验收请求已登记"))).toBe(false);
+   expect(await fs.readFile(path.join(f.service.workspacePath,"guard-proof.txt"),"utf8")).toBe("A");
+ }finally{await f.close()}
+},20000);
