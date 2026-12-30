@@ -142,12 +142,37 @@ export async function runPendingSteadyScenario(page:Page,root:string,fixture:Pen
   // linger across the actual native assistant switch.
   seedMemory("pending-steady-personal-only","仅个人助理的待确认事项");await changed(1);
   await expect(pending.getByRole("button",{name:/仅个人助理的待确认事项/})).toBeVisible();
-  await page.locator(".mori-header-switcher").getByRole("button",{name:"切换到 隔离待处理助理",exact:true}).click();
-  await expect.poll(()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet())).toBe(fixture.otherAssistantId);
-  await expect(sidebar.locator(".mori-sidebar-hero-name")).toHaveText("隔离待处理助理");
+  // Workspace selection may legitimately collapse its card surface. Drive
+  // the real opener after each switch and wait for a stable Activity view,
+  // rather than treating the old surface's brief appearance as readiness.
+  const switchTo=async(name:string,id:string,expected:()=>Promise<boolean>)=>{
+    await page.locator(".mori-header-switcher").getByRole("button",{name:"切换到 "+name,exact:true}).click();
+    await expect.poll(()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet())).toBe(id);
+    const opener=page.getByRole("button",{name:"打开工作区卡片",exact:true});
+    const hero=sidebar.locator(".mori-sidebar-hero-name");
+    const activity=sidebar.getByRole("tab",{name:"活动",exact:true});
+    let stableSince=0;
+    await expect.poll(async()=>{
+      if(await opener.isVisible()){
+        stableSince=0;await opener.click();return false;
+      }
+      if(!await sidebar.isVisible()||!(await hero.isVisible())||(await hero.textContent())?.trim()!==name||!await activity.isVisible()){
+        stableSince=0;return false;
+      }
+      if(await activity.getAttribute("aria-selected")!=="true"){
+        stableSince=0;await activity.click();return false;
+      }
+      if(!await expected()){stableSince=0;return false;}
+      stableSince ||= Date.now();
+      return Date.now()-stableSince>=800;
+    },{timeout:20000,intervals:[100,150,200]}).toBe(true);
+    await expect(hero).toHaveText(name);
+    await expect(activity).toHaveAttribute("aria-selected","true");
+  };
+  await switchTo("隔离待处理助理",fixture.otherAssistantId,()=>pending.getByText("暂无待处理",{exact:true}).isVisible());
   await empty();
   await expect(pending.getByRole("button",{name:/仅个人助理的待确认事项/})).toHaveCount(0);
-  await page.locator(".mori-header-switcher").getByRole("button",{name:"切换到 Mori",exact:true}).click();
+  await switchTo("Mori","personal",()=>pending.getByRole("button",{name:/仅个人助理的待确认事项/}).isVisible());
   await expect(pending.getByRole("button",{name:/仅个人助理的待确认事项/})).toBeVisible();
   expect(await mainThread()).toBe(fixture.threadId);
   await fs.writeFile(path.join(root,"pending-steady-reconciliation.json"),JSON.stringify({operatorBurst:observed,approval:"rejected",revokedItemHidden:true,
