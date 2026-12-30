@@ -496,8 +496,8 @@ export class OperatorHost {
   private initialized = false;
   private workFollowUpScanTimer: ReturnType<typeof setInterval> | null = null;
   private workFollowUpWarmupTimer: ReturnType<typeof setTimeout> | null = null;
-  private workFollowUpInFlight = false;
-  private readonly workFollowUpAttemptedAt = new Map<string, number>();
+  private readonly workFollowUpInFlight = new Set<string>();
+  private readonly workFollowUpAttemptedAt = new Map<string,{occurrence:string|undefined;at:number}>();
   private readonly repliedOwnerFailureChatsByError = new WeakMap<Error, Set<string>>();
 
   constructor(deps: OperatorHostDeps) {
@@ -7619,9 +7619,6 @@ export class OperatorHost {
     if (!workItemId) {
       return this.runDueWorkFollowUpSweep("manual");
     }
-    if (this.workFollowUpInFlight) {
-      throw new Error("当前助理正在执行跟进巡检，请稍候再试。");
-    }
     const detail = this.store.getWorkItemDetail(workItemId, 8);
     if (!detail) {
       throw new Error(`未找到跟进事项：${workItemId}`);
@@ -7629,11 +7626,11 @@ export class OperatorHost {
     if (detail.item.status === "done" || detail.item.status === "cancelled") {
       throw new Error(`事项 ${detail.item.code} 已结束（${detail.item.status}），无需跟进；如需继续请先重新打开。`);
     }
+    if(this.workFollowUpInFlight.has(detail.item.id))throw Error("原事项正在巡检，请等待该次回执。");
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
-    this.workFollowUpInFlight = true;
-    this.workFollowUpAttemptedAt.set(detail.item.id, nowMs);
-    this.store.touchWorkItemFollowUpAt(detail.item.id, now);
+    this.workFollowUpInFlight.add(detail.item.id);
+    this.workFollowUpAttemptedAt.set(detail.item.id,{occurrence:detail.item.nextFollowUpAt,at:nowMs});
     this.notifyChanged();
     try {
       const result = await this.deps.runWorkTrackerFollowUp({
@@ -7646,14 +7643,16 @@ export class OperatorHost {
         ],
         trigger: "manual",
       });
+      const attempted=result.attemptedItemIds??[detail.item.id];
+      if(attempted.includes(detail.item.id))this.store.touchWorkItemFollowUpAt(detail.item.id,now);
       this.notifyChanged();
       return {
-        triggered: true,
-        itemIds: [detail.item.id],
+        triggered: attempted.length>0,
+        itemIds: attempted,
         ...(result.replyText ? { replyPreview: result.replyText.slice(0, 600) } : {}),
       };
     } finally {
-      this.workFollowUpInFlight = false;
+      this.workFollowUpInFlight.delete(detail.item.id);
     }
   }
 
@@ -7666,9 +7665,6 @@ export class OperatorHost {
     if (this.deps.isAssistantEnabledForFollowUp && !this.deps.isAssistantEnabledForFollowUp()) {
       return { triggered: false, itemIds: [], reason: "当前助理未启用。" };
     }
-    if (this.workFollowUpInFlight) {
-      return { triggered: false, itemIds: [], reason: "已有跟进巡检正在执行中。" };
-    }
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
     for (const card of this.store.dueRequestCards(now)) {
@@ -7676,63 +7672,54 @@ export class OperatorHost {
       if (this.resolvingCards.has(card.id) || this.store.getRequestCard(card.id)?.status !== "pending_owner") continue;
       await this.expireRequest(card, now).catch(error => this.deps.reportError?.(error));
     }
-    const dueItems = this.store.listDueWorkItems(now, 10);
+    const dueItems = this.store.listDueWorkItems(now, 50);
     if (dueItems.length === 0) {
       return { triggered: false, itemIds: [], reason: "当前没有到期需要跟进的事项。" };
     }
     const cooldownMs = this.deps.workFollowUpCooldownMs ?? 10 * 60_000;
-    const candidates =
-      trigger === "manual"
-        ? dueItems
-        : dueItems.filter((item) => {
-            const memAttempt = this.workFollowUpAttemptedAt.get(item.id);
-            if (memAttempt !== undefined && nowMs - memAttempt < cooldownMs) return false;
-            if (item.lastFollowUpAt) {
-              const lastMs = Date.parse(item.lastFollowUpAt);
-              if (Number.isFinite(lastMs) && nowMs - lastMs < cooldownMs) return false;
-            }
-            return true;
-          });
-    if (candidates.length === 0) {
-      return { triggered: false, itemIds: [], reason: "到期事项均处于巡检冷却期内，稍后再试。" };
-    }
+    // Cooldown belongs to the same due occurrence, not an item's next
+    // owner-specified time. One slow inspection cannot block another item.
+    const candidates=dueItems.filter(item=>{
+      if(this.workFollowUpInFlight.has(item.id))return false;
+      if(trigger==="manual")return true;
+      const mem=this.workFollowUpAttemptedAt.get(item.id);
+      if(mem&&mem.occurrence===item.nextFollowUpAt&&nowMs-mem.at<cooldownMs)return false;
+      const last=item.lastFollowUpAt?Date.parse(item.lastFollowUpAt):NaN;
+      return !Number.isFinite(last)||!item.nextFollowUpAt||last<Date.parse(item.nextFollowUpAt)||nowMs-last>=cooldownMs;
+    }).slice(0,10);
+    if(!candidates.length)return {triggered:false,itemIds:[],reason:"原到期事项正在巡检或同次执行待检查。"};
 
-    this.workFollowUpInFlight = true;
     const contexts: Array<{
       item: AssistantWorkItemRecord;
       parent?: AssistantWorkItemRecord;
       recentLogs: AssistantWorkItemLogRecord[];
-    }> = [];
-    for (const candidate of candidates) {
-      this.workFollowUpAttemptedAt.set(candidate.id, nowMs);
-      this.store.touchWorkItemFollowUpAt(candidate.id, now);
-      const detail = this.store.getWorkItemDetail(candidate.id, 6);
-      if (detail) {
-        contexts.push({
-          item: detail.item,
-          ...(detail.parent ? { parent: detail.parent } : {}),
-          recentLogs: detail.logs,
-        });
-      }
+    }>=[];
+    for(const candidate of candidates){
+      const detail=this.store.getWorkItemDetail(candidate.id,6);
+      if(!detail||detail.item.revision!==candidate.revision||detail.item.nextFollowUpAt!==candidate.nextFollowUpAt)continue;
+      this.workFollowUpInFlight.add(candidate.id);
+      this.workFollowUpAttemptedAt.set(candidate.id,{occurrence:candidate.nextFollowUpAt,at:nowMs});
+      contexts.push({item:detail.item,...(detail.parent?{parent:detail.parent}:{}),recentLogs:detail.logs});
     }
     this.notifyChanged();
 
-    try {
-      const result = await this.deps.runWorkTrackerFollowUp({
-        items: contexts,
-        trigger,
-      });
-      this.notifyChanged();
-      const attempted=result.attemptedItemIds??contexts.map(c=>c.item.id);
-      return {
-        triggered: attempted.length>0,
-        itemIds: attempted,
-        ...(attempted.length?{}:{reason:"原事项已有执行、授权或送达状态待核对，未重复启动。"}),
-        ...(result.replyText ? { replyPreview: result.replyText.slice(0, 600) } : {}),
-      };
-    } finally {
-      this.workFollowUpInFlight = false;
-    }
+    const results=await Promise.allSettled(contexts.map(async context=>{
+      try{
+        const result=await this.deps.runWorkTrackerFollowUp!({items:[context],trigger});
+        const attempted=result.attemptedItemIds??[context.item.id];
+        if(attempted.includes(context.item.id))this.store.touchWorkItemFollowUpAt(context.item.id,now);
+        return {...result,attemptedItemIds:attempted};
+      }finally{this.workFollowUpInFlight.delete(context.item.id);}
+    }));
+    this.notifyChanged();
+    const failure=results.find(r=>r.status==="rejected");
+    if(failure?.status==="rejected")throw failure.reason;
+    const successful=results.flatMap(r=>r.status==="fulfilled"?[r.value]:[]);
+    const attempted=successful.flatMap(r=>r.attemptedItemIds);
+    const reply=successful.map(r=>r.replyText).filter(Boolean).join("\n\n");
+    return {triggered:attempted.length>0,itemIds:attempted,
+      ...(!attempted.length?{reason:"原事项授权或送达状态待核对，未重复启动。"}:{}),
+      ...(reply?{replyPreview:reply.slice(0,600)}:{})};
   }
 
   async executeMoriWorkTool(

@@ -2357,3 +2357,43 @@ test("cold startup restores only proved original personal owner reminders and ke
     expect(ids.map(id=>final.operator.store.getWorkItem(id)?.topicId)).toEqual(mappedIds);
   }finally{await host.manager.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test("due Topic checks still wake Main for running, blocked and unknown original executions without redispatch",async()=>{
+  const dir=makeTempDir("followup-observe-active-");
+  const {manager,conversations}=createTestManager(dir,new Map(),{});
+  try{
+    await manager.initialize();
+    const inst=manager.requireInstance(PERSONAL_ASSISTANT_ID),service=inst.service,store=inst.operator.store;
+    Object.assign(service.settings,{enabled:true});
+    const base=await service["acceptMessage"]("设置几个独立到期检查","desktop","followup-actual-owner",undefined,[]);
+    const auth=service.resolveDesktopTopicAuthorityForMigration(base.threadId)!,scope=store.topics.getScope(auth.scopeId)!;
+    const due=new Date(Date.now()-10000).toISOString(),ids:string[]=[];
+    for(const state of ["running","blocked","unknown"] as const){
+      const topic=store.topics.createTopic({scopeId:auth.scopeId,title:state,auth});
+      const item=store.createTopicWorkItem({topicId:topic.id,title:state,objective:"仅核查原执行进展",auth,sourceKey:state,actionKey:"create",
+        reply:{requestRef:"owner:"+state,address:{platform:"desktop",channelId:scope.channelId,chatId:scope.chatId,threadKey:scope.threadKey}}});
+      store.topics.updateWorkFollowUp({topicId:topic.id,itemId:item.id,auth,expectedRevision:item.revision,expectedSpecRevision:1,nextFollowUpAt:due,
+        sourceKey:state,actionKey:"time"});
+      store.topics.registerExecution({topicId:topic.id,itemId:item.id,specRevision:1,executionKey:"actual-"+state,attempt:"original",auth,execution:{key:"actual-"+state,status:"queued"}});
+      store.topics.recordExecution({topicId:topic.id,itemId:item.id,specRevision:1,executionKey:"actual-"+state,attempt:"original",auth,state});
+      ids.push(item.id);
+    }
+    const seen:string[]=[];
+    service.send=async(prompt,source,command,_images,options)=>{
+      expect(source).toBe("desktop");
+      expect(prompt).toContain("本轮只做已授权的只读进展核对");
+      expect(prompt).not.toContain("本次巡检无需提醒。");
+      const grant=options!.topicAuthority!,key=options!.sourceKey!,action=store.topics.findActionForSource(grant.scopeId,key,"registered_followup_wake",grant)!;
+      expect(action).toMatchObject({status:"committed",intent:"register_followup_wake",topicId:options!.topicId});
+      expect(action.itemId).toBeTruthy();
+      expect(store.topics.currentSession(action.topicId,grant)?.threadId).toBe(options!.targetThreadId);
+      seen.push(action.itemId!);
+      expect(command.startsWith("work-followup-scheduled-")).toBe(true);
+    };
+    const result=await inst.operator.runDueWorkFollowUpSweep("scheduled_scan");
+    expect(new Set(result.itemIds)).toEqual(new Set(ids));
+    expect(new Set(seen)).toEqual(new Set(ids));
+    expect(ids.map(id=>store.topics.readExecutionFacts(id,store.getWorkItem(id)!.topicId!,auth)[0]?.state)).toEqual(["running","blocked","unknown"]);
+    expect(conversations.getThread(base.threadId)).toBeTruthy();
+  }finally{await manager.close();fs.rmSync(dir,{recursive:true,force:true});}
+});

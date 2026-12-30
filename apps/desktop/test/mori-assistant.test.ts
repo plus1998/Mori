@@ -589,6 +589,25 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    const request=JSON.parse(text.slice('v3-quota-tool:'.length).split('\\n')[0]);
    callMcp(tasks,request.name,request.args,true).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.startsWith('scheduled-observe-native:')){
+   (async()=>{
+     const a=JSON.parse(text.slice('scheduled-observe-native:'.length).split('\\n')[0]);
+     let denied=false;
+     try{await callMcp(tasks,'mori_start_subtask',{key:'unexpected-retry',title:'重复执行',prompt:'must not execute',workItemId:a.itemId},false,true);}catch{denied=true;}
+     if(!denied)throw Error('Unresolved execution must not be restarted');
+     const catalog=await callMcp(tasks,'mori_topic_catalog',{},false,true);
+     if(catalog.length!==1||catalog[0].items.length!==1)throw Error('Wrong observation scope');
+     if(a.notify){
+       const args={topicId:a.topicId,itemId:a.itemId,expectedSpecRevision:a.specRevision,text:'已有运行尚未确认，继续观察。',actionKey:'notice'};
+       const first=await callMcp(tasks,'mori_topic_notify_owner',args,false,true);
+       const second=await callMcp(tasks,'mori_topic_notify_owner',args,false,true);
+       if(!first.requested||first.deliveryConfirmed!==false||!second.requested)throw Error('Wrong notice receipt');
+     }
+     const item=catalog[0].items[0];
+     await callMcp(tasks,'mori_topic_progress',{topicId:a.topicId,itemId:a.itemId,expectedRevision:item.revision,expectedSpecRevision:a.specRevision,summary:'实际巡检：运行仍待核对，未重复执行',actionKey:'observe'},false,true);
+     text=a.notify?'已主动请求提醒；原执行仍待核对。':'已保留巡检事实，当前无需额外打扰主人。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
   else if(text.startsWith('foreground-tool-check:')){
    (async()=>{
      const a=JSON.parse(text.slice('foreground-tool-check:'.length).split('\\n')[0]);
@@ -3272,7 +3291,7 @@ test("Agent 已发送的任务结果不再被手动关注重复通知", async ()
   } finally { await f.service.close(); f.db.close(); }
 });
 
-test("个人助理微信巡检使用绑定会话并向桌面提醒，普通微信回复不重复提醒", async () => {
+test("个人助理微信巡检仅按Agent原渠道实际发送，不根据普通结束文字重复桌面提醒", async () => {
   const notify: unknown[] = [];
   const f = await fixture({ assistantKind: "personal", notifyPersonalReply: (...args) => notify.push(args) });
   try {
@@ -3288,7 +3307,7 @@ test("个人助理微信巡检使用绑定会话并向桌面提醒，普通微�
       .trim().split("\n").map(line => JSON.parse(line).input);
     expect(inputs[0]).toEqual([{ type: "text", text: prompt }]);
     expect(inputs[1][1].text).toContain("localhost");
-    expect(notify).toEqual([[f.service.store.state.currentThreadId, expect.any(String), true]]);
+    expect(notify).toEqual([]);
     await f.service.send("你好");
     expect(notify.at(-1)).toEqual([f.service.store.state.currentThreadId, expect.stringContaining("你好"), false]);
   } finally { await f.service.close(); f.db.close(); }
@@ -7942,4 +7961,36 @@ test("foreground actual long Bash is active beyond previous wall limit, not trea
     expect(f.service.getRunAnswerText("long-bash-native")).toContain("长任务真实完成");
     expect(f.operator.topics.getCurrentWorkItem(item.id,f.auth)?.businessState).toBe("accepted");
   }finally{now.mockRestore();await f.close();}
+},35000);
+
+test("scheduled topic checks an unresolved execution, explicit Agent notice alone creates one desktop intent",async()=>{
+  const notices:unknown[][]=[];
+  const f=await scopedWorkerFixture({assistantKind:"personal",notifyPersonalReply:(...args)=>notices.push(args)});
+  try{
+    const store=f.operator.topics,auth=f.auth,topicId=f.topic.id;
+    const scope=store.getScope(auth.scopeId)!;
+    const item=f.operator.createTopicWorkItem({topicId,title:"等待原执行",objective:"核对原执行结果",auth,sourceKey:"due-origin",actionKey:"create",
+      reply:{requestRef:"actual-owner",address:{platform:"desktop",channelId:scope.channelId,chatId:scope.chatId,threadKey:scope.threadKey}}});
+    f.operator.createTopicWorkItem({topicId,title:"另一个事项",objective:"不可碰",auth,sourceKey:"other",actionKey:"create"});
+    const sub=store.listReplySubscriptions(item.id,topicId,auth)[0]!;
+    store.registerExecution({itemId:item.id,topicId,executionKey:"old-unknown",specRevision:1,attempt:"original",auth,execution:{key:"old-unknown",status:"queued"}});
+    store.recordExecution({itemId:item.id,topicId,executionKey:"old-unknown",specRevision:1,attempt:"original",auth,state:"unknown"});
+    const send=async(key:string,notify:boolean)=>{
+      const sourceKey="occurrence-"+key,action=store.commitAction({scopeId:auth.scopeId,sourceKey,actionKey:"registered_followup_wake",
+        topicId,itemId:item.id,expectedSpecRevision:1,intent:"register_followup_wake",targetRef:item.id,payload:{occurrence:key,channel:"desktop",subscriptionId:sub.id},auth});
+      store.settleAction(action.id,"committed",{registered:true,channel:"desktop",subscriptionId:sub.id,occurrenceKey:sourceKey});
+      await f.service.send("scheduled-observe-native:"+JSON.stringify({topicId,itemId:item.id,specRevision:1,notify}),"desktop",
+        "work-followup-scheduled-"+key,[],{topicAuthority:auth,topicId,targetThreadId:f.threadId,sourceKey});
+    };
+    await send("no-notice",false);
+    expect(notices).toEqual([]);
+    expect(f.service.getRunAnswerText("work-followup-scheduled-no-notice")).toContain("无需额外打扰");
+    await send("yes-notice",true);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toEqual([f.threadId,"已有运行尚未确认，继续观察。",true]);
+    expect(store.readExecutionFacts(item.id,topicId,auth)).toHaveLength(1);
+    expect(store.readExecutionFacts(item.id,topicId,auth)[0]?.state).toBe("unknown");
+    expect(f.service["subtasks"].list()).toHaveLength(0);
+    expect(store.findActionForSource(auth.scopeId,"occurrence-yes-notice","notice",auth)?.receipt).toEqual({requested:true,deliveryConfirmed:false});
+  }finally{await f.close();}
 },35000);

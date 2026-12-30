@@ -830,3 +830,38 @@ test("飞书同会话主人可按回执批量更新，旧版本、暂停、其�
     store.close();
   }
 });
+
+test("follow-up scheduler does not let an in-flight item or same-item old cooldown suppress another due occurrence",async()=>{
+  const dir=makeTempDir("mori-followup-independent-"),seen:string[]=[];
+  let release!:()=>void;
+  const gate=new Promise<void>(r=>release=r);
+  let slowId:string|undefined;
+  const host=new OperatorHost({assistantId:"personal",assistantKind:"personal",dataDir:dir,dbPath:path.join(dir,"owner.sqlite"),
+    secretCodec:createTestSecretCodec(),desktopProjects:()=>[],workFollowUpScanIntervalMs:0,workFollowUpCooldownMs:600000,
+    isAssistantEnabledForFollowUp:()=>true,runWorkTrackerFollowUp:async({items})=>{
+      expect(items).toHaveLength(1);
+      const id=items[0]!.item.id;seen.push(id);
+      if(id===slowId)await gate;
+      return {attemptedItemIds:[id],replyText:"已核查"};
+    }});
+  try{
+    const due=new Date(Date.now()-1000).toISOString();
+    const slow=host.saveWorkItem({title:"长期检查",nextFollowUpAt:due,followUpPolicy:"check_only"});slowId=slow.id;
+    const first=host.runDueWorkFollowUpSweep("scheduled_scan");
+    for(let n=0;n<100&&!seen.includes(slow.id);n++)await Bun.sleep(5);
+    expect(seen).toEqual([slow.id]);
+    expect(host.store.getWorkItem(slow.id)?.lastFollowUpAt).toBeUndefined();
+    const independent=host.saveWorkItem({title:"另一项定时提醒",nextFollowUpAt:due,followUpPolicy:"remind_owner"});
+    expect((await host.runDueWorkFollowUpSweep("scheduled_scan")).itemIds).toEqual([independent.id]);
+    expect(seen).toEqual([slow.id,independent.id]);
+    // The next owner-scheduled occurrence has its own time, not the old
+    // ten-minute repeat-safety cooldown.
+    const soon=new Date(Date.now()+20).toISOString();
+    host.saveWorkItem({id:independent.id,expectedRevision:host.store.getWorkItem(independent.id)!.revision,nextFollowUpAt:soon});
+    await Bun.sleep(35);
+    expect((await host.runDueWorkFollowUpSweep("scheduled_scan")).itemIds).toEqual([independent.id]);
+    expect(seen).toEqual([slow.id,independent.id,independent.id]);
+    release();expect((await first).itemIds).toEqual([slow.id]);
+    expect(host.store.getWorkItem(slow.id)?.lastFollowUpAt).toBeTruthy();
+  }finally{release();await host.close();fs.rmSync(dir,{recursive:true,force:true});}
+});

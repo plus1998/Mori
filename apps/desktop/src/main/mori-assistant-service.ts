@@ -602,7 +602,6 @@ class AssistantQueueCancelledError extends Error {
 }
 
 export const SCHEDULED_FOLLOW_UP_PREFIX = "work-followup-scheduled-";
-export const QUIET_FOLLOW_UP_REPLY = "本次巡检无需提醒。";
 
 // Follow-up runs have their own deduplication key, but no inbound WeChat message.
 function wechatReplyMessageId(commandId: string | undefined): string | undefined {
@@ -3583,12 +3582,11 @@ export class MoriAssistantService {
       }
       this.settleUnfinishedBodyWork("failed","原本体回合已结束，但未提交可核验的直接完成证据。");
       this.deps.conversations.updateThread(threadId, { status: "completed", message: "" });
-      const proactive = commandId.startsWith(SCHEDULED_FOLLOW_UP_PREFIX);
-      if (this.assistantKind === "personal" && !scheduled && reply &&
-          (source === "desktop" || (source === "wechat" && proactive)) &&
-          !(proactive && reply === QUIET_FOLLOW_UP_REPLY)) {
-        this.deps.notifyPersonalReply?.(threadId, reply, proactive);
-      }
+      // A follow-up's answer is its inspection history, not an implicit
+      // notification request. The Agent explicitly uses the original-channel
+      // notification tool when it decides a reminder is warranted.
+      if(this.assistantKind==="personal"&&!scheduled&&reply&&source==="desktop"&&!isWorkFollowUp(commandId))
+        this.deps.notifyPersonalReply?.(threadId,reply,false);
       const settledThread = this.deps.conversations.getThread(threadId);
       if (settledThread && !settledThread.pendingContextHandoff&&!this.lane.freshScopeDecision) {
         const latestSeq = this.deps.conversations.conversationV2().latestStreamSeq(threadId);
@@ -4200,6 +4198,35 @@ export class MoriAssistantService {
     return this.topicStore.getScope(auth.scopeId)?.platform!=="desktop";
   }
 
+  /** Bind only a host-registered scheduled inspection occurrence.  A model
+   * cannot create this receipt or choose another notification recipient. */
+  private scheduledFollowUpBinding(){
+    const auth=this.lane.topicAuthority,sourceKey=this.lane.sourceKey,store=this.topicStore;
+    if(!auth||!sourceKey||!store||!isWorkFollowUp(this.activeCommand))return;
+    const action=store.findActionForSource(auth.scopeId,sourceKey,"registered_followup_wake",auth);
+    if(!action){
+      if(this.lane.selectedTopicId&&!this.lane.legacyPersonalReminderId)throw Error("原话题巡检身份未核对。");
+      return;
+    }
+    if(action.intent!=="register_followup_wake"||action.status!=="committed"||!action.itemId||
+       action.topicId!==this.lane.selectedTopicId)throw Error("原话题巡检身份已改变。");
+    const item=store.getCurrentWorkItem(action.itemId,auth);
+    const receipt=action.receipt as {registered?:boolean;channel?:string;subscriptionId?:string|null;occurrenceKey?:string}|undefined;
+    if(!item||item.topicId!==action.topicId||item.specRevision!==action.expectedSpecRevision||
+       !receipt?.registered||receipt.occurrenceKey!==sourceKey||!["desktop","wechat","feishu"].includes(receipt.channel??""))
+      throw Error("原巡检事项目标版本或通知许可已改变。");
+    const observationOnly=store.readExecutionFacts(item.id,item.topicId,auth).some(f=>!f.superseded&&
+      ["unknown","interrupted","running","queued","blocked"].includes(f.state));
+    return {item,auth,sourceKey,channel:receipt.channel!,subscriptionId:receipt.subscriptionId,observationOnly};
+  }
+
+  private followUpObservationTool(name:string,channel:string):boolean {
+    return ["mori_topic_catalog","mori_topic_progress","mori_topic_schedule_item","mori_topic_notify_owner",
+      "mori_list_projects","mori_list_threads","mori_read_thread","mori_read_thread_errors","mori_knowledge_search","mori_knowledge_read",
+      "mori_memory_search","mori_im_list_recent_messages"].includes(name)||
+      channel==="feishu"&&name==="mori_im_send_message"||channel==="wechat"&&name==="mori_send_wechat";
+  }
+
   private assistantTools(mainReviewFilter=true) {
     const browserEnabled = this.settings.builtInBrowserEnabled && Boolean(this.deps.callBrowserTool) &&
       this.deps.browserSettings?.().agentIntegrationEnabled !== false;
@@ -4209,7 +4236,11 @@ export class MoriAssistantService {
     const workTrackerEnabled = Boolean(this.onWorkToolCall);
     const catalog = this.topicStore && this.lane.topicAuthority
       ? [...this.toolCatalog, ...MORI_TOPIC_TOOLS] : this.toolCatalog;
+    const followUp=this.scheduledFollowUpBinding();
     const baseTools = catalog.filter((tool) => {
+      if(tool.name==="mori_topic_notify_owner"&&(!followUp||followUp.channel!=="desktop"||
+        this.assistantKind!=="personal"||!this.deps.notifyPersonalReply))return false;
+      if(followUp?.observationOnly&&!this.followUpObservationTool(tool.name,followUp.channel))return false;
       if(this.lane.legacyPersonalReminderId)
         return ["mori_topic_catalog","mori_topic_progress","mori_topic_schedule_item"].includes(tool.name);
 
@@ -4240,7 +4271,7 @@ export class MoriAssistantService {
     }):baseTools;
     return {
       tools: mainReviewFilter&&this.lane.mainReviewWake?scopedTools.filter(t=>this.mainReviewTool(t.name)):
-        (browserEnabled ? [...scopedTools, ...MORI_BROWSER_TOOLS] : scopedTools).filter(t=>t.name!=="mori_topic_review_state"),
+        (browserEnabled&&!followUp?.observationOnly&&!this.lane.legacyPersonalReminderId ? [...scopedTools, ...MORI_BROWSER_TOOLS] : scopedTools).filter(t=>t.name!=="mori_topic_review_state"),
       capabilities: [browserEnabled, computerEnabled, operatorEnabled, knowledgeEnabled, workTrackerEnabled],
     };
   }
@@ -5469,6 +5500,30 @@ export class MoriAssistantService {
         throw Error("此排队指令已经绑定原话题及原事项；不能另建或改派其他事项。");
     }
     const sourceKey=this.lane.sourceKey??this.activeCommand, actionKey=str("actionKey");
+    if(name==="mori_topic_notify_owner"){
+      const wake=this.scheduledFollowUpBinding();
+      if(!wake||wake.channel!=="desktop"||this.assistantKind!=="personal"||!wake.auth.isOwner||
+         !wake.subscriptionId||!this.deps.notifyPersonalReply||str("itemId")!==wake.item.id||
+         str("topicId")!==wake.item.topicId||Number(args.expectedSpecRevision)!==wake.item.specRevision||!str("text")||!actionKey)
+        throw Error("当前事项没有已核实的原桌面提醒许可。");
+      const scope=store.getScope(auth.scopeId),sub=store.getReplySubscription(wake.subscriptionId,auth);
+      if(scope?.platform!=="desktop"||sub.address.platform!=="desktop"||sub.itemId!==wake.item.id||
+        sub.address.channelId!==scope.channelId||sub.address.chatId!==scope.chatId||sub.address.threadKey!==scope.threadKey)
+        throw Error("原桌面提醒地址已改变。");
+      const prior=store.findActionForSource(auth.scopeId,sourceKey,actionKey,auth);
+      const action=store.commitAction({sourceKey,actionKey,scopeId:auth.scopeId,topicId:wake.item.topicId,itemId:wake.item.id,
+        expectedSpecRevision:wake.item.specRevision,intent:"request_desktop_followup_notice",targetRef:sub.id,payload:{text:str("text")},auth});
+      if(action.status==="committed")return action.receipt;
+      if(prior||action.status!=="prepared"||!store.isActionAuthorized(action.id,auth))
+        throw Error("原本地提醒动作待核对，未重复提交。");
+      // The OS policy may suppress or delay a notification, so the
+      // receipt confirms the explicit request, not actual display/read.
+      try{
+        this.deps.notifyPersonalReply(this.activeThreadId!,str("text"),true);
+        const receipt={requested:true,deliveryConfirmed:false};
+        store.settleAction(action.id,"committed",receipt);return receipt;
+      }catch(error){store.settleAction(action.id,"unknown",{reason:"桌面通知请求结果待核对"});throw error;}
+    }
     if(name==="mori_topic_catalog") {
       this.recoverTopicLeases();
       const q=str("query").toLocaleLowerCase();
@@ -5478,7 +5533,8 @@ export class MoriAssistantService {
       const words=q.split(/[\s,，。！？/]+/u).filter(Boolean);
       const offset=Math.max(0,Math.min(100000,Number.isSafeInteger(args.offset)?Number(args.offset):0));
       const limit=Math.max(1,Math.min(60,Number.isSafeInteger(args.limit)?Number(args.limit):40));
-      const legacyReminderId=this.lane.legacyPersonalReminderId;
+      const wake=this.scheduledFollowUpBinding();
+      const legacyReminderId=this.lane.legacyPersonalReminderId??(wake?.observationOnly?wake.item.id:undefined);
       return store.catalog(auth.scopeId,auth,a=>this.canUseTopicAuthority(a))
         .filter(entry=>!legacyReminderId||entry.topic.id===this.lane.selectedTopicId)
         .map(entry=>legacyReminderId?{...entry,sharedSummaries:[],items:entry.items.filter(i=>i.id===legacyReminderId)}:entry)
@@ -8583,6 +8639,11 @@ export class MoriAssistantService {
         !Number.isFinite(Date.parse(args.nextFollowUpAt))||Date.parse(args.nextFollowUpAt)<=Date.now()))
         throw Error("请保留原周期，按原时区推进到下一次未来提醒，不回放错过的通知。");
     }
+    const followUp=this.scheduledFollowUpBinding();
+    if(followUp?.observationOnly&&(!this.followUpObservationTool(name,followUp.channel)||
+       ["mori_topic_progress","mori_topic_schedule_item","mori_topic_notify_owner"].includes(name)&&
+       (args.itemId!==followUp.item.id||args.topicId!==followUp.item.topicId)))
+      throw Error("原执行仍在运行或结果尚未核对，本次可读取进展和记录原事项，不重复执行未知操作。");
     if (this.activeSource === "task" && this.notifyingTasks.has(this.activeCommand))
       throw new Error("飞书任务汇报只需输出正文，由程序发回原会话，不可调用工具。");
     this.executedToolCount += 1;

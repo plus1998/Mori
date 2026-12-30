@@ -91,7 +91,7 @@ import { AssistantRegistry, type AssistantPaths } from "./assistant-registry";
 import { McpHubGateway } from "./mcp-hub-gateway";
 import type { MoriAssistantHost } from "./mori-assistant-host";
 import { MoriAssistantMcp } from "./mori-assistant-mcp";
-import { type MoriAssistantDeps, MoriAssistantService, QUIET_FOLLOW_UP_REPLY, SCHEDULED_FOLLOW_UP_PREFIX } from "./mori-assistant-service";
+import { type MoriAssistantDeps, MoriAssistantService, SCHEDULED_FOLLOW_UP_PREFIX } from "./mori-assistant-service";
 import type { McpStore } from "./mcp-store";
 import { OperatorHost, type OperatorHostDeps, type OperatorIpcMainLike } from "./operator-host";
 import { detectInboundImageMediaType } from "./inbound-image";
@@ -752,6 +752,7 @@ export class MoriAssistantManager {
             subscriptionId?:string;
             subscriptionIds?:string[];
             legacyPersonalReminderId?:string;
+            observationOnly?:boolean;
             entries: typeof items;
           }
         >();
@@ -763,6 +764,7 @@ export class MoriAssistantManager {
           let feishu=ch==="feishu"?entry.item.notifyTarget?.feishu:undefined;
           let authority:TopicAuthority|undefined, subscriptionId:string|undefined,subscriptionIds:string[]|undefined;
           let legacyPersonalReminderId:string|undefined;
+          let observationOnly=false;
           if(entry.item.topicId){
             const store=operator.store.topics as typeof operator.store.topics & {candidateReplySubscriptions?:(itemId:string)=>TopicReplySubscription[]};
             const candidates=store.candidateReplySubscriptions?.(entry.item.id)??[];
@@ -796,16 +798,17 @@ export class MoriAssistantManager {
             if(!authority){noteBlocked(entry.item,"原通知订阅缺少当前有效的自主巡检授权，保留事项待核对。");continue;}
             try{
               const facts=store.readExecutionFacts(entry.item.id,entry.item.topicId,authority);
-              if(facts.some(f=>!f.superseded&&["unknown","interrupted","running","queued","blocked"].includes(f.state))){
-                noteBlocked(entry.item,"已有执行的结果仍待核对，未自动重复巡检或启动新动作。");continue;
-              }
+              // A due inspection is not a retry of the execution. The Agent
+              // may observe current work and report; unresolved effects remain
+              // fenced at the original execution/tool boundary.
+              observationOnly=facts.some(f=>!f.superseded&&["unknown","interrupted","running","queued","blocked"].includes(f.state));
             }catch{noteBlocked(entry.item,"原事项执行事实或授权待核对，未自动巡检。");continue;}
           }
           const key=entry.item.id;
           if(ch==="feishu"&&!feishu){this.deps.reportError?.(new Error("到期事项原飞书目标未知，未改发桌面"));continue;}
           groups.set(key,{channel:ch,...(feishu?{feishu}:{}),...(authority?{authority}:{}),
             ...(subscriptionId?{subscriptionId}:{}),...(subscriptionIds?.length?{subscriptionIds}:{}),
-            ...(legacyPersonalReminderId?{legacyPersonalReminderId}:{}),entries:[entry]});
+            ...(legacyPersonalReminderId?{legacyPersonalReminderId}:{}),...(observationOnly?{observationOnly:true}:{}),entries:[entry]});
         }
 
         const replies: string[] = [];
@@ -820,6 +823,15 @@ export class MoriAssistantManager {
           if(!occurrence)continue;
           const occurrenceKey=createHash("sha256").update(JSON.stringify([item.id,occurrence])).digest("hex");
           const commandId=prefix+occurrenceKey;
+          if(item.topicId&&group.authority){
+            const store=operator.store.topics,auth=group.authority;
+            const action=store.commitAction({sourceKey:occurrenceKey,actionKey:"registered_followup_wake",scopeId:auth.scopeId,
+              topicId:item.topicId,itemId:item.id,expectedSpecRevision:item.specRevision??1,intent:"register_followup_wake",
+              targetRef:item.id,payload:{occurrence,channel:group.channel,subscriptionId:group.subscriptionId??null},auth});
+            if(action.status==="prepared")store.settleAction(action.id,"committed",{registered:true,channel:group.channel,
+              subscriptionId:group.subscriptionId??null,occurrenceKey});
+            else if(action.status!=="committed"){noteBlocked(item,"原巡检投递身份待核对，未重复执行。");continue;}
+          }
           const scheduledDelivery:MoriScheduledDelivery|undefined=item.topicId&&group.subscriptionId&&group.subscriptionIds?.length?
             {occurrenceKey,itemId:item.id,topicId:item.topicId,specRevision:item.specRevision??1,
               primarySubscriptionId:group.subscriptionId,subscriptionIds:group.subscriptionIds}:undefined;
@@ -832,6 +844,7 @@ export class MoriAssistantManager {
             channel: group.channel,
             ...(group.feishu ? { feishu: group.feishu } : {}),
             ...(group.legacyPersonalReminderId?{legacyPersonalReminder:true}:{}),
+            ...(group.observationOnly?{observationOnly:true}:{}),
           });
 
           if (group.channel === "feishu" && group.feishu) {
@@ -2239,6 +2252,7 @@ function buildWorkTrackerFollowUpPrompt(
     channel: "desktop" | "wechat" | "feishu";
     feishu?: NonNullable<NonNullable<AssistantWorkItemRecord["notifyTarget"]>["feishu"]>;
     legacyPersonalReminder?:boolean;
+    observationOnly?:boolean;
   },
 ): string {
   const now = new Date().toISOString();
@@ -2253,7 +2267,7 @@ function buildWorkTrackerFollowUpPrompt(
       ? `4. 回传渠道（必读）：本批事项来自飞书（${JSON.stringify(delivery.feishu)}）。仅对需要通知的事项通过现有助理回复工具发送（程序以统一 Outbox 和真实回执送达）发回原飞书会话（channelId="${delivery.feishu.channelId}"、chatId="${delivery.feishu.chatId}"、chatType="${delivery.feishu.chatType}"${delivery.feishu.chatType === "group" && delivery.feishu.mentionPlatformUserId ? `，群聊中通过 mentions=[{"platformUserId":"${delivery.feishu.mentionPlatformUserId}"}] 提醒发起人` : ""}${delivery.feishu.replyInThread && delivery.feishu.replyToMessageId ? `、replyToMessageId="${delivery.feishu.replyToMessageId}"、replyInThread=true` : "，勿新建话题"}），不要只在桌面端输出！`
       : delivery.channel === "wechat"
         ? "4. 回传渠道（必读）：本批事项来自微信。仅对需要通知的事项通过 mori_send_wechat 将结果发回微信，不要只在桌面端输出！"
-        : "4. 回传渠道：本批事项来自桌面端，在当前对话清晰汇报即可。";
+        : "4. 回传渠道：本批事项来自桌面端。若需主动提醒主人，使用 mori_topic_notify_owner 提交真实提醒文字；否则只保留本次巡检记录和实际答复，不发送额外桌面通知。";
   const blocks = entries.map(({ item, parent, recentLogs }) => {
     const waitInfo =
       item.waitingOnLabel || item.waitingOnPrincipalId || item.waitingOnType !== "none"
@@ -2291,11 +2305,10 @@ function buildWorkTrackerFollowUpPrompt(
     "   - auto_nudge：先核查是否已有新回复；若仍无回复且 nudgeCount < maxNudges，可礼貌发跟进消息并在 mori_work_log 传 eventType=\"nudge_sent\"；若已达 maxNudges，禁止继续催办，改为 status=\"waiting_owner\" 升级回报主人。",
     '2. Topic 事项用 mori_topic_progress（稳定 actionKey=followup-progress）记录真实结论与 nextAction，再读最新 revision 用 mori_topic_schedule_item（actionKey=followup-next）推进 nextFollowUpAt；明确停止跟进传 null。仅旧未归属事项继续使用 mori_work_log（停止传空串）。周期事项按原时区和周期推进到未来时间点，即使未触发提醒也记录此次核查，旧动作不重做。不要另建定时任务。',
     "3. 逐项判断是否需要通知。没有附加条件的照常汇报。已核实未满足提醒条件的只记日志，不发消息，也不要混入其他事项的通知。无法核实时如实说明失败原因，严禁猜测或当作正常结果。",
+    ...(delivery.observationOnly?["已有原执行在运行、排队、阻塞或结果未确认。本轮只做已授权的只读进展核对及原事项记录、下次提醒；不要重复启动、更改目标或重做未确认副作用。按真实事实决定是否通知。"]:[]),
     deliveryRule,
     ...(delivery.channel==="feishu"?["若确实需要提醒，只发送一次简明文字回报到本次指定原址；其他已授权原订阅由系统按同一事项独立回报，不要另行发送卡片、附件或其他会话。"]:[]),
-    ...(trigger === "scheduled_scan" && delivery.channel !== "feishu"
-      ? [`若整批均已核实无需提醒，最终回复仅写「${QUIET_FOLLOW_UP_REPLY}」。否则第一行写给主人的提醒正文，发送失败时明确说明。`]
-      : []),
+    ...(trigger==="scheduled_scan"?["用自己的话记录真实检查结果；不需要额外通知时不调用发送工具，不必使用固定口令。"]:[]),
     "",
     ...blocks,
   ].join("\n");
