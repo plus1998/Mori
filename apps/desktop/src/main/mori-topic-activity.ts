@@ -36,16 +36,18 @@ export function workActivityStage(
 ): TopicActivityStage {
   if (item.businessState === "legacy_closed") return "historical";
   if (runtime.stopPending) return "stopping";
+  // A missing/unknown receipt cannot be painted as done even if old business
+  // metadata says accepted; explicit settled facts remain factual history.
+  if (facts.includes("unknown") || runtime.inputStatus === "unknown") return "reconcile";
   if (item.businessState === "accepted") return "done";
   if (item.businessState === "cancelled") return "stopped";
-  if (facts.includes("unknown") || runtime.inputStatus === "unknown") return "reconcile";
   if (workActivityOwnerAttention("decision",runtime)) return "decision";
   if (facts.some((e) => e === "failed" || e === "blocked" || e === "interrupted")) return "blocked";
   if (facts.includes("running")) return "running";
   if (facts.includes("queued")) return "queued";
+  if (item.businessState === "changes_requested") return "changes";
   if (item.businessState === "awaiting_review" && workActivityOwnerAttention("user_review",runtime)) return "user_review";
   if (item.businessState === "awaiting_review" || facts.includes("succeeded")) return "review";
-  if (item.businessState === "changes_requested") return "changes";
   if (facts.length && facts.every((e) => e === "cancelled")) return "stopped";
   // An old waiting-owner status alone may be a stale worker receipt with no
   // current native question or owner handoff. Do not invent a question.

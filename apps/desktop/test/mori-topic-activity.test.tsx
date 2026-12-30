@@ -238,6 +238,9 @@ test("应用实际消息收件与未知/拒收/已停状态不混淆；审批真
     expect(workActivityStage(item, ["queued"], { actions: [] })).toBe("queued");
     expect(workActivityStage(item, ["running"], { actions: [], stopPending: true })).toBe("stopping");
     expect(workActivityStage(item, ["unknown"], { actions: [] })).toBe("reconcile");
+    expect(workActivityStage({...item,businessState:"accepted"},["unknown"],{actions:[]})).toBe("reconcile");
+    expect(workActivityStage({...item,businessState:"changes_requested"},["succeeded"],{actions:[]})).toBe("changes");
+
     expect(workActivityStage(item, ["cancelled"], { actions: [] })).toBe("stopped");
     expect(workActivityStage({ ...item, status: "done" }, [], { actions: [] })).not.toBe("done");
     expect(
