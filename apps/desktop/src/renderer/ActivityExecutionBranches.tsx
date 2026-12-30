@@ -44,11 +44,14 @@ export function ActivityExecutionBranches({item,choices,labels,busy,editing,onCh
   busy:boolean;editing:boolean;onChoose:(choice:ActivityChoice)=>void;
 }){
   if(!multiActivityBranches(item))return null;
+  const rank=(b:TopicActivityBranch)=>b.stage==="decision"?0:b.stage==="reconcile"?1:b.stage==="stopping"?2:b.stage==="running"?3:4;
+  const branches=[...item.branches!].sort((a,b)=>rank(a)-rank(b));
   return <div className="ma-branches" aria-label={ui("各项工作进度")}>
-    {item.branches!.map(branch=><section className="ma-branch" key={branch.token}>
+    {branches.map(branch=><section className="ma-branch" key={branch.token}>
       <div className="ma-branch-heading"><strong>{branch.title}</strong><small>{ui(branchStage[branch.stage]??"待核对")}</small></div>
       {branch.previousVersion&&<small>{ui("原目标版本")}</small>}
-      {branch.progress&&<p className="ma-text">{branch.progress}</p>}
+      {branch.progress&&branch.progress!==branchStage[branch.stage]&&
+        !(branch.progress==="执行中"&&branch.stage!=="running")&&<p className="ma-text">{branch.progress}</p>}
       {branch.inputStatus&&<small>{ui(inputStage[branch.inputStatus])}</small>}
       {branch.decision&&<section className="ma-decision"><strong>{branch.decision.prompt}</strong>{branch.decision.detail&&<pre>{branch.decision.detail}</pre>}</section>}
       {branch.result&&<p className="ma-text">{branch.result}</p>}
