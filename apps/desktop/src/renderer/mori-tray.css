@@ -1113,8 +1113,6 @@
 /* Keep native Liquid Glass, but give the tray's scrolling content its own
  * actual viewport. Long group replies must never paint behind avatar names,
  * the history title, approval controls or the text input at 340px width. */
-.mori-tray.is-expanded:has(.mori-tray-messages)::before,
-.mori-tray.is-expanded:has(.mori-tray-messages)::after { display:none; }
 .mori-tray.is-expanded .mori-tray-messages {
   inset:118px 0 calc(var(--mori-tray-composer-height,56px) + var(--mori-tray-pending-height,0px) + 4px);
   padding:4px 14px 12px;
