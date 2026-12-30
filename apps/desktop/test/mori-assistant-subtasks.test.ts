@@ -48,6 +48,10 @@ test("SDK 和 ACP 本体按实际配置获取派发指令，分身和验收会�
   expect(prompt).toContain("独立任务可以并行。派发后向用户简短确认，结束当前回合，不等待任务完成。用户补充要求时，交给正在处理该事项的执行者。");
   expect(prompt).toContain("根据执行结果和实际证据验收，证据不足则安排继续处理。维护事项进度，仅在确实需要用户决策或授权时向用户提问，并及时向用户反馈结果。");
   expect(prompt).toContain("mori_steer_subtask");
+  expect(prompt).toContain("不必因为工具调用次数而建事项");
+  expect(prompt).toContain("同一事项当前版本独立派发");
+  expect(prompt).not.toContain("一次轻量只读查询");
+  expect(prompt).not.toContain("必须调用 mori_topic_revise_item");
   const personal = assistantInstructions({ ...host, assistantKind: "personal" }, config, "test");
   expect(personal).toContain("理解用户的请求");
   expect(personal).not.toContain("你是个人助理");

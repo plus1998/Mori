@@ -509,9 +509,9 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      }
      if(mode==='fixture-direct-unbound'){
        await invoke('mori_run_project_bash',{command:'pwd',actionKey:'initial-light'});
-       await denied('mori_run_project_bash',{command:'pwd',actionKey:'second-light'});
-       await denied('mori_run_project_bash',{command:'printf BAD > guard-proof.txt',actionKey:'untracked-write'});
-       text='两项额外操作未执行，需要先确认工作事项。';complete();return;
+       await invoke('mori_run_project_bash',{command:'ls -la',actionKey:'second-light'});
+       await invoke('mori_run_project_bash',{command:'printf U > unbound-proof.txt',actionKey:'untracked-write'});
+       text='已经核对工作区并完成授权操作，不需要创建事项。';complete();return;
      }
      let topic,item;
      if(mode==='fixture-direct-followup'){
@@ -553,10 +553,14 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      }
      await invoke('mori_topic_complete_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,evidence:'真实文件写入和读回通过',actionKey:'direct-complete'});
      if(['fixture-direct-await-review','fixture-direct-review-auto','fixture-direct-review-failed','fixture-direct-review-im-auto','fixture-direct-audit-revision','fixture-direct-owner-review'].includes(mode)){text='已有直接工作结果，仍待正式验收。';complete();return;}
-     if(mode==='fixture-direct-after-complete'){
-       await denied('mori_run_project_bash',{command:'printf BAD >> guard-proof.txt',actionKey:'late-after-completion'});
-       await denied('mori_topic_review',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,decision:'accepted',evidence:'不应通过',actionKey:'late-review'});
-       text='原完成意图已失效，仍待核对。';complete();return;
+     if(mode==='fixture-direct-after-complete'||mode==='fixture-direct-late-redeem'){
+       await invoke('mori_run_project_bash',{command:'printf B >> guard-proof.txt',actionKey:'late-after-completion'});
+       await denied('mori_topic_review',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,decision:'accepted',evidence:'旧完成意图不能验收',actionKey:'late-review'});
+       if(mode==='fixture-direct-after-complete'){
+         text='授权追加已执行，原完成意图过时，尚未重新核对。';complete();return;
+       }
+       await invoke('mori_run_project_bash',{command:'cat guard-proof.txt',actionKey:'late-readback'});
+       await invoke('mori_topic_complete_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,evidence:'重新核对实际写入 AB',actionKey:'fresh-completion'});
      }
      await invoke('mori_topic_review',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,decision:'accepted',evidence:'读回结果符合本轮目标',actionKey:'direct-review'});
      text='核对完成，已交付实际结果。';complete();
@@ -6330,7 +6334,7 @@ test("v3 external scopes cannot enumerate or modify global schedules; same-origi
   }finally{await f.close();}
 },35000);
 
-test("v3 actual new request cannot fresh-start an already executed WorkItem under the old spec; revise then continue same item",async()=>{
+test("v3 Agent can add independent evidence under the same goal, and explicitly revise a genuinely changed goal",async()=>{
   const f=await scopedWorkerFixture();
   try{
     const original=await f.start("revision-gate-original","read the original synthetic notes");
@@ -6341,20 +6345,20 @@ test("v3 actual new request cannot fresh-start an already executed WorkItem unde
     const startRows=()=>Number(f.db.prepare("SELECT count(*) AS n FROM session_messages WHERE meta_kind='endpoint.start'").get()!.n);
     const before=startRows();
     const sendTool=(name:string,args:Record<string,unknown>,id:string)=>f.service.send("mcp-tool:"+JSON.stringify({name,args}),"desktop",id,[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
-    await sendTool("mori_start_subtask",{title:"new supplementary requirement",prompt:"read dot.txt",key:"fresh-old-spec",workItemId:original.item.id},"revision-gate-user-supplement");
+    await sendTool("mori_start_subtask",{title:"独立补充核对",prompt:"verify the original notes with an independent read",key:"fresh-same-spec",workItemId:original.item.id},"revision-gate-user-supplement");
     const logs=(await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
-    const refused=logs.findLast(row=>row.name==="mori_start_subtask")!.result;
-    expect(refused.isError).toBe(true);
-    expect(String(refused.content?.[0]?.text)).toContain("mori_topic_revise_item");
-    expect(startRows()).toBe(before);
-    expect(f.service["subtasks"].workersForItem(original.item.id)).toHaveLength(1);
-    expect(readItem()).toMatchObject({specRevision:1,businessState:"awaiting_review"});
-
-    await sendTool("mori_topic_revise_item",{topicId:f.topic.id,itemId:original.item.id,expectedSpecRevision:1,objective:"read original notes and supplemental dot.txt",actionKey:"revise-supplement"},"revision-gate-revise");
+    expect(logs.findLast(row=>row.name==="mori_start_subtask")!.result.isError).not.toBe(true);
+    for(let n=0;n<600&&f.service["subtasks"].workersForItem(original.item.id).some(t=>t.status!=="completed");n++)await Bun.sleep(10);
+    expect(startRows()).toBe(before+1);
+    const independent=f.service["subtasks"].workersForItem(original.item.id);
+    expect(independent).toHaveLength(2);
+    expect(independent.every(t=>t.status==="completed")).toBeTrue();
+    expect(readItem().specRevision).toBe(1);
+    await sendTool("mori_topic_revise_item",{topicId:f.topic.id,itemId:original.item.id,executionRef:original.task.taskId,expectedSpecRevision:1,objective:"read original notes and supplemental dot.txt",actionKey:"revise-supplement"},"revision-gate-revise");
     expect(readItem()).toMatchObject({specRevision:2,businessState:"open"});
     await sendTool("mori_start_subtask",{title:"revised supplemental evidence",prompt:"read dot.txt",key:"fresh-v2",workItemId:original.item.id},"revision-gate-v2");
     for(let n=0;n<600&&readItem().businessState!=="awaiting_review";n++)await Bun.sleep(10);
-    expect(f.service["subtasks"].workersForItem(original.item.id)).toHaveLength(2);
+    expect(f.service["subtasks"].workersForItem(original.item.id)).toHaveLength(3);
     expect(f.operator.topics.listWorkItems(f.topic.id,f.auth)).toHaveLength(1);
     expect(readItem()).toMatchObject({specRevision:2,businessState:"awaiting_review"});
     const facts=f.operator.topics.readExecutionFacts(original.item.id,f.topic.id,f.auth);
@@ -6363,17 +6367,19 @@ test("v3 actual new request cannot fresh-start an already executed WorkItem unde
   }finally{await f.close();}
 },35000);
 
-test("v3 later request cannot fresh-start an active worker's unchanged goal",async()=>{
+test("v3 later Agent decision can add a nonconflicting branch under an active unchanged goal",async()=>{
   const f=await scopedWorkerFixture();
   try{
     const original=await f.start("revision-gate-live","wait-stream-steer");
     for(let n=0;n<300&&original.task.status!=="running";n++)await Bun.sleep(10);
     expect(original.task.status).toBe("running");
-    const command={name:"mori_start_subtask",args:{title:"another action under old target",prompt:"new requirement",key:"bad-later-start",workItemId:original.item.id}};
+    const command={name:"mori_start_subtask",args:{title:"independent verification",prompt:"read original unchanged evidence",key:"independent-later-start",workItemId:original.item.id}};
     await f.service.send("mcp-tool:"+JSON.stringify(command),"desktop","another-user-request",[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
     const rows=(await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
-    expect(rows.findLast(r=>r.name==="mori_start_subtask")?.result.isError).toBe(true);
-    expect(f.service["subtasks"].workersForItem(original.item.id)).toHaveLength(1);
+    expect(rows.findLast(r=>r.name==="mori_start_subtask")?.result.isError).not.toBe(true);
+    const branches=f.service["subtasks"].workersForItem(original.item.id);
+    expect(branches).toHaveLength(2);
+    expect(branches.map(t=>t.taskId)).toContain(original.task.taskId);
     expect(original.task.status).toBe("running");
     expect(f.operator.topics.getCurrentWorkItem(original.item.id,f.auth)?.specRevision).toBe(1);
   }finally{await f.close();}
@@ -6628,7 +6634,7 @@ async function directTopicDecisionFixture(persistentDatabase=false){
   return {...f,operator,bus,auth,threadId,send,close:async()=>{await f.service.close();bus.dispose();operator.close();f.db.close();}};
 }
 
-test("v3 Main direct tracked work: semantic session choice, actual bounded investigation, original revision and explicit review",async()=>{
+test("v3 Main independently chooses tracking; multiple authorized tools need not create a Topic",async()=>{
   const f=await directTopicDecisionFixture();
   try{
     const items=()=>f.operator.topics.catalog(f.auth.scopeId,f.auth);
@@ -6642,7 +6648,8 @@ test("v3 Main direct tracked work: semantic session choice, actual bounded inves
     expect(items()).toHaveLength(0);
     const probes=v2.toolsPage(f.threadId,"mori-run-unbound").tools;
     expect(probes.filter(x=>x.name==="mori_topic_catalog")).toHaveLength(2);
-    expect(probes.filter(x=>x.name==="mori_run_project_bash").map(x=>x.status)).toEqual(["completed","failed","failed"]);
+    expect(probes.filter(x=>x.name==="mori_run_project_bash").map(x=>x.status)).toEqual(["completed","completed","completed"]);
+    expect(await fs.readFile(path.join(f.service.workspacePath,"unbound-proof.txt"),"utf8")).toBe("U");
     const proof=path.join(f.service.workspacePath,"guard-proof.txt");
     await expect(fs.stat(proof)).rejects.toThrow();
     await f.send("fixture-direct-new","actual");
@@ -6661,6 +6668,28 @@ test("v3 Main direct tracked work: semantic session choice, actual bounded inves
     expect(f.operator.topics.readExecutionFacts(item.id,first.topic.id,f.auth).map(f=>[f.specRevision,f.state])).toEqual([[1,"succeeded"],[2,"succeeded"]]);
   }finally{await f.close();}
 },30000);
+
+test("v3 Agent catalog can find any authorized Topic outside the initial preview without auto-selecting it",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    for(let i=0;i<35;i++){
+      const t=f.operator.topics.createTopic({scopeId:f.auth.scopeId,title:"合成调查 "+i,summary:"独立合成项目 "+i,auth:f.auth});
+      f.operator.createTopicWorkItem({topicId:t.id,title:"合成事项 "+i,objective:"证据目标-"+i,sourceKey:"catalog-fixture-"+i,actionKey:"item",auth:f.auth});
+    }
+    const before=f.operator.topics.catalog(f.auth.scopeId,f.auth);
+    const outside=before.at(-1)!;
+    const query=outside.items[0]!.objective;
+    // Actual native MCP reads the full authorized catalogue, not just the
+    // first 24 preview rows shown to Main in the prompt.
+    await f.send("mcp-tool:"+JSON.stringify({name:"mori_topic_catalog",args:{query,limit:5}}),"catalog-query-outside-preview");
+    const rows=(await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
+    const dto=JSON.parse(rows.findLast(r=>r.name==="mori_topic_catalog")!.result.content[0].text);
+    expect(dto[0]?.topic.id).toBe(outside.topic.id);
+    expect(dto[0]?.items[0]?.objective).toBe(query);
+    expect(f.operator.topics.catalog(f.auth.scopeId,f.auth).map(x=>x.topic.id)).toEqual(before.map(x=>x.topic.id));
+    expect(f.operator.topics.catalog(f.auth.scopeId,f.auth).flatMap(x=>x.items).every(i=>i.specRevision===1&&i.businessState==="open")).toBeTrue();
+  }finally{await f.close();}
+},20000);
 
 test("v3 Main incomplete direct work remains tracked and cannot be accepted without actual completion",async()=>{
   const f=await directTopicDecisionFixture();
@@ -6703,7 +6732,7 @@ test("v3 Main direct guard isolates concurrent scopes, rechecks revoked authorit
     await f.service.send("fixture-direct-unbound","feishu","om-b",[],source(b,"om-b",true));
     expect(f.operator.topics.catalog(b.auth.scopeId,b.auth)).toHaveLength(0);
     expect(outbound).toHaveLength(1);
-    expect(outbound[0]?.args).toMatchObject({channelId:b.channelId,chatId:b.chatId,replyToMessageId:"om-b",replyInThread:true,text:"额外调查未执行，需要先确认原事项。"});
+    expect(outbound[0]?.args).toMatchObject({channelId:b.channelId,chatId:b.chatId,replyToMessageId:"om-b",replyInThread:true,text:"已处理当前请求并核对结果。"});
     expect(outbound[0]?.auth).toEqual(b.auth);
     f.service.verifyTopicAuthority=auth=>auth.scopeId!==a.auth.scopeId;
     await fs.writeFile(release,"ok");
@@ -6737,7 +6766,19 @@ test("v3 Main late substantive call invalidates persisted direct completion inst
     expect(item.businessState).not.toBe("accepted");
     expect(f.operator.topics.pendingDirectWork()).toHaveLength(0);
     expect(f.operator.topics.readExecutionFacts(item.id,result.topic.id,f.auth).every(x=>x.state!=="succeeded")).toBe(true);
-    expect(await fs.readFile(path.join(f.service.workspacePath,"guard-proof.txt"),"utf8")).toBe("A");
+    expect(await fs.readFile(path.join(f.service.workspacePath,"guard-proof.txt"),"utf8")).toBe("AB");
+  }finally{await f.close();}
+},15000);
+
+test("v3 Agent safely continues a provisional direct result and registers fresh actual evidence",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    await f.send("fixture-direct-late-redeem","actual-continued");
+    const result=f.operator.topics.catalog(f.auth.scopeId,f.auth)[0]!,item=result.items[0]!;
+    expect(item.businessState).toBe("accepted");
+    expect(f.operator.topics.pendingDirectWork()).toHaveLength(0);
+    expect(f.operator.topics.readExecutionFacts(item.id,result.topic.id,f.auth)).toMatchObject([{state:"succeeded"}]);
+    expect(await fs.readFile(path.join(f.service.workspacePath,"guard-proof.txt"),"utf8")).toBe("AB");
   }finally{await f.close();}
 },15000);
 
@@ -7631,6 +7672,15 @@ test("v3 Agent cannot convert unknown native write effect into business completi
     expect(shell.output).toMatchObject({state:"unknown"});
     expect(tools.find(t=>t.name==="mori_topic_complete_direct")?.status).toBe("failed");
     expect(f.bus.executionResources.canAcquire("mori-project:"+await fs.realpath(f.service.workspacePath))).toBeFalse();
+    const starts=()=>Number(f.db.prepare("SELECT count(*) AS n FROM session_messages WHERE meta_kind='endpoint.start'").get()!.n);
+    const before=starts();
+    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_subtask",args:{title:"重复未核实操作",prompt:"redo unknown effect",key:"unsafe-redo",workItemId:item.id}}),
+      "desktop","unknown-fresh-retry",[],{topicAuthority:f.auth,topicId:entry.topic.id,targetThreadId:f.threadId});
+    const rows=(await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
+    expect(rows.findLast(r=>r.name==="mori_start_subtask")?.result.isError).toBeTrue();
+    expect(rows.findLast(r=>r.name==="mori_start_subtask")?.result.content[0]?.text).toContain("待核对");
+    expect(starts()).toBe(before);
+    expect(f.service["subtasks"].workersForItem(item.id)).toHaveLength(0);
     await Bun.sleep(300);
   }finally{await f.close();}
 },20000);
