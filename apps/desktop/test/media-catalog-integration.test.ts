@@ -383,7 +383,7 @@ test("billing confirmation and endpoint origin checks precede any media traffic,
   ).toThrow("授权");
 });
 
-test("all 14 media protocol roots preserve gateway paths, avoid duplicate versions and never append v1 to Doubao", () => {
+test("all 15 media protocol roots preserve gateway paths, avoid duplicate versions and never append v1 to Doubao", () => {
   const protocols = Object.keys(MEDIA_PROTOCOLS) as MediaApiCompat[];
   const endpoints = candidateEndpoints(
     { baseUrl: "https://service.invalid/gateway", apiCompat: "anthropic" },
@@ -399,7 +399,7 @@ test("all 14 media protocol roots preserve gateway paths, avoid duplicate versio
     );
     expect(mediaEndpointRoot({ ...endpoint, versionPolicy: "none" })).toBe("https://service.invalid/gateway");
   }
-  expect(protocols).toHaveLength(14);
+  expect(protocols).toHaveLength(15);
 });
 
 test("interrupted migration resumes by profile ID with distinct authentication scopes and no duplicate rows", async () => {
@@ -924,4 +924,27 @@ test("Ark Seedance uses the video endpoint and never appears among image or chat
   expect(catalog.resolve(video.id,"video_generation").endpoint).toBe("https://ark.cn-beijing.volces.com/api/v3");
   expect(()=>catalog.resolve(video.id,"image_generation")).toThrow();
   expect(JSON.stringify(catalog.list("video_generation"))).not.toContain("ark-test-key");
+});
+
+test("Gemini video candidates use the native API root and stay separate from chat and speech", async () => {
+  const { store, catalog } = await desktop();
+  const provider = store.saveProvider({
+    name: "Gemini", baseUrl: "https://generativelanguage.googleapis.com", enabled: true,
+    apiKey: "gemini-test-key", defaultModel: "", apiCompat: "openai_chat_completions",
+    requestPath: "/v1beta", version: "openai",
+  });
+  const video = store.saveCandidateModel({
+    providerId: provider.id, modelId: "models/gemini-omni-1.2-flash",
+    endpointId: "protocol:gemini_interactions_video",
+  });
+  expect(video.capabilities).toEqual(["video_generation"]);
+  expect(catalog.list("video_generation").map((row) => row.candidateModelId)).toContain(video.id);
+  expect(() => catalog.resolve(video.id, "tts")).toThrow();
+  expect(() => catalog.resolve(video.id, "image_generation")).toThrow();
+  const routes: string[] = [];
+  const result = await testSavedCandidateConnection(store, catalog, video.id, {
+    mediaProbe: async (route) => { routes.push(route.endpoint); },
+  });
+  expect(result.ok).toBe(true);
+  expect(routes).toEqual(["https://generativelanguage.googleapis.com/v1beta"]);
 });

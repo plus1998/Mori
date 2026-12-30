@@ -1817,7 +1817,7 @@ function App() {
             id: "videoGeneration",
             label: t("settings.video.title"),
             icon: Video,
-            keywords: ["Seedance", "火山方舟", "视频生成", "video generation"],
+            keywords: ["Gemini", "Omni", "Seedance", "火山方舟", "视频生成", "video generation"],
           },
           {
             id: "voice",

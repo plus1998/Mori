@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { SEEDANCE_FLASH, type VideoSettings, type VideoSettingsSnapshot } from "../shared/video-generation";
+import {
+  GEMINI_OMNI,
+  SEEDANCE_FLASH,
+  type VideoSettings,
+  type VideoSettingsSnapshot,
+} from "../shared/video-generation";
 import { SettingsSelect } from "./components/SettingsControls";
 import { SettingsPage } from "./components/SettingsPage";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
@@ -84,8 +89,8 @@ export function VideoSettingsPanel({ onChange }: { onChange: () => void }) {
           </SettingsGroup>
           <SettingsGroup>
             <SettingsRow
-              label="Volcengine Ark · Seedance"
-              description={t("settings.video.setup", { model: SEEDANCE_FLASH })}
+              label={t("settings.imageGeneration.model")}
+              description={t("settings.video.setup", { gemini: GEMINI_OMNI, seedance: SEEDANCE_FLASH })}
               stackControlOnNarrow
               control={(props) => (
                 <MediaCandidateSelect

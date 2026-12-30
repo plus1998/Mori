@@ -85,6 +85,10 @@ describe("provider candidate controls", () => {
       new Set(endpointGroups),
     );
     expect(endpointGroup("openai_embeddings")).toBe("triage");
+    expect(endpointGroup("gemini_interactions_video")).toBe("video_generation");
+    expect(endpointLabel(endpoint("gemini_interactions_video"))).toBe("Gemini Interactions · Omni");
+    expect(candidateWithEndpoint(candidate, endpoint("gemini_interactions_video"), false).capabilities)
+      .toEqual(["video_generation"]);
   });
 
   test("batch filtering and moves use the selected endpoint and stable IDs, not the model name", () => {

@@ -1,18 +1,33 @@
-import { ImagePlus, X } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import {
+  ChevronRight,
+  Clapperboard,
+  LoaderCircle,
+  Minus,
+  Plus,
+  RectangleHorizontal,
+  RectangleVertical,
+  Video,
+} from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type GenerationToolContext, generationToolScopeId } from "../shared/generation-tools";
 import type { ImageDisplayArtifact } from "../shared/image-display";
 import {
+  GEMINI_VIDEO_RESOLUTIONS,
+  VIDEO_LIMITS,
   VIDEO_RATIOS,
   VIDEO_RESOLUTIONS,
   type VideoInput,
+  type VideoReview,
   type VideoSettingsSnapshot,
 } from "../shared/video-generation";
 import { CustomSelect } from "./components/CustomSelect";
 import { ToolHeader } from "./GenerationToolPanel";
 import { createImageObjectUrlFromBase64, revokeImageObjectUrl } from "./image-object-url";
 import { MediaArtifactPreview } from "./MediaArtifactPreview";
+import { useVideoReferences, VideoReferenceField } from "./VideoReferences";
+import { VideoReviewDialog } from "./VideoReviewDialog";
+import "./video-generation.css";
 
 function VideoPreview({ artifact }: { artifact: ImageDisplayArtifact }) {
   const { t } = useTranslation();
@@ -71,13 +86,17 @@ export function VideoGenerationToolPanel({
   const [expanded, setExpanded] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [input, setInput] = useState<Required<VideoInput>>({
+  const references = useVideoReferences();
+  const [review, setReview] = useState<VideoReview>();
+  const [preparing, setPreparing] = useState(false);
+  const reviewId = useRef<string | undefined>(undefined);
+  const operation = useRef(0);
+  const [input, setInput] = useState<Omit<Required<VideoInput>, "input_images">>({
     prompt: "",
     duration: 5,
     resolution: "720p",
     ratio: "adaptive",
     image_mode: "reference",
-    input_images: [],
     generate_audio: true,
   });
   const patch = (values: Partial<VideoInput>) => setInput((previous) => ({ ...previous, ...values }));
@@ -118,17 +137,94 @@ export function VideoGenerationToolPanel({
     };
   }, [active, refresh, scopeId]);
 
-  const disabled = busy || !settings?.enabled || !settings.model || !workspacePath;
+  const gemini = settings?.apiCompat === "gemini_interactions_video";
+  useEffect(() => {
+    setInput((previous) => ({
+      ...previous,
+      ratio: gemini ? "16:9" : "adaptive",
+      resolution: "720p",
+      duration: 5,
+      generate_audio: true,
+    }));
+  }, [gemini]);
+
+  const discard = useCallback(
+    (id: string) => {
+      void window.eco
+        ?.discardVideoReview(scope, id)
+        .catch((error) => console.error("[video] discard review", error));
+    },
+    [scope],
+  );
+  useEffect(() => {
+    if (!active) {
+      setReview(undefined);
+      setPreparing(false);
+    }
+    return () => {
+      operation.current++;
+      if (reviewId.current) discard(reviewId.current);
+      reviewId.current = undefined;
+    };
+  }, [active, discard]);
+  const disabled =
+    busy ||
+    preparing ||
+    Boolean(review) ||
+    references.picking ||
+    !settings?.enabled ||
+    !settings.model ||
+    !workspacePath;
   const frames = input.image_mode === "frames";
-  const maxImages = frames ? 2 : 10;
+  const limits = gemini ? VIDEO_LIMITS.gemini_interactions_video : VIDEO_LIMITS.ark_seedance;
+  const maxImages = frames ? 2 : limits.references;
+  const minDuration = limits.minSeconds;
+  const maxDuration = frames && references.images.length === 2 ? limits.maxFrameSeconds : limits.maxSeconds;
+  const canReview =
+    !disabled &&
+    Boolean(input.prompt.trim()) &&
+    references.images.length <= maxImages &&
+    input.duration >= minDuration &&
+    input.duration <= maxDuration &&
+    Number.isInteger(input.duration);
+  async function prepareReview() {
+    if (!canReview || !settings || !window.eco || reviewId.current) return;
+    const pending = ++operation.current;
+    setPreparing(true);
+    setError("");
+    try {
+      const result = await window.eco.reviewVideo(
+        scope,
+        { ...input, input_images: references.images.map((image) => image.path) },
+        settings.candidateModelId,
+        references.images.map((image) => image.hash),
+      );
+      if (operation.current !== pending) return discard(result.id);
+      reviewId.current = result.id;
+      setReview(result);
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      if (operation.current === pending) setPreparing(false);
+    }
+  }
+  function closeReview() {
+    if (reviewId.current) discard(reviewId.current);
+    reviewId.current = undefined;
+    setReview(undefined);
+  }
   async function submit(taskId?: string) {
-    if (disabled || !settings || !window.eco) return;
+    if (busy || !window.eco) return;
+    const id = taskId ?? reviewId.current;
+    if (!id) return;
+    reviewId.current = undefined;
+    setReview(undefined);
     setBusy(true);
     setError("");
     try {
       const result = taskId
         ? await window.eco.resumeVideo(scope, taskId)
-        : await window.eco.createVideo(scope, input, settings.candidateModelId);
+        : await window.eco.createVideo(scope, id);
       setExpanded(result.id);
     } catch (error) {
       setError(String(error));
@@ -138,13 +234,21 @@ export function VideoGenerationToolPanel({
     }
   }
   return (
-    <section className="generation-tool">
+    <section className="generation-tool video-tool" {...references.dragHandlers(disabled, maxImages)}>
+      {active && review && (
+        <VideoReviewDialog
+          review={review}
+          images={references.images}
+          onCancel={closeReview}
+          onConfirm={() => void submit()}
+        />
+      )}
       <ToolHeader
         title={t("settings.video.title")}
         context={scope}
         profile={
           settings?.model && settings.providerName
-            ? { name: settings.providerName, model: settings.model }
+            ? { name: settings.providerName, model: settings.model.replace(/^models\//, "") }
             : undefined
         }
         loading={busy}
@@ -163,12 +267,15 @@ export function VideoGenerationToolPanel({
         className="generation-form"
         onSubmit={(event) => {
           event.preventDefault();
-          void submit();
+          void prepareReview();
         }}
       >
         <fieldset disabled={disabled}>
-          <label>
-            {t("generation.prompt")}
+          <label className="video-prompt">
+            <span className="video-field-heading">
+              {t("video.promptLabel")}
+              <small>{input.prompt.length} / 4000</small>
+            </span>
             <textarea
               rows={4}
               required
@@ -178,18 +285,50 @@ export function VideoGenerationToolPanel({
               onChange={(event) => patch({ prompt: event.target.value })}
             />
           </label>
+          <VideoReferenceField
+            references={references}
+            frames={frames}
+            limit={maxImages}
+            onFrames={(enabled) =>
+              patch({
+                image_mode: enabled ? "frames" : "reference",
+                ...(!gemini && enabled && { ratio: "adaptive" as const }),
+              })
+            }
+          />
           <div className="generation-options">
-            <label>
-              {t("video.duration")}
-              <input
-                type="number"
-                min={4}
-                max={30}
-                required
-                value={input.duration || ""}
-                onChange={(e) => patch({ duration: Number(e.target.value) })}
-              />
-            </label>
+            <div className="video-length">
+              <label htmlFor={`${formId}-duration`}>
+                {t("video.duration", { min: minDuration, max: maxDuration })}
+              </label>
+              <div className="video-stepper">
+                <button
+                  type="button"
+                  disabled={input.duration <= minDuration}
+                  aria-label={t("video.shorten")}
+                  onClick={() => patch({ duration: input.duration - 1 })}
+                >
+                  <Minus size={14} />
+                </button>
+                <input
+                  id={`${formId}-duration`}
+                  type="number"
+                  min={minDuration}
+                  max={maxDuration}
+                  required
+                  value={input.duration || ""}
+                  onChange={(e) => patch({ duration: Number(e.target.value) })}
+                />
+                <button
+                  type="button"
+                  disabled={input.duration >= maxDuration}
+                  aria-label={t("video.lengthen")}
+                  onClick={() => patch({ duration: Math.max(minDuration, input.duration + 1) })}
+                >
+                  <Plus size={14} />
+                </button>
+              </div>
+            </div>
             <label htmlFor={`${formId}-resolution`}>
               {t("generation.resolution")}
               <CustomSelect
@@ -197,106 +336,87 @@ export function VideoGenerationToolPanel({
                 value={input.resolution}
                 onChange={(e) => patch({ resolution: e.target.value as typeof input.resolution })}
               >
-                {VIDEO_RESOLUTIONS.map((value) => (
+                {(gemini ? GEMINI_VIDEO_RESOLUTIONS : VIDEO_RESOLUTIONS).map((value) => (
                   <option value={value} key={value}>
                     {value}
                   </option>
                 ))}
               </CustomSelect>
             </label>
-            <label htmlFor={`${formId}-ratio`}>
-              {t("generation.aspectRatio")}
-              <CustomSelect
-                id={`${formId}-ratio`}
-                disabled={frames}
-                value={input.ratio}
-                onChange={(e) => patch({ ratio: e.target.value as typeof input.ratio })}
-              >
-                {VIDEO_RATIOS.map((value) => (
-                  <option value={value} key={value}>
-                    {value === "adaptive" ? t("video.adaptive") : value}
-                  </option>
-                ))}
-              </CustomSelect>
-            </label>
-            <label htmlFor={`${formId}-audio`}>
-              {t("video.audio")}
-              <CustomSelect
-                id={`${formId}-audio`}
-                value={String(input.generate_audio)}
-                onChange={(e) => patch({ generate_audio: e.target.value === "true" })}
-              >
-                <option value="true">{t("video.sound")}</option>
-                <option value="false">{t("video.silent")}</option>
-              </CustomSelect>
-            </label>
-          </div>
-          <div className="generation-references">
-            <button
-              type="button"
-              className="settings-secondary-button"
-              onClick={async () => {
-                try {
-                  if (!window.eco) throw new Error(t("settings.video.desktopOnly"));
-                  const files = await window.eco.pickImageGenerationInputs();
-                  if (files.length) patch({ input_images: [...input.input_images, ...files] });
-                } catch (error) {
-                  setError(String(error));
-                }
-              }}
-            >
-              <ImagePlus size={14} />
-              {t("generation.references")}
-            </button>
-            {input.input_images.length > 0 && (
-              <CustomSelect
-                aria-label={t("video.mode")}
-                value={input.image_mode}
-                onChange={(e) =>
-                  patch(
-                    e.target.value === "frames"
-                      ? { image_mode: "frames", ratio: "adaptive" }
-                      : { image_mode: "reference" },
-                  )
-                }
-              >
-                <option value="reference">{t("video.reference")}</option>
-                <option value="frames">{t("video.frames")}</option>
-              </CustomSelect>
-            )}
-            {input.input_images.map((file, i) => (
-              // A first and last frame may intentionally reference the same file.
-              // biome-ignore lint/suspicious/noArrayIndexKey: the frame position defines its role
-              <span className="generation-reference" key={file + i} title={file}>
-                <span>
-                  {i + 1}. {file.split(/[\\/]/).pop()}
-                </span>
-                <button
-                  type="button"
-                  aria-label={t("generation.removeReference", { name: file })}
-                  onClick={() => {
-                    const images = input.input_images.filter((_, index) => index !== i);
-                    patch({ input_images: images, ...(!images.length && { image_mode: "reference" }) });
-                  }}
+            {gemini ? (
+              <div className="video-aspect">
+                <span>{t("generation.aspectRatio")}</span>
+                <div className="video-segment">
+                  <button
+                    type="button"
+                    aria-pressed={input.ratio === "16:9"}
+                    onClick={() => patch({ ratio: "16:9" })}
+                  >
+                    <RectangleHorizontal size={16} />
+                    16:9
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={input.ratio === "9:16"}
+                    onClick={() => patch({ ratio: "9:16" })}
+                  >
+                    <RectangleVertical size={16} />
+                    9:16
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <label htmlFor={`${formId}-ratio`}>
+                {t("generation.aspectRatio")}
+                <CustomSelect
+                  id={`${formId}-ratio`}
+                  disabled={frames}
+                  value={input.ratio}
+                  onChange={(e) => patch({ ratio: e.target.value as typeof input.ratio })}
                 >
-                  <X size={12} />
-                </button>
-              </span>
-            ))}
+                  {VIDEO_RATIOS.map((value) => (
+                    <option value={value} key={value}>
+                      {value === "adaptive" ? t("video.adaptive") : value}
+                    </option>
+                  ))}
+                </CustomSelect>
+              </label>
+            )}
+            {!gemini && (
+              <label htmlFor={`${formId}-audio`}>
+                {t("video.audio")}
+                <CustomSelect
+                  id={`${formId}-audio`}
+                  value={String(input.generate_audio)}
+                  onChange={(e) => patch({ generate_audio: e.target.value === "true" })}
+                >
+                  <option value="true">{t("video.sound")}</option>
+                  <option value="false">{t("video.silent")}</option>
+                </CustomSelect>
+              </label>
+            )}
           </div>
-          {input.input_images.length > maxImages && (
-            <p className="generation-error">{t("generation.imageLimit", { count: maxImages })}</p>
-          )}
         </fieldset>
-        <p className="generation-reference-hint">{t("video.charge")}</p>
-        {input.resolution === "1080p" && <p className="generation-reference-hint">{t("video.hevc")}</p>}
-        <button
-          type="submit"
-          className="settings-primary-button generation-submit"
-          disabled={disabled || !input.prompt.trim() || input.input_images.length > maxImages}
-        >
-          {t(busy ? "generation.generating" : "video.generate")}
-        </button>
+        {gemini && <p className="generation-reference-hint">{t("video.geminiHint")}</p>}
+        {!gemini && input.resolution === "1080p" && (
+          <p className="generation-reference-hint">{t("video.hevc")}</p>
+        )}
+        {input.duration > maxDuration && (
+          <p role="alert" className="generation-error">
+            {t("video.maxDuration", { max: maxDuration })}
+          </p>
+        )}
+        <div className="video-actions">
+          <span>{t("video.reviewHint")}</span>
+          <button type="submit" className="settings-primary-button generation-submit" disabled={!canReview}>
+            {busy || preparing ? (
+              <LoaderCircle size={16} className="generation-spinner" />
+            ) : (
+              <Video size={16} />
+            )}
+            {t(busy ? "generation.generating" : "video.generate")}
+          </button>
+        </div>
       </form>
       {error && (
         <p className="generation-error" role="alert">
@@ -305,6 +425,12 @@ export function VideoGenerationToolPanel({
       )}
       <section className="generation-history">
         <h3>{t("generation.history")}</h3>
+        {!pending.length && !videos.length && (
+          <div className="video-empty">
+            <Clapperboard size={18} strokeWidth={1.5} />
+            {t("generation.empty")}
+          </div>
+        )}
         {pending.map((id) => (
           <button
             type="button"
@@ -324,6 +450,7 @@ export function VideoGenerationToolPanel({
               aria-expanded={expanded === artifact.id}
               onClick={() => setExpanded(expanded === artifact.id ? "" : artifact.id)}
             >
+              <ChevronRight size={14} className="generation-history-chevron" aria-hidden />
               <span className="generation-history-text">{artifact.title}</span>
               <time>{new Date(artifact.createdAt).toLocaleString()}</time>
             </button>

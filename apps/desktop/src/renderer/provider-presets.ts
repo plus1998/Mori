@@ -1,4 +1,4 @@
-import { GEMINI_BASE_URL, GEMINI_CHAT, GEMINI_TTS } from "../shared/provider-endpoints";
+import { GEMINI_BASE_URL, GEMINI_CHAT, GEMINI_TTS, GEMINI_VIDEO } from "../shared/provider-endpoints";
 import type { ProviderConfigInput } from "../shared/ipc";
 import type { UpstreamApiCompat } from "../shared/api-compat";
 
@@ -113,7 +113,7 @@ const PROVIDER_PRESET_DEFINITIONS: ProviderPresetDefinition[] = [
     iconSrc: "./agent-icons/gemini.png",
     baseUrl: GEMINI_BASE_URL,
     ...GEMINI_CHAT,
-    endpointVariants: [GEMINI_CHAT, GEMINI_TTS],
+    endpointVariants: [GEMINI_CHAT, GEMINI_TTS, GEMINI_VIDEO],
     defaultModel: "gemini-4-hydrogen",
     apiKeyUrl: "https://aistudio.google.com/apikey",
   },
