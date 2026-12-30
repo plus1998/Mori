@@ -49,6 +49,7 @@ export function workActivityStage(
   if (facts.includes("queued")) return "queued";
   if (item.businessState === "changes_requested") return "changes";
   if (item.businessState === "awaiting_review" && workActivityOwnerAttention("user_review",runtime)) return "user_review";
+  if (item.businessState === "awaiting_review" && runtime.reviewRecovery) return "review_pending";
   if (item.businessState === "awaiting_review" || facts.includes("succeeded")) return "review";
   if (facts.length && facts.every((e) => e === "cancelled")) return "stopped";
   // An old waiting-owner status alone may be a stale worker receipt with no
@@ -116,6 +117,7 @@ function activityItem(
       : {}),
     ...(stage==="user_review"&&runtime.ownerReview ? { ownerReview:{...runtime.ownerReview,prompt:natural(runtime.ownerReview.prompt)} } : {}),
     ...(runtime.ownerReviewHold ? { ownerReviewHold:{...runtime.ownerReviewHold,prompt:natural(runtime.ownerReviewHold.prompt)} } : {}),
+    ...(stage==="review_pending"&&runtime.reviewRecovery?{reviewRecovery:runtime.reviewRecovery}:{}),
     ...(runtime.inputStatus ? { inputStatus: runtime.inputStatus } : {}),
     ...(detail?.item.nextFollowUpAt ? { nextFollowUpAt: detail.item.nextFollowUpAt } : {}),
     timeline: (detail?.logs ?? [])
@@ -196,6 +198,7 @@ export function listTopicActivity(
           }
           if(!row.actions.includes("move"))delete row.moveTargets;
           if(!row.actions.length){delete row.decision;delete row.ownerReview;delete row.ownerReviewHold;}
+          if(row.reviewRecovery&&!row.actions.includes("retry_review"))delete row.reviewRecovery.token;
         }
         return row;
       }),
@@ -266,6 +269,8 @@ export async function actOnTopicItem(
     throw new Error("没有原用户验收请求或验收内容已改变。");
   if(command.action==="waive_review"&&(!runtime.ownerReviewHold||runtime.ownerReviewHold.token!==command.decisionToken))
     throw new Error("原人工验收要求已改变。");
+  if(command.action==="retry_review"&&(!runtime.reviewRecovery?.token||runtime.reviewRecovery.token!==command.decisionToken))
+    throw Error("原验收或事项目标已变化。");
   if (
     ["approve", "reject", "answer"].includes(command.action) &&
     runtime.decision?.token !== command.decisionToken

@@ -1563,6 +1563,13 @@ export class SessionMessageBus {
     return this.acknowledgeEndpoint(record,merged,{afterMs:this.now()+2000}).receipt;
   }
 
+  /** Host-only reconciliation: exact trusted endpoint id, no delivery or wake. */
+  readEndpointReceipt(owner:string,id:string):SessionEndpointReceipt|undefined {
+    const record=this.store.getEndpoint(owner,id);
+    const adapter=this.adapters.get(owner);
+    return record&&adapter?.authorize(record.command)?structuredClone(record.receipt):undefined;
+  }
+
   /** Asynchronous, actual native acknowledgement. Not an MCP/IPC method. */
   recordEndpointReceipt(owner: string, id: string, ack: SessionEndpointAck): SessionEndpointReceipt {
     const record=this.store.getEndpoint(owner,id);

@@ -199,7 +199,7 @@ function ApprovalContent({entry,snapshot,stale,busy,onSubmit,notice}:{
 }
 
 const topicActionLabels:Partial<Record<TopicActivityControl,string>>={
-  approve:"仅允许此次操作",reject:"拒绝此次操作",answer:"提交回答",review:"确认验收通过",waive_review:"交由助理验收",append:"补充要求",
+  approve:"仅允许此次操作",reject:"拒绝此次操作",answer:"提交回答",review:"确认验收通过",waive_review:"交由助理验收",retry_review:"重新核对",append:"补充要求",
   revise:"修订事项目标",recover:"核对后恢复",resume:"继续事项",stop:"停止当前工作",cancel_future:"取消后续跟进",move:"更正所属话题",
 };
 function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:string;row:TopicPending;busy:boolean;onBusyChange:(b:boolean)=>void}){
@@ -237,8 +237,8 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
   </div>;
   const item=data?.topics.find(t=>t.id===row.topicId)?.items.find(i=>i.id===row.itemId);
   const destinations=data?.topics.filter(t=>item?.moveTargets?.includes(t.id))??[];
-  const token=(i:TopicActivityItem,a:TopicActivityControl)=>a==="review"?i.ownerReview?.token:a==="waive_review"?i.ownerReviewHold?.token:["approve","reject","answer"].includes(a)?i.decision?.token:undefined;
-  const gated=(a:TopicActivityControl)=>["approve","reject","answer","review","waive_review"].includes(a);
+  const token=(i:TopicActivityItem,a:TopicActivityControl)=>a==="review"?i.ownerReview?.token:a==="waive_review"?i.ownerReviewHold?.token:a==="retry_review"?i.reviewRecovery?.token:["approve","reject","answer"].includes(a)?i.decision?.token:undefined;
+  const gated=(a:TopicActivityControl)=>["approve","reject","answer","review","waive_review","retry_review"].includes(a);
   const available=(i:TopicActivityItem)=>i.actions.filter(a=>topicActionLabels[a]&&(a!=="move"||destinations.length>0)&&
     (!gated(a)||!!token(i,a)));
   const current=Boolean(item&&selection&&available(item).includes(selection.action)&&
@@ -271,6 +271,10 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
       {item.ownerReview&&<section className="mori-pending-content"><h4>{ui("需要你验收的内容")}</h4><p>{item.ownerReview.prompt}</p></section>}
       {item.ownerReviewHold&&!item.ownerReview&&<section className="mori-pending-content"><h4>{ui("人工验收要求仍有效")}</h4><p>{item.ownerReviewHold.prompt}</p><p>{ui("待新的实际结果后再请你验收。")}</p></section>}
       {item.stage==="review"&&<p className="mori-pending-notice">{ui("助理将核对执行结果，无需你处理。")}</p>}
+      {item.stage==="review_pending"&&item.reviewRecovery&&<p className="mori-pending-notice">{ui(
+        item.reviewRecovery.state==="no_conclusion"?"已核对一次，但未形成验收结论。可重新核对，不会重做工作。":
+        item.reviewRecovery.token?"上次验收回合异常结束。可重新核对已有结果，不会重做工作。":"上次验收结果待核对；原回合状态尚未确认，不会自动重试。"
+      )}</p>}
       {item.nextFollowUpAt&&<p>{ui("下次跟进")} · {new Date(item.nextFollowUpAt).toLocaleString()}</p>}
       {item.result&&<section className="mori-pending-content"><h4>{ui("实际结果")}</h4><pre>{item.result}</pre></section>}
       {item.files?.length? <details><summary>{ui("关联文件")} ({item.files.length})</summary>{item.files.map((f,i)=><p key={i}>{f}</p>)}</details>:null}

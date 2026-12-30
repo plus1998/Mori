@@ -30,6 +30,7 @@ export const stageText: Record<TopicActivityStage, string> = {
   running: "执行中",
   decision: "待确认",
   review: "助理验收中",
+  review_pending: "验收待核对",
   user_review: "待你验收",
   done: "已完成",
   historical: "历史已关闭",
@@ -50,6 +51,7 @@ const actionText: Record<TopicActivityControl, string> = {
   recover: "核对后恢复",
   review: "确认验收通过",
   waive_review:"交由助理验收",
+  retry_review: "重新核对",
   move: "更正所属话题",
   cancel_future: "取消后续跟进",
 };
@@ -103,8 +105,8 @@ function ActivityItem({
   const attempt = useRef<{ shape: string; id: string } | null>(null);
   const sectionId = useId();
   const needsText = edit === "append" || edit === "revise" || edit === "answer" || edit === "recover";
-  const tokenFor=(a:TopicActivityControl)=>a==="review"?item.ownerReview?.token:a==="waive_review"?item.ownerReviewHold?.token:["approve","reject","answer"].includes(a)?item.decision?.token:undefined;
-  const needsToken=(a:TopicActivityControl)=>["approve","reject","answer","review","waive_review"].includes(a);
+  const tokenFor=(a:TopicActivityControl)=>a==="review"?item.ownerReview?.token:a==="waive_review"?item.ownerReviewHold?.token:a==="retry_review"?item.reviewRecovery?.token:["approve","reject","answer"].includes(a)?item.decision?.token:undefined;
+  const needsToken=(a:TopicActivityControl)=>["approve","reject","answer","review","waive_review","retry_review"].includes(a);
   const actions = item.actions.filter((a) => (a !== "move" || destinations.length > 0)&&(!needsToken(a)||!!tokenFor(a)));
   // Do not mutate item.stage on click. Even an accepted stop is not a stopped executor.
   const send = async (action: TopicActivityControl, inputs: Inputs) => {
@@ -170,14 +172,14 @@ function ActivityItem({
         ? MessageCircle
         : item.stage === "review"||item.stage==="user_review"
           ? ListChecks
-          : ["reconcile", "blocked", "changes"].includes(item.stage)
+          : ["reconcile", "blocked", "changes", "review_pending"].includes(item.stage)
             ? TriangleAlert
             : item.stage === "stopped" || item.stage === "stopping"
               ? PauseCircle
               : item.stage === "running"
                 ? Activity
                 : Clock3;
-  const needsDecision = Boolean(item.decision||item.ownerReview);
+  const needsDecision = Boolean(item.decision||item.ownerReview||item.reviewRecovery);
   const isOpen = expanded || needsDecision;
   return (
     <article className="ma-task" data-stage={item.stage}>
@@ -207,6 +209,12 @@ function ActivityItem({
           {item.ownerReview&&<div className="ma-decision"><strong>{ui("需要你验收的内容")}</strong><p>{item.ownerReview.prompt}</p></div>}
           {item.ownerReviewHold&&!item.ownerReview&&<div className="ma-decision"><strong>{ui("人工验收要求仍有效")}</strong><p>{item.ownerReviewHold.prompt}</p><p>{ui("待新的实际结果后再请你验收。")}</p></div>}
           {item.stage==="review"&&<p className="ma-text">{ui("助理将核对执行结果，无需你处理。")}</p>}
+          {item.stage==="review_pending"&&item.reviewRecovery&&<p className="ma-text">{ui(
+            item.reviewRecovery.state==="no_conclusion"
+              ?"已核对一次，但未形成验收结论。可重新核对，不会重做工作。"
+              :item.reviewRecovery.token?"上次验收回合异常结束。可重新核对已有结果，不会重做工作。"
+              :"上次验收结果待核对；原回合状态尚未确认，不会自动重试。"
+          )}</p>}
           {item.result && (
             <div className="ma-result">
               <strong>{ui("结果")}</strong>

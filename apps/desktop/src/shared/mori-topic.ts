@@ -237,6 +237,11 @@ export interface TopicMainReviewWake {
   actionKey:string;
   executionKeys:string[];
   body:string;
+  /** Exact persisted host intent and review-only conclusion; neither is an execution retry. */
+  evidenceFingerprint?:string;
+  native?:{busMessageId:string;threadId:string;runId:string};
+  outcome?:"no_conclusion"|"unknown"|"settled";
+  retryOf?:string;
 }
 
 /** Recorded by a trusted desktop confirmation, not an externally writable grant. */

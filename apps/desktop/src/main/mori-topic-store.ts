@@ -2135,22 +2135,31 @@ export class MoriTopicStore {
   /** A new result awaiting Main review is durable in the existing business action
    * ledger. Do not scan/backfill old completed items and do not infer acceptance.
    * A second event for the same exact execution set reuses the first obligation. */
-  prepareMainReviewWake(input:{itemId:string;topicId:string;specRevision:number;auth:TopicAuthority;originalSourceKey:string}):TopicMainReviewWake|undefined{
+  prepareMainReviewWake(input:{itemId:string;topicId:string;specRevision:number;auth:TopicAuthority;originalSourceKey:string;manual?:{previousActionId:string;commandId:string;expectedRevision:number}}):TopicMainReviewWake|undefined{
     return this.transaction(()=>{
       const item=this.getCurrentWorkItem(input.itemId,input.auth);
       if(!item||item.topicId!==input.topicId||item.specRevision!==input.specRevision||item.businessState!=="awaiting_review")return;
-      if(this.hasPendingOwnerReview(item.id,item.topicId,input.auth))return;
+      if(this.readOwnerReview(item.id,item.topicId,input.auth))return;
       const facts=this.readExecutionFacts(item.id,item.topicId,input.auth).filter(f=>!f.superseded&&f.specRevision===item.specRevision)
         .sort((a,b)=>a.executionKey.localeCompare(b.executionKey));
       if(!facts.some(f=>f.state==="succeeded"&&f.receipt!=null)||facts.some(f=>f.state!=="succeeded"&&f.state!=="cancelled"||f.state==="succeeded"&&f.receipt==null))return;
       const executionKeys=facts.map(f=>f.executionKey);
-      const sourceKey="main-review:"+canonicalHash([input.auth.scopeId,item.id,item.specRevision,executionKeys]);
+      const waiver=(this as MoriTopicStore & {ownerReviewWaiverId?:(itemId:string,topicId:string,auth:TopicAuthority)=>string|undefined}).ownerReviewWaiverId?.(item.id,item.topicId,input.auth);
+      const identity=[input.auth.scopeId,item.id,item.specRevision,executionKeys,...(waiver?[waiver]:[])];
+      const sourceKey=input.manual
+        ?"main-review-manual:"+canonicalHash([...identity,input.manual.previousActionId,input.manual.commandId])
+        :"main-review:"+canonicalHash(identity);
       const actionKey="verify_results";
       const prior=this.findActionForSource(input.auth.scopeId,sourceKey,actionKey,input.auth);
       if(prior)return this.mainReviewWake(prior.id,input.auth);
+      if(input.manual){
+        const previous=this.latestMainReviewWake(item.id,item.topicId,input.auth);
+        assert(previous?.actionId===input.manual.previousActionId && previous.outcome && previous.outcome!=="settled" &&
+          item.revision===input.manual.expectedRevision && this.sameMainReviewEvidence(previous,input.auth),"原验收或事项目标已变化。");
+      }
       // The immutable evidence cites true persisted execution receipts; result text
       // is data for Main, never a programmatically generated business decision.
-      const snapshot={topicId:item.topicId,itemId:item.id,specRevision:item.specRevision,title:item.title.slice(0,2000),objective:item.objective.slice(0,16000),
+      const snapshot={topicId:item.topicId,itemId:item.id,revision:item.revision,specRevision:item.specRevision,title:item.title.slice(0,2000),objective:item.objective.slice(0,16000),
         evidenceTruncated:item.objective.length>16000,executions:facts.map(f=>({...f,receipt:JSON.stringify(f.receipt??null),
           superseded:undefined}))};
       const receiptLimit=Math.max(500,Math.min(12000,Math.floor(30000/facts.length)));
@@ -2159,11 +2168,13 @@ export class MoriTopicStore {
       // Preserve a valid bounded evidence envelope. If the original objective or
       // any receipt cannot fit, the Main must not infer a complete verification.
       if(body.length>60000)body=JSON.stringify({...snapshot,evidenceTruncated:true,executions:snapshot.executions.slice(0,24).map(f=>({...f,receipt:f.receipt.slice(0,500)}))});
-      if(body.length>60000)body=JSON.stringify({topicId:item.topicId,itemId:item.id,specRevision:item.specRevision,title:item.title.slice(0,1000),
+      if(body.length>60000)body=JSON.stringify({topicId:item.topicId,itemId:item.id,revision:item.revision,specRevision:item.specRevision,title:item.title.slice(0,1000),
         objective:item.objective.slice(0,8000),evidenceTruncated:true,executions:[]});
       const a=this.commitAction({sourceKey,actionKey,scopeId:input.auth.scopeId,topicId:item.topicId,itemId:item.id,intent:"main_review_wake",
         targetRef:item.id,expectedSpecRevision:item.specRevision,payload:{executionKeys,body},auth:input.auth});
-      const wake:TopicMainReviewWake={...input,actionId:a.id,sourceKey,actionKey,executionKeys,body};
+      const {manual,...binding}=input;
+      const wake:TopicMainReviewWake={...binding,actionId:a.id,sourceKey,actionKey,executionKeys,body,
+        evidenceFingerprint:canonicalHash(facts),...(manual?{retryOf:manual.previousActionId}:{})};
       this.run("UPDATE assistant_message_bindings SET prepared_context_json=? WHERE id=? AND status='prepared'",JSON.stringify(wake),a.id);
       return wake;
     });
@@ -2177,17 +2188,64 @@ export class MoriTopicStore {
     if(!item||item.topicId!==wake.topicId||item.specRevision!==wake.specRevision)return;
     return wake;
   }
-  isMainReviewDue(wake:TopicMainReviewWake):boolean{
-    const item=this.getCurrentWorkItem(wake.itemId,wake.auth);
-    if(!item||item.topicId!==wake.topicId||item.specRevision!==wake.specRevision||item.businessState!=="awaiting_review"||
-      this.hasPendingOwnerReview(item.id,item.topicId,wake.auth))return false;
-    const facts=this.readExecutionFacts(item.id,item.topicId,wake.auth).filter(f=>!f.superseded&&f.specRevision===item.specRevision);
+  private sameMainReviewEvidence(wake:TopicMainReviewWake,auth:TopicAuthority):boolean{
+    const facts=this.readExecutionFacts(wake.itemId,wake.topicId,auth).filter(f=>!f.superseded&&f.specRevision===wake.specRevision)
+      .sort((a,b)=>a.executionKey.localeCompare(b.executionKey));
     return facts.some(f=>f.state==="succeeded"&&f.receipt!=null)&&facts.every(f=>f.state==="cancelled"||f.state==="succeeded"&&f.receipt!=null)&&
-      canonicalHash(facts.map(f=>f.executionKey).sort())===canonicalHash([...wake.executionKeys].sort());
+      canonicalHash(facts.map(f=>f.executionKey))===canonicalHash([...wake.executionKeys].sort())&&
+      (!wake.evidenceFingerprint||wake.evidenceFingerprint===canonicalHash(facts));
+  }
+  isMainReviewDue(wake:TopicMainReviewWake):boolean{
+    const current=this.mainReviewWake(wake.actionId,wake.auth);
+    const item=this.getCurrentWorkItem(wake.itemId,wake.auth);
+    return !!current&&!current.outcome&&!!item&&item.topicId===wake.topicId&&item.specRevision===wake.specRevision&&
+      item.businessState==="awaiting_review"&&!this.readOwnerReview(item.id,item.topicId,wake.auth)&&this.sameMainReviewEvidence(current,wake.auth);
+  }
+  latestMainReviewWake(itemId:string,topicId:string,auth:TopicAuthority):TopicMainReviewWake|undefined{
+    const item=this.getCurrentWorkItem(itemId,auth);
+    if(!item||item.topicId!==topicId||!this.canReadWorkItemEvidence(itemId,topicId,auth))return;
+    const row=this.row(`SELECT id FROM assistant_message_bindings WHERE intent='main_review_wake'
+      AND scope_id=? AND item_id=? AND topic_id=? AND principal_id=? AND authority_version=? AND context_fingerprint=?
+      AND expected_spec_revision=? AND status IN ('prepared','committed') ORDER BY created_at DESC,rowid DESC LIMIT 1`,
+      auth.scopeId,itemId,topicId,auth.principalId,auth.authorityVersion,auth.contextFingerprint,item.specRevision);
+    const wake=row&&this.mainReviewWake(row.id,auth);
+    return wake&&this.sameMainReviewEvidence(wake,auth)?wake:undefined;
   }
   pendingMainReviewWakes():TopicMainReviewWake[]{
     return this.rows("SELECT prepared_context_json FROM assistant_message_bindings WHERE intent='main_review_wake' AND status='prepared' AND prepared_context_json IS NOT NULL ORDER BY created_at,id")
       .map(r=>JSON.parse(r.prepared_context_json));
+  }
+  /** Host-only lookup; callers revalidate the original scope before reading native receipts. */
+  registeredMainReviewWakes():Array<{wake:TopicMainReviewWake;busMessageId:string}>{
+    return this.rows("SELECT prepared_context_json,receipt_json FROM assistant_message_bindings WHERE intent='main_review_wake' AND status='committed' AND prepared_context_json IS NOT NULL ORDER BY created_at,id")
+      .flatMap(r=>{
+        const wake=JSON.parse(r.prepared_context_json) as TopicMainReviewWake;
+        const receipt=JSON.parse(r.receipt_json??"null");
+        return typeof receipt?.busMessageId==="string"&&!wake.outcome?[{wake,busMessageId:receipt.busMessageId}]:[];
+      });
+  }
+  /** Persist before queue/native admission so every internal turn is excluded from public views, including streaming/crash. */
+  bindMainReviewNative(wake:TopicMainReviewWake,native:NonNullable<TopicMainReviewWake["native"]>):void{
+    const current=this.mainReviewWake(wake.actionId,wake.auth);
+    assert(current&&this.isMainReviewDue(current)&&(!current.native||canonicalHash(current.native)===canonicalHash(native)),"原验收执行绑定已变化。");
+    this.run("UPDATE assistant_message_bindings SET prepared_context_json=? WHERE id=?",JSON.stringify({...current,native}),wake.actionId);
+  }
+  recordMainReviewOutcome(wake:TopicMainReviewWake,outcome:NonNullable<TopicMainReviewWake["outcome"]>,native?:TopicMainReviewWake["native"]):void{
+    const current=this.mainReviewWake(wake.actionId,wake.auth);
+    if(!current)return;
+    if(native&&current.native&&canonicalHash(native)!==canonicalHash(current.native))throw Error("原验收执行绑定已变化。");
+    if(current.outcome && (current.outcome!=="unknown"||outcome==="unknown"))return;
+    this.run("UPDATE assistant_message_bindings SET prepared_context_json=? WHERE id=?",JSON.stringify({...current,...(native?{native}:{}),outcome}),wake.actionId);
+  }
+  /** Local-only visibility filter on the host. No prompt or scope data leaves this method. */
+  internalMainReviewRuns():Set<string>{
+    const result=new Set<string>();
+    for(const r of this.rows("SELECT prepared_context_json,receipt_json FROM assistant_message_bindings WHERE intent='main_review_wake' AND prepared_context_json IS NOT NULL")){
+      const wake=JSON.parse(r.prepared_context_json) as TopicMainReviewWake, receipt=JSON.parse(r.receipt_json??"null");
+      if(wake.native)result.add(wake.native.runId);
+      if(typeof receipt?.busMessageId==="string")result.add("mori-run-"+receipt.busMessageId);
+    }
+    return result;
   }
   finishMainReviewRegistration(wake:TopicMainReviewWake,busMessageId:string):void{
     const current=this.mainReviewWake(wake.actionId,wake.auth);
