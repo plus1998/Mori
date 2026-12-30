@@ -323,19 +323,6 @@
   justify-content: flex-end;
 }
 
-/* Fade the source text itself as its row leaves the readable area.
-   A translucent Chromium surface can otherwise show a sharp second image
-   through a backdrop filter. Tall messages stay clear while being read. */
-@keyframes mori-tray-edge-focus {
-  0%, 100% { filter: blur(4px); }
-  8%, 92% { filter: none; }
-}
-
-.mori-tray-message {
-  animation: mori-tray-edge-focus linear both;
-  animation-timeline: view(block 80px 28px);
-}
-
 .mori-tray-bubble {
   box-sizing: border-box;
   min-width: 0;
@@ -1093,4 +1080,3 @@
 .mori-tray-messages .work-group-feed-post.is-outbound { margin-inline:10px; padding-inline:0; }
 .mori-tray-messages .work-group-feed-byline strong { max-width:100%; }
 .mori-tray-messages .work-group-feed-heading small { font-size:10px; }
-

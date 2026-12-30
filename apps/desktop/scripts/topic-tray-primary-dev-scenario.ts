@@ -74,6 +74,7 @@ export async function runTrayPrimaryScenario(app:ElectronApplication,main:Page,r
   await expect(tray.getByRole("button",{name:"新话题判断",exact:true})).toHaveCount(0);
   await tray.getByRole("button",{name:"旧任务回投",exact:true}).click();
   await expect(tray.getByText("LEGACY TASK RESULT MUST NOT FILL PRIMARY",{exact:true})).toBeVisible();
+  expect(await tray.locator(".mori-tray-message").first().evaluate(e=>getComputedStyle(e).filter)).toBe("none");
   await expect(tray.getByText("PRIVATE INTERNAL WAKEUP FIXTURE",{exact:true})).toHaveCount(0);
   await expect(tray.locator(".work-group-feed")).toHaveCount(0);
   await expect(box).toHaveCount(0);
