@@ -18,7 +18,7 @@ import { COMPOSER_MAX_IMAGE_BYTES, isAllowedImageMediaType } from "./composer-at
 import { SettingsButton, SettingsSelect } from "./components/SettingsControls";
 import { MoriAvatar } from "./MoriAvatar";
 import { BUILTIN_MASCOTS, MoriMascot } from "./MoriMascot";
-import { moriOperatorUiText as ui } from "./mori-ui-copy";
+import { moriOperatorUiKey } from "../shared/mori-operator-ui-i18n";
 
 function poses(t: (key: string) => string): Record<MoriPetAnimation, string> {
   return {
@@ -84,6 +84,7 @@ export function MoriAvatarSettings({
   onRefreshPets?: (() => Promise<void>) | undefined;
 }) {
   const { t, i18n } = useTranslation();
+  const ui = (text: string) => t(moriOperatorUiKey(text), { defaultValue: text });
   const effective = value ?? defaultMascot;
   const selectedPet = petAvatar(value);
   const [category, setCategory] = useState<Category>(() => categoryOf(effective));
@@ -206,11 +207,10 @@ export function MoriAvatarSettings({
         {category !== "custom" ? (
           <div className="mori-avatar-options" role="group" aria-label={t(category === "forest" ? "moriSidebar.forestAvatars" : "moriSidebar.oceanAvatars")}>
             {(category === "forest" ? FOREST_MASCOT_KEYS : OCEAN_MASCOT_KEYS).map(key => {
-              const def = BUILTIN_MASCOTS[key];
               const selected = effective === key;
               return (
                 <button type="button" key={key} disabled={locked} aria-pressed={selected} aria-label={mascotLabel(key)}
-                  title={`${def.label}（${def.zhLabel}）`} onClick={() => select(key)}>
+                  title={mascotLabel(key)} onClick={() => select(key)}>
                   {selected ? <Check className="mori-avatar-option-check" size={15} aria-hidden="true"/> : null}
                   <MoriMascot mascot={key} size={68} gazeTracking/>
                   <span>{mascotLabel(key)}</span>

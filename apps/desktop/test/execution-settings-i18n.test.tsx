@@ -51,6 +51,18 @@ test("avatar frame and animation labels follow the selected locale", () => {
   expect(zh).toContain("第 1 帧");
 });
 
+test("built-in avatar labels and tooltips use only the selected locale", () => {
+  const avatar = <MoriAvatarSettings value="builtin:bud" onChange={() => {}} />;
+  const en = renderLocalized(avatar, "en-US");
+  expect(en).toContain('title="Bud"');
+  expect(en).toContain("Selected avatar");
+  expect(en).not.toMatch(/[\u3400-\u9fff]|moriAvatar\./u);
+  const zh = renderLocalized(avatar, "zh-CN");
+  expect(zh).toContain('title="小芽"');
+  expect(zh).toContain("已选形象");
+  expect(zh).not.toContain('title="Bud');
+});
+
 test("automatic selection shows the three providers and one shared pool manager", () => {
   const control = <RecommendedAccountsEditor value={{ providers: [{ provider: "codex" }] }} onChange={() => {}} />;
   const zh = renderLocalized(control, "zh-CN");
