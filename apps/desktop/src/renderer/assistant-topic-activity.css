@@ -10,11 +10,25 @@ fieldset.mori-op-wizard-field:has(.ma-config){min-inline-size:0;border:0;margin:
 .ma-fields label,.ma-item-control label{display:grid;gap:5px;min-width:0}
 .mori-op-wizard-form-grid:has(.ma-config){grid-template-columns:repeat(auto-fit,minmax(min(100%,max(240px,40%)),1fr))}
 .mori-op-wizard-form-grid:has(.ma-config) .mori-model-field{align-content:start;max-width:none}
-/* The work summary is part of the conversation, not an enlarged composer
- * surface. Only the actual editor paints its independent input background.
- * Keep this section out of the composer's negative fade overlap. */
-.ma-panel{margin:0 6px 8px;background:transparent;border:0;box-shadow:none}
-.codex-main:not(.codex-main-landing) .codex-chat-shell>.mori-composer-wrap:has(>.ma-panel){margin-top:0;padding-top:0;background:transparent}
+/* Share the queue's absolute, measured composer overlay. Only the card
+ * paints its glass surface (defined alongside .follow-up-queue); the wrapper
+ * and gutter remain transparent and the feed keeps its original viewport. */
+.ma-panel{min-width:0;margin:0;background:transparent;box-shadow:none}
+.mori-input-overlays:empty{display:none}
+.mori-input-overlays>.ma-panel{padding:3px 6px 18px;flex:none}
+/* The last overlay tucks 16px behind the unchanged input surface. The queue
+ * lives above it and may expand upward. When both share this absolute stack,
+ * reserve the real expanded queue height in the existing measured clearance,
+ * rather than covering the latest message above a compact placeholder. Keep
+ * the generic project/floating queue behavior unchanged. */
+.codex-chat-shell:not(.is-floating-conversation) .mori-input-overlays:has(>.ma-panel)>.follow-up-queue-slot.is-elevated{height:auto!important}
+.codex-chat-shell:not(.is-floating-conversation) .mori-input-overlays:has(>.ma-panel)>.follow-up-queue-slot>.follow-up-queue.is-elevated{position:relative;inset:auto}
+/* Split the available reading-height budget between both expanded lists. */
+.mori-input-overlays:has(>.follow-up-queue-slot) .ma-list{max-height:min(34vh,280px,max(80px,calc(55vh - 192.5px)))}
+.mori-input-overlays:has(.ma-panel-toggle[aria-expanded=true]) .follow-up-queue.is-elevated .follow-up-queue-rows{max-height:min(30vh,240px,max(80px,calc(45vh - 157.5px)))}
+.codex-chat-shell:not(.is-floating-conversation) .mori-composer-wrap:has(.mori-input-overlays>.ma-panel) .composer-floating-loading{bottom:calc(100% + var(--composer-input-overlays-height,0px) - 10px)}
+/* A standalone floating chat keeps the existing in-card queue presentation. */
+.is-floating-conversation .mori-input-overlays>.ma-panel{padding:0 4px;border:0;border-radius:0;background:transparent;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 .ma-overview{padding:2px 6px;background:transparent}
 .ma-list{max-height:min(40vh,350px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;border-top:1px solid var(--ma-line);background:transparent}
 .ma-panel-toggle,.ma-task-toggle{display:flex;gap:7px;align-items:center;width:100%;min-width:0;color:inherit;padding:6px;background:transparent;border:0;font:inherit;border-radius:8px;text-align:left;cursor:pointer}

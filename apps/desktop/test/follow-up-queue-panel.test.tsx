@@ -127,7 +127,9 @@ test("both main conversation and Mori assistant wire composer overlay height to 
   expect(appSource).toContain('"--composer-input-overlays-height": `${composerInputOverlaysHeight}px`');
 
   expect(moriSource).toContain("useComposerInputOverlaysHeight()");
-  expect(moriSource).toContain('<div ref={composerInputOverlaysRef} className="composer-input-overlays">');
+  expect(moriSource).toContain('<div ref={composerInputOverlaysRef} className="composer-input-overlays mori-input-overlays">');
+  expect(moriSource).toMatch(/className="composer-input-overlays mori-input-overlays">[\s\S]*?<FollowUpQueuePanel[\s\S]*?<TopicActivity/);
+  expect(styles).toContain(".follow-up-queue,\n.mori-input-overlays > .ma-panel");
   expect(moriSource).toContain('"--composer-input-overlays-height": `${floating ? 0 : composerInputOverlaysHeight}px`');
   expect(moriSource).toContain("<ConversationChatShell style={composerInputOverlaysStyle}>");
 });

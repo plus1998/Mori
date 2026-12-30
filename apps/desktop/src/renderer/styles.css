@@ -5355,7 +5355,8 @@ button.sidebar-settings-meta {
   min-width: 0;
 }
 
-.follow-up-queue {
+.follow-up-queue,
+.mori-input-overlays > .ma-panel {
   position: relative;
   z-index: 0;
   width: 100%;

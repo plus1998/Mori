@@ -2765,14 +2765,15 @@ export function MoriAssistantPanel({
             if (!event.currentTarget.contains(event.relatedTarget)) editorFocused.current = false;
           }}
         >
-          {sessionId && <TopicActivity key={activeAssistantId + ":" + sessionId} assistantId={activeAssistantId} threadId={sessionId} />}
           <div className="composer-input-stack">
             {composerAgentSilenceVisible && !pendingInput && queuedFollowUps.length === 0 ? (
               <ComposerFloatingLoading />
             ) : null}
-            {queuedFollowUps.length > 0 ? (
-              <div ref={composerInputOverlaysRef} className="composer-input-overlays">
-                <FollowUpQueuePanel
+            {sessionId || queuedFollowUps.length > 0 ? (
+              <div ref={composerInputOverlaysRef} className="composer-input-overlays mori-input-overlays">
+                {/* The expanded queue grows upwards from its compact slot.
+                    Keep it above the work summary so neither can cover the other. */}
+                {queuedFollowUps.length > 0 && <FollowUpQueuePanel
                   variant={floating ? "floating" : "default"}
                   followUps={queuedFollowUps}
                   editingFollowUpId={editingFollowUpId}
@@ -2787,7 +2788,8 @@ export function MoriAssistantPanel({
                   onEdit={startEditingFollowUp}
                   onReorder={(followUpIds) => void reorderQueuedFollowUps(followUpIds)}
                   onTogglePause={(paused) => void toggleFollowUpQueuePaused(paused)}
-                />
+                />}
+                {sessionId && <TopicActivity key={activeAssistantId + ":" + sessionId} assistantId={activeAssistantId} threadId={sessionId} />}
               </div>
             ) : null}
             <ComposerSurface

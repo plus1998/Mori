@@ -264,7 +264,7 @@ export async function runWorkGroupScenario(page:Page,root:string,fixture:WorkGro
     await long.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
     await page.screenshot({path:path.join(root,`work-group-window-${theme}.png`)});
     styles.push({theme,...geometry});
-    await verifyTopicPanelSurface(page,root,theme,false);
+    await verifyTopicPanelSurface(page,root,theme,false,{requireBehindText:true,positionLongGroup:true});
   }
   await fs.writeFile(path.join(root,"work-group-reply-style.json"),JSON.stringify(styles,null,2));
   console.log("PASS actual light/dark work group cards: three replies, long exact text, inert HTML/links, attachment receipt, neutral background and inset separators.");

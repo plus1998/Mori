@@ -49,6 +49,7 @@ const dockOverlap = process.argv.includes("--dock-overlap");
 const modelComposer=process.argv.includes("--composer-model");
 const workGroupMode=process.argv.includes("--work-group");
 const webSidebarMode=process.argv.includes("--web-sidebar");
+const topicOverlayMode=process.argv.includes("--topic-overlay");
 const nativeRounds = projectOrigin || modelComposer || process.argv.includes("--native-rounds");
 const threadId = "topic-fixture-" + randomUUID();
 const otherThreadId="topic-other-"+randomUUID(), otherHistoryId="topic-history-"+randomUUID();
@@ -100,6 +101,21 @@ async function seedCards() {
     v2.appendRuntime({...event,eventId:randomUUID(),type:"message.finalized",messageId:id,payload:{status:"final"}});
     v2.appendRuntime({...event,eventId:randomUUID(),type:"message.created",messageId:"history-reply-"+suffix,payload:{role:"assistant",channel:"answer",status:"final",body:"历史原回复 "+suffix}});
     v2.appendRuntime({...event,eventId:randomUUID(),type:"run.completed",payload:{status:"completed"}});
+  }
+  if(topicOverlayMode){
+    // Real persisted desktop messages and terminal native rounds provide a long
+    // reading area. They contain only synthetic text and never run a model.
+    for(let i=1;i<=24;i++){
+      const suffix=String(i).padStart(2,"0"),id="mori-user-overlay-history-"+suffix,turnId="mori-run-overlay-history-"+suffix;
+      const occurredAt=new Date(Date.now()-24*3600*1000+i*1000).toISOString();
+      const event={conversationId:threadId,runId:turnId,turnId,occurredAt};
+      v2.appendRuntime({...event,eventId:randomUUID(),messageId:id,type:"message.created",payload:{role:"user",channel:"answer",body:"普通桌面历史请求 "+suffix,status:"final"}});
+      state.state.sourceByMessage[id]="desktop";
+      v2.appendRuntime({...event,eventId:randomUUID(),type:"run.started",payload:{status:"running"}});
+      v2.appendRuntime({...event,eventId:randomUUID(),messageId:"overlay-history-answer-"+suffix,type:"message.created",payload:{role:"assistant",channel:"answer",status:"final",body:("实际底层普通聊天历史 "+suffix+"：这是用于确认悬浮卡周边可见的完整记录，文字应在左侧与右侧继续显示，而非被扩大白色区域剪断。该记录保留原内容并始终可滚动查看。\n").repeat(9)}});
+      v2.appendRuntime({...event,eventId:randomUUID(),type:"run.completed",payload:{status:"completed"}});
+    }
+    await state.save();
   }
   convDb.close();
   const settings = state.state.settings;
@@ -432,6 +448,40 @@ try {
   const page = await openRealDesktop();
   if(pendingFixture){
     await runPendingSteadyScenario(page,root,pendingFixture);
+  }else if(topicOverlayMode){
+    const theme=process.argv.includes("--dark")?"dark":"light";
+    await page.evaluate(value=>localStorage.setItem("eco.app-theme",value),theme);await page.reload();
+    await page.waitForFunction(()=>!!window.eco?.moriAssistantSnapshot,undefined,{timeout:30000});
+    await expect(page.locator("html")).toHaveAttribute("data-theme",theme);
+    if(!await page.locator(".mori-input-overlays > .ma-panel").isVisible())await page.getByRole("button",{name:"Mori",exact:true}).click({timeout:30000});
+    if(await page.locator(".mori-codex-sidebar").isVisible())await page.getByRole("button",{name:"收起工作区卡片"}).click();
+    await expect(page.locator(".mori-messages .activity-feed-content")).toContainText("实际底层普通聊天历史");
+    await verifyTopicPanelSurface(page,root,theme,true,{requireBehindText:true});
+    // Actual owner queue IPC, paused before accepting synthetic messages. No
+    // model, account or network call can execute in this isolated fixture.
+    const queueIds=Array.from({length:6},(_,i)=>"overlay-queue-"+String(i+1));
+    await page.evaluate(async ids=>{
+      await window.eco!.moriAssistantFollowUpPause(true,"personal");
+      for(const [index,id] of ids.entries())await window.eco!.moriAssistantSend("排队验收消息 "+(index+1),id,[],"queue","personal");
+    },queueIds);
+    await expect.poll(async()=>page.evaluate(async()=> (await window.eco!.moriAssistantSnapshot(undefined,false,"personal")).pendingFollowUps?.length)).toBe(queueIds.length);
+    await expect(page.locator(".mori-input-overlays .follow-up-queue")).toBeVisible();
+    await verifyTopicPanelSurface(page,root,theme,true,{requireBehindText:true,queue:true});
+    if(theme==="light"){
+      // Real short native window rather than a CSS viewport mock; both stacked
+      // lists remain independently scrollable and the queue header reachable.
+      const testApp=app!;
+      const original=await testApp.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.getContentSize());
+      await testApp.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.setContentSize(1050,620));
+      await expect.poll(()=>page.evaluate(()=>window.innerHeight)).toBeLessThanOrEqual(640);
+      await verifyTopicPanelSurface(page,root,theme,true,{requireBehindText:true,queue:true,compact:true});
+      await testApp.evaluate(({BrowserWindow},size)=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.setContentSize(size[0]!,size[1]!),original);
+    }
+    const q=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
+    expect(q.followUpQueuePaused).toBe(true);expect(q.currentThreadId).toBe(threadId);
+    expect(q.pendingFollowUps?.map(item=>item.id)).toEqual(queueIds);
+    await fs.writeFile(path.join(root,"topic-overlay-queue-reconciliation.json"),JSON.stringify({theme,paused:true,queueCount:q.pendingFollowUps?.length,originalThread:true},null,2));
+    console.log("PASS actual paused queue and Topic share the same floating overlay; no requests executed.");
   }else if(webSidebarMode&&groupFixture){
     await runWebSidebarScenario(page,root,threadId,groupFixture,process.argv.includes("--dark")?"dark":"light");
   }else if(groupFixture){
@@ -794,7 +844,7 @@ try {
       await reopened.reload();
       await reopened.waitForFunction(()=>!!window.eco?.moriAssistantSnapshot,undefined,{timeout:30000});
       await expect(reopened.locator("html")).toHaveAttribute("data-theme",theme);
-      if(!await reopened.locator(".mori-composer-wrap > .ma-panel").isVisible())
+      if(!await reopened.locator(".mori-input-overlays > .ma-panel").isVisible())
         await reopened.getByRole("button",{name:"Mori",exact:true}).click({timeout:30000});
       await verifyTopicPanelSurface(reopened,root,theme,true);
       expect((await reopened.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"))).currentThreadId).toBe(threadId);
