@@ -35,18 +35,18 @@ export async function runGlobalLocaleScenario(app:ElectronApplication,page:Page,
     }
     await page.screenshot({path:path.join(root,`global-shortcuts-${locale}.png`)});
     const search=settings.getByRole("searchbox",{name:zh?"搜索快捷键":"Search shortcuts",exact:true});
-    await search.fill(zh?"定时任务":"Scheduled tasks");await expect(settings.locator(".keyboard-row")).toHaveCount(1);
+    await search.fill(zh?"图片库":"Image library");await expect(settings.locator(".keyboard-row")).toHaveCount(1);
     const chosen=settings.locator(".keyboard-row").first();
     await chosen.locator(".keyboard-edit").first().click();
-    const dialog=page.getByRole("dialog",{name:zh?"定时任务":"Scheduled tasks",exact:true});
+    const dialog=page.getByRole("dialog",{name:zh?"图片库":"Image library",exact:true});
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText(zh?"按下新的快捷键组合":"Press a new shortcut combination");
     await expect(dialog.locator(".keyboard-recording")).toHaveClass(/is-ready/);
-    // Existing global image-library shortcut conflicts with this new binding.
-    await page.keyboard.press("Meta+Shift+G");
-    await expect(dialog.locator("kbd")).toContainText("⇧⌘G");
+    // The earlier scheduled-task shortcut conflicts with this edited binding.
+    await page.keyboard.press("Meta+Shift+J");
+    await expect(dialog.locator("kbd")).toContainText("⇧⌘J");
     await dialog.getByRole("button",{name:zh?"保存快捷键":"Save shortcut",exact:true}).click();
-    await expect(dialog.getByRole("alert")).toContainText(zh?"图片库":"Image library");
+    await expect(dialog.getByRole("alert")).toContainText(zh?"定时任务":"Scheduled tasks");
     await page.screenshot({path:path.join(root,`global-shortcuts-conflict-${locale}.png`)});
     await page.keyboard.press("Escape");await expect(dialog).toHaveCount(0);
     await search.fill("no-matching-synthetic-shortcut");await expect(settings.locator(".keyboard-empty")).toHaveText(zh?"没有找到相关快捷键":"No matching shortcuts");
