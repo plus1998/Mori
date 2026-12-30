@@ -407,6 +407,12 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
        try{await callMcp(tasks,'mori_run_project_bash',{command:'printf BAD >> guard-proof.txt',actionKey:'review-duplicate-write'},false,true);}
        catch(error){rejected=true;}
        if(!rejected)throw Error('review wake must not execute another effect');
+       if(evidence.objective.includes('原群仅回报一次')){
+         let deniedSend=false;
+         try{await callMcp(tasks,'mori_im_send_message',{channelId:'feishu:fixture',chatId:'exact-original-group',chatType:'group',replyToMessageId:'om-review-im',text:'不应重复回报'},false,true);}
+         catch(error){deniedSend=true;}
+         if(!deniedSend)throw Error('review wake must not repeat original IM delivery');
+       }
        await callMcp(tasks,'mori_topic_review',{topicId:evidence.topicId,itemId:evidence.itemId,expectedSpecRevision:evidence.specRevision,decision:'accepted',evidence:'已核对原执行回执和目标，实际结果符合要求',actionKey:'review-main-exact'},false,true);
      }
      text=reviewMode?'内部核对通过。':'内部核对仍待更充分证据。';complete();
@@ -436,7 +442,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
        item=await invoke('mori_topic_revise_item',{topicId:topic.id,itemId:prior.items[0].id,objective:prior.items[0].objective+'；补充核对',expectedSpecRevision:prior.items[0].specRevision,actionKey:'revise-original'});
      } else {
        topic=await invoke('mori_topic_select',{title:'签到调查',actionKey:'new-topic'});
-       item=await invoke('mori_topic_create_item',{topicId:topic.id,title:'核对签到流程',objective:mode==='fixture-direct-review-auto'?'调查并交付核对结果；自动验收成功':mode==='fixture-direct-review-failed'?'调查并交付核对结果；验收原生中断':'调查并交付核对结果',actionKey:'new-item'});
+       item=await invoke('mori_topic_create_item',{topicId:topic.id,title:'核对签到流程',objective:mode==='fixture-direct-review-im-auto'?'调查并交付核对结果；自动验收成功；原群仅回报一次':mode==='fixture-direct-review-auto'?'调查并交付核对结果；自动验收成功':mode==='fixture-direct-review-failed'?'调查并交付核对结果；验收原生中断':'调查并交付核对结果',actionKey:'new-item'});
      }
      await invoke('mori_topic_begin_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,actionKey:'direct-start'});
      if(mode==='fixture-direct-revoke'){
@@ -450,8 +456,11 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      if(mode==='fixture-direct-no-review'){
        text='已经执行部分操作，仍需完成验收。';complete();return;
      }
+     if(mode==='fixture-direct-review-im-auto'){
+       await invoke('mori_im_send_message',{channelId:'feishu:fixture',chatId:'exact-original-group',chatType:'group',replyToMessageId:'om-review-im',replyInThread:true,text:'已核对原签到事项。'});
+     }
      await invoke('mori_topic_complete_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,evidence:'真实文件写入和读回通过',actionKey:'direct-complete'});
-     if(['fixture-direct-await-review','fixture-direct-review-auto','fixture-direct-review-failed'].includes(mode)){text='已有直接工作结果，仍待正式验收。';complete();return;}
+     if(['fixture-direct-await-review','fixture-direct-review-auto','fixture-direct-review-failed','fixture-direct-review-im-auto'].includes(mode)){text='已有直接工作结果，仍待正式验收。';complete();return;}
      if(mode==='fixture-direct-after-complete'){
        await denied('mori_run_project_bash',{command:'printf BAD >> guard-proof.txt',actionKey:'late-after-completion'});
        await denied('mori_topic_review',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,decision:'accepted',evidence:'不应通过',actionKey:'late-review'});
@@ -6604,3 +6613,31 @@ test("v3 consumed native worker result with missing decision gets one Main-only 
     expect(f.operator.topics.readExecutionFacts(item.id,f.topic.id,f.auth)).toHaveLength(1);
   }finally{await f.close();}
 },25000);
+
+test("v3 completed Feishu direct work is reviewed by Main without sending a second group reply or replaying the effect",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    const channelId="feishu:fixture",chatId="exact-original-group",platformMessageId="om-review-im";
+    const threadId=await f.service.resolveOrCreateImSession(channelId+"::"+chatId,chatId,"feishu");
+    const scope=f.operator.topics.resolveScope({platform:"feishu",channelId,chatId,threadKey:chatId,chatType:"group",principalId:"owner",authorityVersion:"grant"});
+    const auth:TopicAuthority={scopeId:scope.id,principalId:"owner",authorityVersion:"grant",contextFingerprint:"scope-original-group",isOwner:true};
+    const outbound:Array<Record<string,unknown>>=[];
+    f.service.onImToolCall=async(name,args,_meta,actualAuth)=>{
+      expect(name).toBe("mori_im_send_message");expect(actualAuth).toEqual(auth);
+      outbound.push(args);return {sent:true,messageId:"synthetic-original-receipt",...args};
+    };
+    await f.service.send("fixture-direct-review-im-auto","feishu",platformMessageId,[],{
+      topicAuthority:auth,targetThreadId:threadId,sourceKey:platformMessageId,
+      imMeta:{channelId,chatId,chatType:"group",platform:"feishu",senderIsOwner:true,senderPlatformId:"ou_owner",platformMessageId,inThread:true,requireFeishuReply:true}});
+    const topic=f.operator.topics.catalog(auth.scopeId,auth)[0]!,item=topic.items[0]!;
+    const rows=()=>f.db.prepare("SELECT bus_message_id,endpoint_state,endpoint_receipt FROM session_messages WHERE json_extract(endpoint_request,'$.payload.mainReviewActionId') IS NOT NULL").all() as Array<{bus_message_id:string;endpoint_state:string;endpoint_receipt:string}>;
+    for(let n=0;n<500&&rows()[0]?.endpoint_state!=="consumed";n++)await Bun.sleep(10);
+    expect(rows()).toHaveLength(1);expect(rows()[0]?.endpoint_state).toBe("consumed");
+    expect(f.operator.topics.getCurrentWorkItem(item.id,auth)?.businessState).toBe("accepted");
+    expect(outbound).toEqual([{channelId,chatId,chatType:"group",replyToMessageId:platformMessageId,replyInThread:true,text:"已核对原签到事项。"}]);
+    expect(await fs.readFile(path.join(f.service.workspacePath,"guard-proof.txt"),"utf8")).toBe("A");
+    expect(f.operator.topics.readExecutionFacts(item.id,topic.topic.id,auth)).toHaveLength(1);
+    await f.service["drainMainReviews"]();await f.bus.drainEndpoints(f.service.assistantId);
+    expect(rows()).toHaveLength(1);expect(outbound).toHaveLength(1);
+  }finally{await f.close();}
+},20000);
