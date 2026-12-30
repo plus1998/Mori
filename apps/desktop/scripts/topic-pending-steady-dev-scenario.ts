@@ -6,6 +6,8 @@ import {expect,type Page} from "@playwright/test";
 import {MoriAssistantStore} from "../src/main/mori-assistant-store";
 import {ConversationStore} from "../src/main/conversation-store";
 import {OperatorStore} from "../src/main/operator-store";
+import {AssistantRegistry} from "../src/main/assistant-registry";
+import {createDefaultWorkAssistantSettings} from "../src/shared/mori-assistant";
 import type {TopicAuthority} from "../src/shared/mori-topic";
 
 function openFixtureStore(sqlite:string){
@@ -16,7 +18,7 @@ function openFixtureStore(sqlite:string){
   const store=new OperatorStore(db,{isAvailable:()=>false,encrypt(){throw Error("No credentials");},decrypt(){throw Error("No credentials");}});
   return {db,store};
 }
-export type PendingFixture={sqlite:string;threadId:string;legacyId:string;topicId:string;itemId:string;auth:TopicAuthority};
+export type PendingFixture={sqlite:string;threadId:string;legacyId:string;topicId:string;itemId:string;auth:TopicAuthority;otherAssistantId:string};
 export async function seedPendingSteadyFixture(profile:string,workspace:string,threadId:string):Promise<PendingFixture>{
   const sqlite=path.join(await fs.realpath(profile),"mori-personal.sqlite");
   const op=openFixtureStore(sqlite),now=new Date().toISOString(),otherThreadId="thr_"+randomUUID();
@@ -26,6 +28,16 @@ export async function seedPendingSteadyFixture(profile:string,workspace:string,t
   state.state.sessions=[{threadId,title:"主对话稳定性验收",createdAt:now},{threadId:otherThreadId,title:"原独立验收",createdAt:now}];
   state.state.currentThreadId=threadId;state.state.primaryDesktopThreadId=threadId;state.state.primaryDesktopEntryVersion=1;
   await state.save();
+  // Cold seed a second real registered assistant, leaving personal active.
+  // The live scenario switches through the same header button as the user.
+  const registry=new AssistantRegistry({dataDir:profile,personalWorkspaceDir:workspace});
+  registry.initialize();
+  const other=registry.createWorkAssistant({name:"隔离待处理助理",roleTitle:"验收",description:"仅离线合成"});
+  const otherPaths=registry.resolvePaths(other.id),otherState=new MoriAssistantStore(otherPaths.stateFilePath);
+  otherState.state.settings={...createDefaultWorkAssistantSettings({name:other.name,roleTitle:other.roleTitle,roleDescription:other.description}),
+    enabled:true,backgroundEnabled:false,computerUseEnabled:false,builtInBrowserEnabled:false,wechatEnabled:false,floatingEnabled:false,projectScopeMode:"allowlist"};
+  await otherState.save();
+  registry.setActiveAssistantId("personal");
   const convDb=new DatabaseSync(path.join(profile,"eco-coding.sqlite"));
   try{
     const conv=new ConversationStore(convDb,{freshStorageMode:"v2_only"});conv.initialize();
@@ -43,7 +55,7 @@ export async function seedPendingSteadyFixture(profile:string,workspace:string,t
     // execution evidence arrives later in the scenario.
     const item=op.store.createTopicWorkItem({topicId:topic.id,title:"撤权前实际验收",objective:"合成执行证据",auth,sourceKey:"pending-steady-original",actionKey:"create"});
     const legacy=op.store.saveWorkItem({title:"合成普通记录",objective:"产生正常 operator changed，无需审批",visibilityScope:"owner_only",notifyChannel:"desktop"});
-    return {sqlite,threadId,auth,topicId:topic.id,itemId:item.id,legacyId:legacy.id};
+    return {sqlite,threadId,auth,topicId:topic.id,itemId:item.id,legacyId:legacy.id,otherAssistantId:other.id};
   }finally{op.db.close();}
 }
 
@@ -130,8 +142,8 @@ export async function runPendingSteadyScenario(page:Page,root:string,fixture:Pen
   // linger across the actual native assistant switch.
   seedMemory("pending-steady-personal-only","仅个人助理的待确认事项");await changed(1);
   await expect(pending.getByRole("button",{name:/仅个人助理的待确认事项/})).toBeVisible();
-  const other=await page.evaluate(()=>window.eco!.moriAssistantsCreate({name:"隔离待处理助理",roleTitle:"验收"}));
-  await expect.poll(()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet())).toBe(other.id);
+  await page.locator(".mori-header-switcher").getByRole("button",{name:"切换到 隔离待处理助理",exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>window.eco!.moriAssistantsActiveGet())).toBe(fixture.otherAssistantId);
   await expect(sidebar.locator(".mori-sidebar-hero-name")).toHaveText("隔离待处理助理");
   await empty();
   await expect(pending.getByRole("button",{name:/仅个人助理的待确认事项/})).toHaveCount(0);
