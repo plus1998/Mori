@@ -1,10 +1,10 @@
-import { describe,expect,test } from "bun:test";
+import { describe,expect,spyOn,test } from "bun:test";
 import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync,rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { MoriAssistantInbox, type InboxAcceptInput } from "../src/main/mori-assistant-inbox";
-import { classifyJevMessage } from "../src/main/mori-jev-classifier";
+import { classifyJevAttention,classifyJevMessage } from "../src/main/mori-jev-classifier";
 import { SharedFeishuSendLimit } from "../src/main/feishu-send-limit";
 import { OperatorStore } from "../src/main/operator-store";
 import { IMChannelRegistry } from "../src/main/im-channel-registry";
@@ -266,6 +266,30 @@ describe("v3 channel intake",()=>{
     expect(captured.join(" ")).not.toContain("target_project");
     expect(captured.join(" ")).not.toContain("target_thread");
     expect((await classifyJevMessage({text:"普通请求"})).status).toBe("unavailable");
+  });
+  test("attention accepts its longer explicit budgets while lightweight urgency retains its own limits",async()=>{
+    const route={kind:"system_one",modelId:"jev-test",provider:{baseUrl:"https://example.invalid",requestPath:"",version:"v1",apiKey:"test"}} as TriageModelRoute;
+    const nativeTimeout=AbortSignal.timeout.bind(AbortSignal), budgets:number[]=[];
+    const spy=spyOn(AbortSignal,"timeout").mockImplementation(ms=>{budgets.push(ms);return nativeTimeout(ms);});
+    const fetcher=(async(_url,init)=>{
+      expect(init?.signal).toBeDefined();
+      return Response.json({answers:{
+        attention:{type:"choice",choice:"engage",confidence:0.95,probabilities:{engage:0.95,ignore:0.05}},
+        related:{type:"noul",noul:0.95},urgent:{type:"noul",noul:0.9},
+        correction:{type:"noul",noul:0.8},risk:{type:"noul",noul:0.02},
+      }});
+    }) as typeof fetch;
+    try{
+      const attention={route,text:"测试",senderRole:"owner",fetcher};
+      expect((await classifyJevAttention(attention)).status).toBe("classified");
+      expect((await classifyJevAttention({...attention,timeoutMs:1234})).status).toBe("classified");
+      expect((await classifyJevAttention({...attention,timeoutMs:15_000})).status).toBe("classified");
+      expect((await classifyJevAttention({...attention,timeoutMs:50_000})).status).toBe("classified");
+      expect((await classifyJevMessage({route,text:"测试",fetcher})).status).toBe("classified");
+      expect((await classifyJevMessage({route,text:"测试",fetcher,timeoutMs:2400})).status).toBe("classified");
+      expect((await classifyJevMessage({route,text:"测试",fetcher,timeoutMs:15_000})).status).toBe("classified");
+      expect(budgets).toEqual([10_000,1234,15_000,15_000,1800,2400,5000]);
+    }finally{spy.mockRestore();}
   });
   test("exact quoted hold fences an active not-yet-sent effect and does not stop another scope",async()=>{
     const temp=mkdtempSync(join(tmpdir(),"mori-send-hold-"));

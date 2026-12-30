@@ -1,5 +1,5 @@
 import { createMoriSdkTestBridge } from "./helpers/mori-sdk-test-bridge";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type {
   ChannelAddress,
   ChannelChatSummary,
@@ -822,7 +822,7 @@ describe("OperatorHost", () => {
     const channelId=DEFAULT_FEISHU_CHANNEL_ID;
     let adapter!:FakeFeishuAdapter;
     const seen:Array<{message:string;context:string}>=[], runs:Array<{source:string;review:boolean;context:string}>=[];
-    const signals=new Map<string,Array<number|"error"|"timeout"|"delayed">>();
+    const signals=new Map<string,Array<number|"error"|"timeout"|"delayed"|"slow-response">>();
     let release!:()=>void, entered!:()=>void;
     const blocked=new Promise<void>(resolve=>release=resolve);
     const inFlight=new Promise<void>(resolve=>entered=resolve);
@@ -848,6 +848,12 @@ describe("OperatorHost", () => {
         if(next==="error")throw Error("synthetic connection failure");
         if(next==="timeout")await new Promise<void>((_res,rej)=>init?.signal?.addEventListener("abort",()=>rej(init.signal!.reason),{once:true}));
         if(next==="delayed"){entered();await blocked;}
+        if(next==="slow-response")await new Promise<void>((resolve,reject)=>{
+          // Real transport latency exceeds the old 5-second internal clamp,
+          // not just the 1.8/2.4-second budgets at the host.
+          const timer=setTimeout(resolve,5500);
+          init?.signal?.addEventListener("abort",()=>{clearTimeout(timer);reject(init.signal!.reason);},{once:true});
+        });
         const score=typeof next==="number"?next:0.97;
         return Response.json({answers:{attention:attentionChoice(score),related:{type:"noul",noul:score},urgent:{type:"noul",noul:0.1},correction:{type:"noul",noul:0.1},risk:{type:"noul",noul:0.02}}});
       }) as typeof fetch,
@@ -869,7 +875,8 @@ describe("OperatorHost", () => {
       platformEventId:id,platformMessageId:"om_"+id,text,mentionedBot:false,...ext,
     }),senderType:"user" as const});
     const finish=async(message:NormalizedInboundMessage)=>{
-      for(let i=0;i<1000;i++){
+      const deadline=Date.now()+9000;
+      while(Date.now()<deadline){
         const row=host.store.findInboundEventByPlatformMessageId(channelId,message.platformMessageId);
         const receipt=row&&host.store.inbox.getBySourceRef(row.id);
         const batch=row?.batchId&&host.store.getMessageBatch(row.batchId);
@@ -883,7 +890,7 @@ describe("OperatorHost", () => {
     try {
       await host.initialize();
       const cfg={appId:"cli_ambient_test",processingMode:"active" as const,groupScopeMode:"allowlist" as const,
-        allowedChatIds:["oc_test_group_1"],groupRequireMention:false,directMessageMode:"owner_only" as const};
+        allowedChatIds:["oc_test_group_1","oc_test_group_2"],groupRequireMention:false,directMessageMode:"owner_only" as const};
       await host.saveFeishuChannel({config:cfg,appSecret:"fixture"});
       await host.setActivation({enabled:true,enabledPlatforms:["feishu"]});
       host.publishPolicy({bundle:{...DEFAULT_OPERATOR_POLICY_BUNDLE,
@@ -981,14 +988,73 @@ describe("OperatorHost", () => {
       release();await Bun.sleep(25);
       expect((await finish(slow)).receipt?.recalledAt).toBeDefined();
       expect(runs.some(x=>x.source===slow.platformMessageId)).toBe(false);
-      // Real timeout, one bounded recheck for unanchored owner utterance.
-      signals.set("timed request",["timeout",0.91]);
-      const timed=msg("timed","timed request",{rawMeta:{parentId:quiet.platformMessageId}});
-      const tr=await receive(timed);
-      expect(tr.batch?.status).toBe("replied");
-      expect(host.store.listTraceSteps(tr.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
-        reason:"classified_related", attempts:[{status:"unavailable",cause:"timeout"},{status:"classified",attention:"engage",confidence:0.91}],
+      // Real slow request must survive the host's longer primary deadline and
+      // the HTTP signal's old internal 5s clamp. It must reach Main exactly once.
+      const nativeTimeout=AbortSignal.timeout.bind(AbortSignal);
+      const budgets:number[]=[];
+      const budgetSpy=spyOn(AbortSignal,"timeout").mockImplementation(ms=>{budgets.push(ms);return nativeTimeout(ms);});
+      try{
+        signals.set("slow successful request",["slow-response"]);
+        const lengthy=msg("lengthy","slow successful request",{rawMeta:{parentId:quiet.platformMessageId}});
+        await host.handleInboundMessage(lengthy);
+        const started=Date.now();
+        while(!seen.some(x=>x.message==="slow successful request")&&Date.now()-started<1000)await Bun.sleep(5);
+        expect(seen.some(x=>x.message==="slow successful request")).toBe(true);
+        // Another authorized scope and an explicit mention are still served
+        // during the actual 5.5-second classifier wait.
+        const parallel=msg("parallel-mention","请回复这个群",{mentionedBot:true,address:{
+          ...lengthy.address,chatId:"oc_test_group_2",threadKey:"om_parallel-mention",replyToMessageId:"om_parallel-mention",
+        }});
+        expect((await receive(parallel)).batch?.status).toBe("replied");
+        expect(seen.some(x=>x.message==="请回复这个群")).toBe(false);
+        expect(runs.some(x=>x.source===lengthy.platformMessageId)).toBe(false);
+        expect(adapter.sentTexts.at(-1)?.address.chatId).toBe("oc_test_group_2");
+        const fact=await finish(lengthy);
+        expect(fact.batch?.status).toBe("replied");
+        expect(runs.filter(x=>x.source===lengthy.platformMessageId)).toHaveLength(1);
+        expect(host.store.listTraceSteps(fact.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
+          reason:"classified_related", attempts:[{status:"classified",attention:"engage",confidence:0.97}],
+        });
+        expect(budgets[0]).toBe(10_000);
+      }finally{budgetSpy.mockRestore();}
+      // Unanchored owner timeout permits a single longer recheck. Accelerate
+      // only the first transport deadline (after capturing its exact value),
+      // and let the retry actually take >5 s. Neither path can silently clamp.
+      const retryBudgets:number[]=[];
+      const retrySpy=spyOn(AbortSignal,"timeout").mockImplementation(ms=>{
+        retryBudgets.push(ms);return nativeTimeout(ms===10_000?20:ms);
       });
+      try{
+        signals.set("timed request",["timeout","slow-response"]);
+        const timed=msg("timed","timed request",{rawMeta:{parentId:quiet.platformMessageId}});
+        const tr=await receive(timed);
+        expect(tr.batch?.status).toBe("replied");
+        expect(runs.filter(x=>x.source===timed.platformMessageId)).toHaveLength(1);
+        expect(host.store.listTraceSteps(tr.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
+          reason:"classified_related", attempts:[{status:"unavailable",cause:"timeout"},{status:"classified",attention:"engage",confidence:0.97}],
+        });
+        expect(retryBudgets.slice(0,2)).toEqual([10_000,15_000]);
+      }finally{retrySpy.mockRestore();}
+      // Fast simulated expiry of both native timers proves the existing
+      // quiet/pending semantics and attempt bound without sleeping 25 seconds.
+      const exhaustedBudgets:number[]=[];
+      const exhaustionSpy=spyOn(AbortSignal,"timeout").mockImplementation(ms=>{
+        exhaustedBudgets.push(ms);return nativeTimeout(ms===10_000||ms===15_000?20:ms);
+      });
+      try{
+        signals.set("both deadlines expired",["timeout","timeout"]);
+        const expired=msg("expired","both deadlines expired",{rawMeta:{parentId:quiet.platformMessageId}});
+        const er=await receive(expired);
+        expect(er.batch?.status).toBe("ignored");
+        expect(er.receipt?.state).toBe("consumed");
+        expect(er.receipt?.classification).toBe("ambient_pending");
+        expect(runs.some(x=>x.source===expired.platformMessageId)).toBe(false);
+        expect(host.store.listTraceSteps(er.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
+          reason:"not_confirmed", attempts:[{status:"unavailable",cause:"timeout"},{status:"unavailable",cause:"timeout"}],
+        });
+        expect(exhaustedBudgets.slice(0,2)).toEqual([10_000,15_000]);
+        expect(seen.filter(x=>x.message==="both deadlines expired")).toHaveLength(2);
+      }finally{exhaustionSpy.mockRestore();}
       // Explicit platform reply to actual Shell audit bypasses classifier.
       const beforeReply=seen.length;
       const reply=msg("reply","继续核查",{rawMeta:{parentId:adapter.sentTexts.length?"om_reply_"+adapter.sentTexts.length:"never"}});
@@ -1013,7 +1079,7 @@ describe("OperatorHost", () => {
       expect(strict.row?.ingestStatus).toBe("ignored_no_mention");
       expect(runs.some(x=>x.source==="om_strict")).toBe(false);
     } finally {release();await host.close();rmSync(base,{recursive:true,force:true});}
-  },20000);
+  },35000);
   test("defaults Operator to inactive on a fresh store, gates IM tools until activated, and supports clean deactivation", async () => {
     let fakeAdapter: FakeFeishuAdapter | undefined;
     const host = new OperatorHost({

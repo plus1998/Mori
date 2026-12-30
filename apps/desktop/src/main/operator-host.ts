@@ -6,7 +6,7 @@ import type { MoriAssistantImMessageMeta,MoriScheduledDelivery } from "../shared
 import { randomUUID, createHash } from "node:crypto";
 import { inboxKey } from "./mori-assistant-inbox";
 import { MoriTopicShareHost, type TopicShareCandidateView } from "./mori-topic-share-host";
-import { classifyJevAttention, classifyJevMessage, type JevSignal, type JevAttentionSignal, type JevUnavailable } from "./mori-jev-classifier";
+import { classifyJevAttention, classifyJevMessage, JEV_ATTENTION_INITIAL_TIMEOUT_MS, JEV_ATTENTION_RETRY_TIMEOUT_MS, type JevSignal, type JevAttentionSignal, type JevUnavailable } from "./mori-jev-classifier";
 import type { TopicAuthority,TopicShareGrant,TopicRecord,TopicReplySubscription } from "../shared/mori-topic";
 import path from "node:path";
 import { matchSubtaskCommand } from "../shared/assistant-subtask";
@@ -5373,7 +5373,7 @@ export class OperatorHost {
           {status:signal.status,cause:signal.cause,latencyMs:Date.now()-started});
         return signal;
       };
-      let signal=await classify(1800);
+      let signal=await classify(mayReview?JEV_ATTENTION_INITIAL_TIMEOUT_MS:1800);
       if(!current()){skipAmbient("ambient_pending","authority_or_recall");return;}
       if(!contextCurrent()){skipAmbient("ambient_pending","context_recalled");return;}
       type Signal=JevSignal|JevAttentionSignal;
@@ -5385,7 +5385,7 @@ export class OperatorHost {
       if(mayReview&&!negative(signal)&&!positive(signal)&&!candidate(signal)&&
         !(signal.status==="unavailable"&&concrete)&&
         (signal.status==="classified"||signal.cause==="timeout"||signal.cause==="invalid_or_transport")){
-        signal=await classify(2400);
+        signal=await classify(JEV_ATTENTION_RETRY_TIMEOUT_MS);
         if(!current()){skipAmbient("ambient_pending","authority_or_recall");return;}
         if(!contextCurrent()){skipAmbient("ambient_pending","context_recalled");return;}
       }
