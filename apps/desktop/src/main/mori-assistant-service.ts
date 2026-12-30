@@ -4544,6 +4544,9 @@ export class MoriAssistantService {
     return view();
   }
 
+  desktopPendingAuthorityKey(pairedWechat?:string):string {
+    return this.desktopAuthorityVersion()+":"+String(pairedWechat??"");
+  }
   private desktopAuthorityVersion(): string {
     const settings=this.settings;
     const version = createHash("sha256").update(JSON.stringify([settings.enabled,settings.projectScopeMode,

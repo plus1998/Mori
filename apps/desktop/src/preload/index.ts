@@ -477,6 +477,11 @@ const api = {
   moriAssistantActOnSidebarTopicItem(assistantId:string,input:import("../shared/assistant-topic-activity").TopicActivityCommand):Promise<void>{
     return ipcRenderer.invoke(MORI.actOnSidebarTopicItem,assistantId,input);
   },
+  onMoriPendingActivityChanged(callback:(event:import("../shared/mori-activity-pending").PendingActivityChanged)=>void):()=>void {
+    const listener=(_event:Electron.IpcRendererEvent,event:import("../shared/mori-activity-pending").PendingActivityChanged)=>callback(event);
+    ipcRenderer.on(MORI.pendingActivityChanged,listener);
+    return ()=>ipcRenderer.off(MORI.pendingActivityChanged,listener);
+  },
   moriAssistantPendingActivityApprovals(assistantId:string):Promise<import("../shared/mori-activity-pending").PendingActivityApprovalSnapshot>{
     return ipcRenderer.invoke(MORI.pendingActivityApprovals,assistantId);
   },

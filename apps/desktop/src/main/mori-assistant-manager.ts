@@ -1,6 +1,7 @@
 import { currentAssistantSettingsInput } from "./mori-retired-settings";
 import { readQueueControl, readQueueEdit, readQueueReorder } from "../shared/mori-queue-control";
 import {listMoriFollowUps,actOnMoriFollowUp} from "./mori-follow-ups";
+import type {PendingActivityChanged,PendingActivityApprovalSnapshot} from "../shared/mori-activity-pending";
 import {loadActivityApprovals,resolveActivityApproval} from "./mori-activity-pending";
 import {validateTopicActivityCommand} from "../shared/assistant-topic-activity";
 import { actOnTopicItem, listTopicActivity, reviseBoundProjectGoal } from "./mori-topic-activity";
@@ -190,6 +191,7 @@ export interface MoriAssistantManagerDeps {
   };
   broadcastAssistantChanged?: (event: AssistantChangedEvent) => void;
   broadcastOperatorChanged?: (assistantId: string) => void;
+  broadcastPendingActivityChanged?: (event:PendingActivityChanged)=>void;
   onTrayStateChanged?: (state: MoriTrayState) => void;
   openTrayChat?: (assistantId: string, historyThreadId?:string) => Promise<void>;
   /** Host platform for tray gating; defaults to `process.platform`. */
@@ -213,6 +215,9 @@ export class MoriAssistantManager {
   private readonly registeredIpcChannels: string[] = [];
   private readyPromise: Promise<void> | undefined;
   private closed = false;
+  private pendingActivityRevision=0;
+  private readonly pendingActivityHashes=new Map<string,{digest:string;revision:number}>();
+  private readonly pendingAuthorityKeys=new Map<string,string>();
   private readonly trayFilePath: string;
   private trayPersisted: MoriTrayPersistedState = defaultMoriTrayPersistedState();
   private trayLoaded = false;
@@ -276,11 +281,21 @@ export class MoriAssistantManager {
     let operatorRef: OperatorHost | undefined;
     const notifyAssistantChanged = () => {
       if (this.closed) return;
+      // Authority changes must invalidate a previous projection immediately;
+      // regular streaming/UI changes continue through the coalesced reader.
+      const inst=this.instances.get(profile.id);
+      if(inst&&this.deps.broadcastPendingActivityChanged&&this.pendingActivityHashes.has(profile.id)&&this.registry.getActiveAssistantId()===profile.id){
+        try{
+          const key=inst.service.desktopPendingAuthorityKey(profile.id===PERSONAL_ASSISTANT_ID?this.personalHost?.wechat.currentTopicPairingKey():undefined);
+          if(this.pendingAuthorityKeys.get(profile.id)!==key)this.publishPendingActivity(profile.id);
+        }catch{this.publishPendingActivity(profile.id);}
+      }
       this.deps.broadcastAssistantChanged?.({ assistantId: profile.id, reason: "assistant" });
       this.scheduleTrayCheck(profile.id);
     };
     const notifyOperatorChanged = () => {
       if (this.closed) return;
+      this.publishPendingActivity(profile.id);
       this.deps.broadcastOperatorChanged?.(profile.id);
       this.deps.broadcastAssistantChanged?.({ assistantId: profile.id, reason: "operator" });
     };
@@ -1636,6 +1651,37 @@ export class MoriAssistantManager {
     this.instances.clear();
   }
 
+  private pendingActivityProjection(id:string):PendingActivityApprovalSnapshot {
+    const inst=this.requireInstance(id);
+    const paired=id===PERSONAL_ASSISTANT_ID?this.personalHost?.wechat.currentTopicPairingKey():undefined;
+    const sidebar=inst.service.desktopTopicSidebar(paired);
+    const pendingTopics={unassigned:[],topics:sidebar.topics.filter(t=>t.open).map(t=>({...t,
+      items:t.items.filter(i=>["decision","review","blocked","reconcile","changes"].includes(i.stage))
+    })).filter(t=>t.items.length)};
+    const snapshot={...loadActivityApprovals(inst.operator,id),pendingTopics};
+    const digest=createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+    let stamp=this.pendingActivityHashes.get(id);
+    if(!stamp||stamp.digest!==digest){stamp={digest,revision:++this.pendingActivityRevision};this.pendingActivityHashes.set(id,stamp);}
+    this.pendingAuthorityKeys.set(id,inst.service.desktopPendingAuthorityKey(paired));
+    return {...snapshot,revision:stamp.revision};
+  }
+  private publishPendingActivity(id:string):void {
+    const emit=this.deps.broadcastPendingActivityChanged;
+    if(!emit||id!==this.registry.getActiveAssistantId()||!this.instances.has(id))return;
+    const before=this.pendingActivityHashes.get(id)?.revision;
+    // No pending view has opened for this assistant, so there is no
+    // previously delivered content to invalidate. Its first IPC reads fresh.
+    if(before===undefined)return;
+    try{
+      const snapshot=this.pendingActivityProjection(id);
+      if(snapshot.revision!==before)emit({assistantId:id,revision:snapshot.revision!,snapshot});
+    }catch{
+      const revision=++this.pendingActivityRevision;
+      this.pendingActivityHashes.set(id,{digest:"unavailable",revision});
+      emit({assistantId:id,revision});
+    }
+  }
+
   private handle(channel: string, listener: (...args: unknown[]) => unknown, ownerDesktopOnly=false): void {
     if (!this.deps.ipcMain) return;
     this.deps.ipcMain.removeHandler(channel);
@@ -1776,7 +1822,7 @@ export class MoriAssistantManager {
     },true);
     this.handle(M.pendingActivityApprovals,(id)=>{
       if(typeof id!=="string"||!id||id!==this.registry.getActiveAssistantId())throw Error("当前助理已改变，请重新打开。");
-      return loadActivityApprovals(this.requireInstance(id).operator,id);
+      return this.pendingActivityProjection(id);
     },true);
     this.handle(M.resolvePendingActivityApproval,async(id,value)=>{
       if(typeof id!=="string"||!id||id!==this.registry.getActiveAssistantId())throw Error("当前助理已改变，请重新打开。");

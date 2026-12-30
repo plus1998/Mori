@@ -83,7 +83,7 @@ function createTestManager(
   adapterHandles: Map<string, MockFeishuAdapterHandle>,
   botIdByAppId: Record<string, { openId: string; name: string }>,
   withProvider = false,
-  ownerDesktop: Pick<import("../src/main/mori-assistant-manager").MoriAssistantManagerDeps, "ipcMain"|"isOwnerDesktopFrame"> = {},
+  ownerDesktop: Pick<import("../src/main/mori-assistant-manager").MoriAssistantManagerDeps, "ipcMain"|"isOwnerDesktopFrame"|"broadcastPendingActivityChanged"> = {},
 ) {
   const convDb = new DatabaseSync(path.join(dataDir, "conversations.sqlite"));
   const conversations = new ConversationStore(convDb);
@@ -2033,4 +2033,62 @@ test("migration keeps task-only legacy records in read-only history instead of t
     expect(restored.messages.map(m=>m.body)).not.toContain("历史助理答复-old-task");
     expect(restored.draft).toBe("原草稿必须保留");
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
+});
+
+test("pending activity projection IPC publishes changed revisions only to the active owner scope, including real approval resolution and revocation",async()=>{
+  const dir=makeTempDir("pending-owner-push-"),owner={owner:true};
+  const handlers=new Map<string,(e:unknown,...args:unknown[])=>unknown>();
+  type Event=import("../src/shared/mori-activity-pending").PendingActivityChanged;
+  type Snapshot=import("../src/shared/mori-activity-pending").PendingActivityApprovalSnapshot;
+  const events:Event[]=[];
+  const {manager}=createTestManager(dir,new Map(),{},false,{isOwnerDesktopFrame:e=>e===owner,
+    ipcMain:{handle:(k,cb)=>handlers.set(k,cb),removeHandler:k=>{handlers.delete(k);}},broadcastPendingActivityChanged:event=>events.push(event)});
+  try{
+    await manager.initialize();
+    const inst=manager.requireInstance(PERSONAL_ASSISTANT_ID),service=inst.service,operator=inst.operator,store=operator.store.topics;
+    const C=(await import("../src/shared/mori-assistant")).MORI_ASSISTANT_CHANNELS,read=handlers.get(C.pendingActivityApprovals)!,resolve=handlers.get(C.resolvePendingActivityApproval)!;
+    const initial=await read(owner,inst.id) as Snapshot;
+    expect(initial.approvals).toHaveLength(0);
+    await expect(Promise.resolve(read({},inst.id))).rejects.toThrow("主窗口");
+    operator.notifyChanged();operator.notifyChanged();expect(events).toHaveLength(0);
+    const now=new Date().toISOString();
+    const seed=(target:typeof inst,title:string)=>target.operator.store.saveMemoryProposal({
+      id:"real-memory",type:"fact",visibilityScope:"owner_only",title,content:"真实待确认内容",importance:.5,pinned:false,
+      proposalKind:"ordinary",reason:"待用户决定",status:"pending_owner",createdAt:now,updatedAt:now});
+    seed(inst,"记忆审批出现");operator.notifyChanged();
+    const added=events.at(-1)!;
+    expect(added).toMatchObject({assistantId:inst.id,snapshot:{approvals:[{kind:"memory",record:{title:"记忆审批出现"}}]}});
+    expect(added.revision).toBeGreaterThan(initial.revision!);
+    const before=events.length;for(let n=0;n<50;n++)operator.notifyChanged();expect(events).toHaveLength(before);
+    const row=added.snapshot!.approvals[0]!;
+    await resolve(owner,inst.id,{kind:"memory",ref:row.ref,token:row.token,action:"reject"});
+    expect(events.at(-1)!.snapshot!.approvals).toHaveLength(0);
+    expect(events.at(-1)!.revision).toBeGreaterThan(added.revision);
+    // Real native scoped result waiting for review, then scope revocation.
+    const threadId="thr_"+crypto.randomUUID();
+    service["deps"].conversations.saveThread({id:threadId,title:"授予的范围",prompt:"",workspacePath:dir,status:"idle",message:"",createdAt:now,updatedAt:now,coreKind:"codex"});
+    service.store.state.sessions.unshift({threadId,title:"授予的范围",createdAt:now});
+    const auth=service.resolveDesktopTopicAuthorityForMigration(threadId)!,topic=store.createTopic({scopeId:auth.scopeId,title:"授权话题",auth});
+    store.bindSession({topicId:topic.id,threadId,auth});
+    const item=operator.store.createTopicWorkItem({topicId:topic.id,title:"权限撤销前待验收",objective:"真实结果",auth,sourceKey:"real-review-source",actionKey:"create"});
+    store.registerExecution({itemId:item.id,topicId:topic.id,executionKey:"receipt",specRevision:1,attempt:"one",auth,execution:{key:"receipt",status:"queued"}});
+    store.recordExecution({itemId:item.id,topicId:topic.id,executionKey:"receipt",specRevision:1,attempt:"one",auth,state:"succeeded",receipt:{status:"completed",result:"真实完成"}});
+    operator.notifyChanged();
+    const granted=events.at(-1)!;
+    expect(granted.snapshot!.pendingTopics!.topics.flatMap(t=>t.items).map(i=>i.title)).toContain("权限撤销前待验收");
+    store.revokeScopePrincipal(auth.scopeId,auth.principalId);operator.notifyChanged();
+    const revoked=events.at(-1)!;
+    expect(revoked.revision).toBeGreaterThan(granted.revision);
+    expect(revoked.snapshot!.pendingTopics!.topics.flatMap(t=>t.items).map(i=>i.title)).not.toContain("权限撤销前待验收");
+    // Inactive assistant changes must not deliver its approval content to current view.
+    const other=await manager.createWorkAssistant({name:"另一个",roleTitle:"隔离"}),otherInst=manager.requireInstance(other.id);
+    manager.registry.setActiveAssistantId(inst.id);const last=events.length;
+    seed(otherInst,"另一助理私有审批");otherInst.operator.notifyChanged();
+    expect(events).toHaveLength(last);
+    await expect(Promise.resolve(read(owner,other.id))).rejects.toThrow("当前助理");
+    manager.registry.setActiveAssistantId(other.id);
+    const otherSnapshot=await read(owner,other.id) as Snapshot;
+    expect(otherSnapshot.approvals[0]).toMatchObject({kind:"memory",record:{title:"另一助理私有审批"}});
+    expect((await read(owner,other.id) as Snapshot).revision).toBe(otherSnapshot.revision);
+  }finally{await manager.close();fs.rmSync(dir,{recursive:true,force:true});}
 });

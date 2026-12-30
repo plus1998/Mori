@@ -275,6 +275,7 @@ export const MORI_ASSISTANT_CHANNELS = {
   actOnFollowUp:"mori-assistant:act-on-follow-up",
   sidebarTopicActivity: "mori-assistant:sidebar-topic-activity",
   actOnSidebarTopicItem: "mori-assistant:act-on-sidebar-topic-item",
+  pendingActivityChanged:"mori-assistant:pending-activity-changed",
   pendingActivityApprovals: "mori-assistant:pending-activity-approvals",
   resolvePendingActivityApproval: "mori-assistant:resolve-pending-activity-approval",
   openTopicSidebarSession: "mori-assistant:open-topic-sidebar-session", // explicit project navigation only

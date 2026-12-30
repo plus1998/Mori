@@ -50,9 +50,69 @@ describe("Mori Activity pending",()=>{
     for(const title of ["已经处理的旧授权","已经发送的旧草稿","已确认旧记忆","已写入旧文档","已送达的摘要","等待别人批准","旧事项验收完毕","仍在正常执行","归档旧决策","private-chat-id","RC-001"])expect(html).not.toContain(title);
   });
   test("empty or unavailable requests never fabricate a decision",()=>{
-    expect(renderToStaticMarkup(<PendingActivityList rows={[]} loading={false} error={false} onSelect={()=>{}} onReload={()=>{}}/>)).toBe("");
+    const settled=renderToStaticMarkup(<PendingActivityList rows={[]} loading={false} error={false} onSelect={()=>{}} onReload={()=>{}}/>);
+    expect(settled).toContain("暂无待处理");
+    expect(settled).not.toContain("正在读取");
+    expect(settled).toContain("待处理");
     const html=renderToStaticMarkup(<PendingActivityList rows={[]} loading={false} error={true} onSelect={()=>{}} onReload={()=>{}}/>);
     expect(html).toContain("暂不可读取");
     expect(html).not.toContain("待授权");
   });
+});
+
+import {PendingActivityReader,type PendingActivityReadState} from "../src/renderer/mori-pending-activity-reader";
+import type {PendingActivityApprovalSnapshot} from "../src/shared/mori-activity-pending";
+const defer=()=>{let resolve!:(data:PendingActivityApprovalSnapshot)=>void,reject!:(reason:unknown)=>void;
+  const promise=new Promise<PendingActivityApprovalSnapshot>((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
+const tick=(ms=0)=>new Promise<void>(r=>setTimeout(r,ms));
+const data=(revision:number,hasApproval=false):PendingActivityApprovalSnapshot=>{
+  const result=projectActivityApprovals("assistant-a",snapshot,[]);
+  return {...result,revision,approvals:hasApproval?result.approvals.slice(0,1):[],pendingTopics:{unassigned:[],topics:[]}};
+};
+const rendered=(s:PendingActivityReadState)=>renderToStaticMarkup(<PendingActivityList rows={buildActivityPendingRows(s.snapshot,undefined,s.snapshot?.pendingTopics)}
+  loading={s.loading} error={s.error} onSelect={()=>{}} onReload={()=>{}}/>);
+test("pending reader settles on ordinary event bursts, retains last projection during refresh, and honors revision-fenced push",async()=>{
+  const reads:Array<ReturnType<typeof defer>>=[],states:PendingActivityReadState[]=[];
+  const reader=new PendingActivityReader("assistant-a",()=>{const d=defer();reads.push(d);return d.promise;},s=>states.push(s),2,100);
+  try{
+    const start=reader.refresh();await tick();
+    for(let n=0;n<100;n++)reader.schedule();
+    expect(reads).toHaveLength(1);
+    reads[0]!.resolve(data(1));await start;
+    expect(rendered(states.at(-1)!)).toContain("暂无待处理");
+    await tick(5);expect(reads).toHaveLength(2);
+    // Repeated notifications must not flash the settled empty state.
+    expect(states).toHaveLength(1);
+    reader.push({assistantId:"assistant-a",revision:2,snapshot:data(2,true)});
+    expect(rendered(states.at(-1)!)).toContain("核对当前订单");
+    // A foreign assistant cannot replace the visible projection.
+    reader.push({assistantId:"assistant-b",revision:99,snapshot:data(99)});
+    expect(rendered(states.at(-1)!)).toContain("核对当前订单");
+    // Real approval completion or permission revocation is authoritative
+    // even while an earlier request is waiting to return the previous row.
+    reader.push({assistantId:"assistant-a",revision:3,snapshot:data(3)});
+    expect(rendered(states.at(-1)!)).toContain("暂无待处理");
+    reads[1]!.resolve(data(2,true));await tick();
+    expect(rendered(states.at(-1)!)).not.toContain("核对当前订单");
+    expect(states.every(s=>!s.loading)).toBe(true);
+    // A revocation/error tombstone cannot be replaced by a prior response.
+    const wait=reader.refresh();await tick();
+    reader.push({assistantId:"assistant-a",revision:4});
+    reads.at(-1)!.resolve(data(3,true));await wait;
+    expect(rendered(states.at(-1)!)).toContain("暂不可读取");
+    expect(rendered(states.at(-1)!)).not.toContain("核对当前订单");
+  }finally{reader.dispose();}
+});
+test("pending reader cannot repopulate a switched assistant; unavailable is not an empty approval",async()=>{
+  const old=defer(),newer=defer(),states:PendingActivityReadState[]=[];
+  const a=new PendingActivityReader("assistant-a",()=>old.promise,s=>states.push(s),1,100);
+  const first=a.refresh();await tick();a.dispose();
+  const b=new PendingActivityReader("assistant-b",()=>newer.promise,s=>states.push(s),1,100);
+  const second=b.refresh();newer.resolve(data(8));await second;
+  old.resolve(data(100,true));await first;
+  expect(states).toHaveLength(1);expect(rendered(states[0]!)).toContain("暂无待处理");
+  expect(rendered(states[0]!)).not.toContain("核对当前订单");b.dispose();
+  const timed=new PendingActivityReader("assistant-c",()=>new Promise(()=>{}),s=>states.push(s),1,5);
+  await timed.refresh();expect(rendered(states.at(-1)!)).toContain("暂不可读取");
+  expect(rendered(states.at(-1)!)).not.toContain("暂无待处理");timed.dispose();
 });

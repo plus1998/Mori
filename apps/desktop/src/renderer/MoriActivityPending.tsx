@@ -7,6 +7,7 @@ import type { PendingActivityApproval,PendingActivityApprovalCommand,PendingActi
 import { SettingsButton,SettingsInput,SettingsSelect,SettingsTextarea } from "./components/SettingsControls";
 import { moriOperatorUiText as ui } from "./mori-ui-copy";
 import { stageText } from "./AssistantTopicActivity";
+import {initialPendingActivityRead,PendingActivityReader} from "./mori-pending-activity-reader";
 import "./mori-activity-pending.css";
 
 type TopicPending={topicId:string;itemId:string;threadId?:string;topicTitle:string;title:string;stage:TopicActivityStage;platform?:string};
@@ -62,7 +63,6 @@ export function buildActivityPendingRows(snapshot:PendingActivityApprovalSnapsho
 export function PendingActivityList({rows,loading,error,onSelect,onReload}:{
   rows:PendingRow[];loading:boolean;error:boolean;onSelect:(row:PendingRow)=>void;onReload:()=>void;
 }){
-  if(!rows.length&&!loading&&!error)return null;
   return <section className="mori-activity-pending" aria-label={ui("待处理")}>
     <header className="mori-activity-pending-head">
       <Inbox size={15} aria-hidden/><strong>{ui("待处理")}</strong>{rows.length>0&&<span className="mori-activity-pending-count">{rows.length}</span>}
@@ -85,6 +85,7 @@ export function PendingActivityList({rows,loading,error,onSelect,onReload}:{
       })}
     </ul>
     {loading&&!rows.length&&<p role="status" className="mori-activity-pending-note">{ui("正在读取待处理事项…")}</p>}
+    {!loading&&!error&&!rows.length&&<p className="mori-activity-pending-note">{ui("暂无待处理")}</p>}
   </section>;
 }
 const actualResult:Record<PendingActivityApprovalResult["state"],string>={
@@ -317,30 +318,32 @@ export function MoriActivityPending(props:MoriActivityPendingProps){
   return <ActivityPendingScope key={props.assistantId} {...props}/>;
 }
 function ActivityPendingScope({assistantId,pendingInput,view,onOpenPrimaryPending}:MoriActivityPendingProps){
-  const [snapshot,setSnapshot]=useState<PendingActivityApprovalSnapshot>();
-  const [loading,setLoading]=useState(true),[error,setError]=useState(false);
+  const [{snapshot,loading,error},setReadState]=useState(initialPendingActivityRead);
+  const reader=useRef<PendingActivityReader>(undefined);
   const [selected,setSelected]=useState<Exclude<PendingRow,{kind:"primary"}>>();
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
-  const request=useRef(0),live=useRef(true),inflight=useRef(false);
-  const reload=useCallback(async()=>{
-    const seq=++request.current;setLoading(true);
-    try{
-      if(!window.eco)throw Error("unavailable");
-      const data=await window.eco.moriAssistantPendingActivityApprovals(assistantId);
-      if(live.current&&seq===request.current){setSnapshot(data);setError(false);}
-    }catch{if(live.current&&seq===request.current){setSnapshot(undefined);setError(true);}}
-    finally{if(live.current&&seq===request.current)setLoading(false);}
-  },[assistantId]);
+  const live=useRef(true),inflight=useRef(false);
+  const reload=useCallback(()=>reader.current?.refresh()??Promise.resolve(),[]);
   useEffect(()=>{
-    live.current=true;let timer:number|undefined;
-    const queue=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>void reload(),180);};
-    void reload();
-    const off=window.eco?.onMoriOperatorChanged?.(id=>{if(!id||id===assistantId)queue();});
+    live.current=true;
+    const api=window.eco;
+    if(!api){setReadState({loading:false,error:true});return;}
+    const instance=new PendingActivityReader(assistantId,()=>api.moriAssistantPendingActivityApprovals(assistantId),setReadState);
+    reader.current=instance;
+    const queue=()=>instance.schedule();
+    // Subscribe before initial read: revocation/completion can beat its IPC reply.
+    const offPush=api.onMoriPendingActivityChanged?.(event=>instance.push(event));
+    const off=api.onMoriOperatorChanged?.(id=>{if(!id||id===assistantId)queue();});
+    const offA=api.onMoriAssistantsChanged?.(e=>{if(e.assistantId===assistantId&&e.reason!=="operator")queue();});
     window.addEventListener("focus",queue);
-    return()=>{live.current=false;++request.current;window.clearTimeout(timer);off?.();window.removeEventListener("focus",queue);};
-  },[assistantId,reload]);
+    void instance.refresh();
+    return()=>{live.current=false;instance.dispose();reader.current=undefined;offPush?.();off?.();offA?.();window.removeEventListener("focus",queue);};
+  },[assistantId]);
   const initialSnapshot=useRef<PendingActivityApprovalSnapshot|undefined>(undefined);
-  const rows=buildActivityPendingRows(snapshot,pendingInput,view);
+  // Once mounted, only the reader's freshly scoped projection can surface
+  // non-primary pending topics. A failed/revoked read cannot fall back to a
+  // previous Sidebar view containing former authority.
+  const rows=buildActivityPendingRows(snapshot,pendingInput,snapshot?.pendingTopics??(snapshot?view:undefined));
   const choose=(row:PendingRow)=>{
     if(row.kind==="primary"){onOpenPrimaryPending();return;}
     initialSnapshot.current=row.kind==="approval"?snapshot:undefined;setNotice("");setSelected(row);
@@ -359,12 +362,21 @@ function ActivityPendingScope({assistantId,pendingInput,view,onOpenPrimaryPendin
   };
   const selectedApproval=selected?.kind==="approval"?selected.entry:undefined;
   const stale=Boolean(selectedApproval&&!snapshot?.approvals.some(r=>r.kind===selectedApproval.kind&&r.ref===selectedApproval.ref&&r.token===selectedApproval.token));
+  const selectedTopic=selected?.kind==="topic"?selected.topic:undefined;
+  const staleTopic=!!selectedTopic&&!rows.some(r=>r.kind==="topic"&&r.key===selected?.key&&r.topic.threadId===selectedTopic.threadId&&r.topic.platform===selectedTopic.platform);
+  useEffect(()=>{
+    if(stale||error)initialSnapshot.current=undefined;
+    // A live authority update can remove the exact Topic before its
+    // in-flight action returns; the unmounted child cannot clear busy.
+    if(staleTopic)setBusy(false);
+  },[stale,staleTopic,error]);
   return <>
     <PendingActivityList rows={rows} loading={loading} error={error} onSelect={choose} onReload={()=>void reload()}/>
-    {selected&&<PendingDialog title={selected.title} busy={busy} onClose={close}>
-      {selected.kind==="approval"&&initialSnapshot.current&&<ApprovalContent key={selected.key+selected.entry.token}
+    {selected&&<PendingDialog title={stale||staleTopic?ui("待处理"):selected.title} busy={busy} onClose={close}>
+      {selected.kind==="approval"&&!stale&&!error&&initialSnapshot.current&&<ApprovalContent key={selected.key+selected.entry.token}
         entry={selected.entry} snapshot={initialSnapshot.current} stale={stale||error} busy={busy} notice={notice} onSubmit={action}/>}
-      {selected.kind==="topic"&&<TopicPendingContent assistantId={assistantId} row={selected.topic} busy={busy} onBusyChange={setBusy}/>}
+      {selected.kind==="topic"&&!staleTopic&&!error&&<TopicPendingContent assistantId={assistantId} row={selected.topic} busy={busy} onBusyChange={setBusy}/>}
+      {(stale||staleTopic||error)&&<p role="status" className="mori-pending-warning">{ui(notice||"原记录或权限已改变，请重新查看。")}</p>}
     </PendingDialog>}
   </>;
 }

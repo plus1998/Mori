@@ -13521,6 +13521,12 @@ async function registerIpcHandlers(): Promise<void> {
         }
       }
     },
+    // Approval content belongs exclusively to the authenticated owner main
+    // window, unlike the generic changed notification sent to tray windows.
+    broadcastPendingActivityChanged: (event) => {
+      const win=getMainWindow();
+      if(win&&!win.isDestroyed())win.webContents.send(MORI_ASSISTANT_CHANNELS.pendingActivityChanged,event);
+    },
     broadcastOperatorChanged: (assistantId) => {
       for (const win of BrowserWindow.getAllWindows()) {
         if (!win.isDestroyed()) {
