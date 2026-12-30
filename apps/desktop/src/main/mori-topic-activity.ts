@@ -7,6 +7,7 @@ import type {
   TopicActivityItem,
   TopicActivityStage,
   TopicActivityView,
+  TopicSidebarAttention,
 } from "../shared/assistant-topic-activity";
 import { validateTopicActivityCommand } from "../shared/assistant-topic-activity";
 import type { OperatorStore } from "./operator-store";
@@ -18,6 +19,16 @@ interface ActivityRuntime {
   controlWorkItem(command: TopicActivityCommand,allowSidebar?:boolean): Promise<unknown>;
 }
 
+/** Positive evidence only: ordinary native success requires the assistant's
+ * business review, not a user's approval. Blocked/unknown/changes are progress
+ * until the assistant actually requests an authorized human decision. */
+export function workActivityOwnerAttention(stage:TopicActivityStage,runtime:TopicActivityRuntimeFacts):TopicSidebarAttention|undefined{
+  if(stage==="decision"&&runtime.decision?.token&&runtime.decision.prompt.trim()&&
+    runtime.actions.some(a=>["answer","approve","reject"].includes(a)))
+    return {kind:"decision",prompt:runtime.decision.prompt};
+  if(stage==="user_review"&&runtime.ownerReview?.token&&runtime.ownerReview.prompt.trim()&&runtime.actions.includes("review"))
+    return {kind:"review",prompt:runtime.ownerReview.prompt};
+}
 export function workActivityStage(
   item: TopicWorkItem,
   facts: readonly TopicExecutionState[],
@@ -25,19 +36,20 @@ export function workActivityStage(
 ): TopicActivityStage {
   if (item.businessState === "legacy_closed") return "historical";
   if (runtime.stopPending) return "stopping";
-  if (runtime.decision) return "decision";
   if (item.businessState === "accepted") return "done";
   if (item.businessState === "cancelled") return "stopped";
   if (facts.includes("unknown") || runtime.inputStatus === "unknown") return "reconcile";
-  if (item.status === "waiting_owner") return "decision";
+  if (workActivityOwnerAttention("decision",runtime)) return "decision";
   if (facts.some((e) => e === "failed" || e === "blocked" || e === "interrupted")) return "blocked";
   if (facts.includes("running")) return "running";
   if (facts.includes("queued")) return "queued";
+  if (item.businessState === "awaiting_review" && workActivityOwnerAttention("user_review",runtime)) return "user_review";
   if (item.businessState === "awaiting_review" || facts.includes("succeeded")) return "review";
   if (item.businessState === "changes_requested") return "changes";
   if (facts.length && facts.every((e) => e === "cancelled")) return "stopped";
-  if (item.status === "waiting_others" || item.status === "snoozed") return "blocked";
-  // The business record existing proves receipt, not execution; idle/legacy done is not acceptance.
+  // An old waiting-owner status alone may be a stale worker receipt with no
+  // current native question or owner handoff. Do not invent a question.
+  if (["waiting_owner","waiting_others","snoozed"].includes(item.status)) return "blocked";
   return "received";
 }
 
@@ -85,7 +97,7 @@ function activityItem(
     revision: item.revision,
     specRevision: item.specRevision,
     stage,
-    actions: [...new Set(runtime.actions)],
+    actions: [...new Set(runtime.actions)].filter(a=>a!=="review"||stage==="user_review"),
     ...(summary ? { progress: natural(summary) } : {}),
     ...(runtime.result ? { result: natural(runtime.result) } : {}),
     ...(runtime.files?.length ? { files: runtime.files } : {}),
@@ -98,6 +110,7 @@ function activityItem(
           },
         }
       : {}),
+    ...(stage==="user_review"&&runtime.ownerReview ? { ownerReview:{...runtime.ownerReview,prompt:natural(runtime.ownerReview.prompt)} } : {}),
     ...(runtime.inputStatus ? { inputStatus: runtime.inputStatus } : {}),
     ...(detail?.item.nextFollowUpAt ? { nextFollowUpAt: detail.item.nextFollowUpAt } : {}),
     timeline: (detail?.logs ?? [])
@@ -173,7 +186,7 @@ export function listTopicActivity(
             if(!row.moveTargets.length)row.actions=row.actions.filter(a=>a!=="move");
           }
           if(!row.actions.includes("move"))delete row.moveTargets;
-          if(!row.actions.length)delete row.decision;
+          if(!row.actions.length){delete row.decision;delete row.ownerReview;}
         }
         return row;
       }),
@@ -231,6 +244,8 @@ export async function actOnTopicItem(
   }
   const runtime = service.getDesktopWorkItemControls(command.threadId, command.topicId, command.itemId,allowSidebar);
   if (!runtime.actions.includes(command.action)) throw new Error("事项状态已改变，请查看最新进度。");
+  if(command.action==="review"&&(!runtime.ownerReview||runtime.ownerReview.token!==command.decisionToken))
+    throw new Error("没有原用户验收请求或验收内容已改变。");
   if (
     ["approve", "reject", "answer"].includes(command.action) &&
     runtime.decision?.token !== command.decisionToken

@@ -2348,6 +2348,89 @@ export class MoriTopicStore {
         );
     });
   }
+  /** Explicit human review is an ordinary durable scoped action, not a
+   * synonym for awaiting_review. Never revive it for another goal/effect. */
+  private ownerReviewBinding(itemId:string,topicId:string,auth:TopicAuthority,allowInFlight=false){
+    try{
+      const scope=this.getScope(auth.scopeId);
+      if(!auth.isOwner||scope?.platform!=="desktop"||scope.chatType!=="local"||!this.canReadWorkItemEvidence(itemId,topicId,auth))return;
+      const item=this.workRow(itemId,topicId,auth);
+      const row=this.row(`SELECT * FROM assistant_message_bindings WHERE scope_id=? AND topic_id=? AND item_id=?
+        AND principal_id=? AND authority_version=? AND context_fingerprint=? AND expected_spec_revision=?
+        AND intent='request_owner_review' AND status='committed' ORDER BY rowid DESC LIMIT 1`,
+        auth.scopeId,topicId,itemId,auth.principalId,auth.authorityVersion,auth.contextFingerprint,item.spec_revision);
+      if(!row?.receipt_json)return;
+      const receipt=JSON.parse(row.receipt_json) as {prompt:string;evidenceHash?:string;deferred?:{executionKey:string;actionId:string};settled?:boolean};
+      if(receipt.settled)return;
+      const facts=this.readExecutionFacts(itemId,topicId,auth).filter(f=>f.specRevision===item.spec_revision&&!f.superseded)
+        .sort((a,b)=>a.executionKey.localeCompare(b.executionKey));
+      const ready=item.topic_business_state==="awaiting_review"&&facts.some(f=>f.state==="succeeded")&&
+        facts.every(f=>["succeeded","cancelled"].includes(f.state));
+      const fingerprint=canonicalHash(facts);
+      if(receipt.deferred){
+        const direct=this.row("SELECT * FROM assistant_message_bindings WHERE id=? AND scope_id=? AND topic_id=? AND item_id=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND expected_spec_revision=? AND intent='direct_completion'",
+          receipt.deferred.actionId,auth.scopeId,topicId,itemId,auth.principalId,auth.authorityVersion,auth.contextFingerprint,item.spec_revision);
+        if(facts.length!==1||facts[0]?.executionKey!==receipt.deferred.executionKey)return;
+        if(allowInFlight&&direct?.status==="prepared"&&facts[0]?.state==="running"&&item.topic_business_state==="open")
+          return {token:"",prompt:receipt.prompt,requestId:row.id as string,ready:false};
+        if(!ready||direct?.status!=="committed")return;
+      }else if(!ready||receipt.evidenceHash!==fingerprint)return;
+      // Even a same-spec replacement result cannot use the previous owner's token.
+      return {token:hash([row.id,auth.scopeId,auth.principalId,auth.authorityVersion,auth.contextFingerprint,item.spec_revision,fingerprint]),
+        prompt:receipt.prompt,requestId:row.id as string,ready:true};
+    }catch{return;}
+  }
+  readOwnerReview(itemId:string,topicId:string,auth:TopicAuthority):{token:string;prompt:string}|undefined{
+    const request=this.ownerReviewBinding(itemId,topicId,auth);
+    return request?.ready?{token:request.token,prompt:request.prompt}:undefined;
+  }
+  hasPendingOwnerReview(itemId:string,topicId:string,auth:TopicAuthority):boolean {
+    return !!this.ownerReviewBinding(itemId,topicId,auth,true);
+  }
+  requestOwnerReview(input:{itemId:string;topicId:string;expectedRevision:number;expectedSpecRevision:number;auth:TopicAuthority;
+    prompt:string;sourceKey:string;actionKey:string;deferred?:{executionKey:string;actionId:string}}):{state:"requested"|"awaiting_native_final";prompt:string}{
+    return this.transaction(()=>{
+      const scope=this.getScope(input.auth.scopeId),item=this.workRow(input.itemId,input.topicId,input.auth);
+      assert(input.auth.isOwner&&scope?.platform==="desktop"&&scope.chatType==="local"&&this.canReadWorkItemEvidence(input.itemId,input.topicId,input.auth),
+        "仅原桌面主人可请求人工验收；原飞书或微信请使用原会话的明确问题。");
+      const prompt=input.prompt.trim();
+      assert(prompt.length>0&&prompt.length<=2000,"请说明用户具体需要验收的内容。");
+      const action=this.commitAction({scopeId:input.auth.scopeId,topicId:input.topicId,itemId:input.itemId,sourceKey:input.sourceKey,actionKey:input.actionKey,
+        intent:"request_owner_review",targetRef:input.itemId,payload:{prompt,expectedRevision:input.expectedRevision,deferred:input.deferred??null},expectedSpecRevision:input.expectedSpecRevision,auth:input.auth});
+      const existing=this.ownerReviewBinding(input.itemId,input.topicId,input.auth,true);
+      if(action.status==="committed"){
+        assert(existing?.requestId===action.id,"原人工验收已处理或证据改变。");
+        return {state:existing.ready?"requested":"awaiting_native_final",prompt:existing.prompt};
+      }
+      assert(action.status==="prepared"&&!existing&&item.revision===input.expectedRevision&&item.spec_revision===input.expectedSpecRevision,"事项、现有人工请求或目标版本已改变。");
+      const facts=this.readExecutionFacts(input.itemId,input.topicId,input.auth).filter(f=>f.specRevision===item.spec_revision&&!f.superseded).sort((a,b)=>a.executionKey.localeCompare(b.executionKey));
+      let receipt:{prompt:string;evidenceHash?:string;deferred?:{executionKey:string;actionId:string}};
+      if(input.deferred){
+        const d=this.row("SELECT * FROM assistant_message_bindings WHERE id=? AND scope_id=? AND topic_id=? AND item_id=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND expected_spec_revision=? AND intent='direct_completion' AND status='prepared'",
+          input.deferred.actionId,input.auth.scopeId,input.topicId,input.itemId,input.auth.principalId,input.auth.authorityVersion,input.auth.contextFingerprint,item.spec_revision);
+        assert(d&&item.topic_business_state==="open"&&facts.length===1&&facts[0]?.executionKey===input.deferred.executionKey&&facts[0]?.state==="running","原生完成证据尚未准备好，不能请求人工验收。");
+        receipt={prompt,deferred:input.deferred};
+      }else{
+        assert(item.topic_business_state==="awaiting_review"&&facts.some(f=>f.state==="succeeded")&&facts.every(f=>["succeeded","cancelled"].includes(f.state)),
+          "原执行未真实完成，不能请求人工验收。");
+        receipt={prompt,evidenceHash:canonicalHash(facts)};
+      }
+      this.run("UPDATE assistant_work_items SET revision=revision+1,updated_at=? WHERE id=?",stamp(),input.itemId);
+      this.settleAction(action.id,"committed",receipt);
+      return {state:input.deferred?"awaiting_native_final":"requested",prompt};
+    });
+  }
+  confirmOwnerReview(input:{itemId:string;topicId:string;expectedRevision:number;expectedSpecRevision:number;token:string;auth:TopicAuthority;sourceKey:string;actionKey:string}):TopicWorkItem{
+    return this.transaction(()=>{
+      const item=this.workRow(input.itemId,input.topicId,input.auth);
+      const request=this.ownerReviewBinding(input.itemId,input.topicId,input.auth);
+      assert(request?.ready&&request.token===input.token&&item.revision===input.expectedRevision&&item.spec_revision===input.expectedSpecRevision,
+        "原人工验收请求、权限或结果已改变。");
+      const evidence=this.readExecutionFacts(input.itemId,input.topicId,input.auth).filter(f=>f.specRevision===input.expectedSpecRevision&&!f.superseded&&f.state==="succeeded");
+      return this.reviewWorkItem({...input,ownerConfirmationToken:input.token,state:"accepted",evidence:{humanReview:true,requestId:request.requestId,prompt:request.prompt,
+        executions:evidence.map(f=>({executionKey:f.executionKey,attempt:f.attempt,receipt:f.receipt}))}});
+    });
+  }
   reviewWorkItem(input: {
     itemId: string;
     topicId: string;
@@ -2355,6 +2438,8 @@ export class MoriTopicStore {
     state: "accepted" | "changes_requested" | "cancelled";
     evidence: unknown;
     auth: TopicAuthority;
+    /** Supplied only by confirmOwnerReview after exact owner action. */
+    ownerConfirmationToken?:string;
     sourceKey?: string;
     actionKey?: string;
   }): TopicWorkItem {
@@ -2389,6 +2474,8 @@ export class MoriTopicStore {
         input.itemId,
       );
       if (input.state === "accepted") {
+        const explicit=this.ownerReviewBinding(input.itemId,input.topicId,input.auth,true);
+        assert(!explicit||(explicit.ready&&input.ownerConfirmationToken===explicit.token),"明确的人工验收仍待原用户确认，请勿代为批准。");
         assert(
           executions.length > 0 &&
             executions.some(
@@ -2423,6 +2510,9 @@ export class MoriTopicStore {
         now,
         input.itemId,
       );
+      this.run(`UPDATE assistant_message_bindings SET receipt_json=json_set(receipt_json,'$.settled',json('true')),updated_at=?
+        WHERE scope_id=? AND topic_id=? AND item_id=? AND expected_spec_revision=? AND intent='request_owner_review' AND status='committed'`,
+        now,input.auth.scopeId,input.topicId,input.itemId,r.spec_revision);
       if (action)
         this.settleAction(action.id, "committed", { state: input.state, specRevision: r.spec_revision });
       return this.mapWork(this.workRow(input.itemId, input.topicId, input.auth));

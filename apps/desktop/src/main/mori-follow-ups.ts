@@ -11,7 +11,7 @@ function topicStatus(stage:TopicActivityStage,hasFuture:boolean,closed:boolean,n
   if(stage==="reconcile")return "待核对";
   if(closed)return stage==="stopped"?"已停止":stage==="historical"?"历史已关闭":"已完成";
   if(stage==="running"||stage==="stopping")return (stage==="stopping"?"正在确认停止":"执行中")+(hasFuture?"":" · 无后续安排");
-  if(stage==="decision"||stage==="review")return stage==="decision"?"待确认":"待验收";
+  if(stage==="decision"||stage==="review"||stage==="user_review")return stage==="decision"?"待确认":stage==="review"?"助理验收中":"待你验收";
   if(hasFuture)return Date.parse(nextAt!)<=Date.now()?"已到期待跟进":"等待下次跟进";
   return "暂无后续安排";
 }
@@ -42,7 +42,7 @@ function collect(service:MoriAssistantService,operator:OperatorHost,pairedWechat
       const ongoing=!closed&&!!item.nextFollowUpAt;
       const editable=platform==="desktop"&&t.open&&!!session&&session.state==="current"&&
         !!service.getDesktopTopicAuthority(session.threadId,true)&&projected.stage!=="historical";
-      const active=ongoing&&["running","stopping","decision","review","reconcile"].includes(projected.stage);
+      const active=ongoing&&["running","stopping","decision","review","user_review","reconcile"].includes(projected.stage);
       result.push({auth,source:item,row:{kind:"topic",id:item.id,title:trim(item.title,"跟进事项"),sourceTitle:trim(t.title,"原话题"),platform,
         stage:projected.stage,status:topicStatus(projected.stage,ongoing,closed,item.nextFollowUpAt),
         group:active?"active":ongoing?"waiting":"history",revision:item.revision,specRevision:item.specRevision,

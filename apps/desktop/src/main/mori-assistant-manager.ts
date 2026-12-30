@@ -1656,7 +1656,7 @@ export class MoriAssistantManager {
     const paired=id===PERSONAL_ASSISTANT_ID?this.personalHost?.wechat.currentTopicPairingKey():undefined;
     const sidebar=inst.service.desktopTopicSidebar(paired);
     const pendingTopics={unassigned:[],topics:sidebar.topics.filter(t=>t.open).map(t=>({...t,
-      items:t.items.filter(i=>["decision","review","blocked","reconcile","changes"].includes(i.stage))
+      items:t.items.filter(i=>!!i.attention&&(i.attention.kind==="decision"?i.stage==="decision":i.stage==="user_review"))
     })).filter(t=>t.items.length)};
     const snapshot={...loadActivityApprovals(inst.operator,id),pendingTopics};
     const digest=createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");

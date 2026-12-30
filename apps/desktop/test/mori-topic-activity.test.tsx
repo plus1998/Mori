@@ -136,8 +136,12 @@ test("T17 真实目录/执行回执和验收分开；UI 文本不泄露原生标
       receipt: { confirmed: true },
       auth: f.auth,
     });
+    // A leftover generic review action from an old runtime cannot become
+    // human authority without an exact explicit handoff.
+    f.runtime.set(a.id,{actions:["review"],progress:"真实执行完成"});
     v = listTopicActivity(f.store, f.service, f.threadId);
     expect(v.topics[0]?.items.find((w) => w.id === a.id)?.stage).toBe("review");
+    expect(v.topics[0]?.items.find((w) => w.id === a.id)?.actions).not.toContain("review");
     const html = renderLocalized(
       <TopicActivityPanel view={v} submit={async () => {}} open onToggle={() => {}} />,
       "zh-CN",
@@ -149,7 +153,7 @@ test("T17 真实目录/执行回执和验收分开；UI 文本不泄露原生标
       "确认预算",
       "附件版本二",
       "待确认",
-      "待验收",
+      "助理验收中",
       "已收到",
       "拒绝此次操作",
     ])

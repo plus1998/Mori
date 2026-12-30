@@ -24,12 +24,14 @@ const shares=[{...shareBase,state:"ready"},{...shareBase,candidateId:"share-clos
   {...shareBase,candidateId:"share-unknown",itemName:"待核对分享",state:"unknown"}] as TopicShareCandidate[];
 const view:TopicSidebarView={unassigned:[],topics:[{id:"topic-visible",title:"项目事项",updatedAt:now,open:true,
   sessions:[{threadId:"native-local",title:"原对话",kind:"conversation",state:"current"}],
-  items:[{id:"i-decision",title:"真实待决策事项",stage:"decision"},{id:"i-review",title:"待验收结果",stage:"review"},
+  items:[{id:"i-decision",title:"真实待决策事项",stage:"decision",attention:{kind:"decision",prompt:"请选择行程日期"}},{id:"i-review",title:"助理验收中的内部结果",stage:"review"},
+    {id:"i-owner-review",title:"需要本人确认设计稿",stage:"user_review",attention:{kind:"review",prompt:"请确认设计稿的文字布局"}},
+    {id:"i-stale",title:"旧状态无实际问题",stage:"decision"},{id:"i-blocked",title:"内部阻塞",stage:"blocked"},{id:"i-changes",title:"内部需修订",stage:"changes"},
     {id:"i-unknown",title:"原执行待核对",stage:"reconcile"},{id:"i-done",title:"旧事项验收完毕",stage:"done"},
     {id:"i-run",title:"仍在正常执行",stage:"running"}]},
   {id:"topic-archived",title:"已归档话题",updatedAt:now,open:false,sessions:[],items:[{id:"i-old",title:"归档旧决策",stage:"decision"}]},
   {id:"external",title:"原飞书话题",updatedAt:now,open:true,sessions:[{threadId:"native-im",title:"原群",kind:"conversation",platform:"feishu",state:"current"}],
-    items:[{id:"i-external",title:"原群待处理",stage:"decision"}]}]};
+    items:[{id:"i-external",title:"原群待处理",stage:"decision",attention:{kind:"decision",prompt:"需本人在原群批准"}}]}]};
 describe("Mori Activity pending",()=>{
   test("actual unresolved approvals and decisions first; hidden completed records and unknown are not approvals",()=>{
     const pending=projectActivityApprovals("assistant-a",snapshot,shares);
@@ -42,12 +44,15 @@ describe("Mori Activity pending",()=>{
     expect(rows[0]).toMatchObject({kind:"primary",label:"待授权"});
     expect(rows.find(r=>r.title==="真实待决策事项")).toMatchObject({kind:"topic",label:"待确认",topic:{threadId:"native-local"}});
     expect(rows.find(r=>r.title==="原群待处理")).toMatchObject({kind:"topic",topic:{platform:"feishu"}});
-    expect(rows.find(r=>r.title==="原执行待核对")).toMatchObject({label:"待核对"});
+    expect(rows.find(r=>r.title==="原执行待核对")).toBeUndefined();
+    expect(rows.find(r=>r.title==="助理验收中的内部结果")).toBeUndefined();
+    expect(rows.find(r=>r.title==="需要本人确认设计稿")).toMatchObject({label:"待你验收",hint:"请确认设计稿的文字布局 · 项目事项"});
     const html=renderToStaticMarkup(<PendingActivityList rows={rows} loading={false} error={false} onSelect={()=>{}} onReload={()=>{}}/>);
     expect(html.indexOf("主对话需要授权")).toBeLessThan(html.indexOf("核对当前订单"));
+    expect(html).toContain("待你验收");expect(html).toContain("请确认设计稿的文字布局");
     expect(html).toContain("待审核回复");
     expect(html).toContain("待核对回执");
-    for(const title of ["已经处理的旧授权","已经发送的旧草稿","已确认旧记忆","已写入旧文档","已送达的摘要","等待别人批准","旧事项验收完毕","仍在正常执行","归档旧决策","private-chat-id","RC-001"])expect(html).not.toContain(title);
+    for(const title of ["助理验收中的内部结果","原执行待核对","旧状态无实际问题","内部阻塞","内部需修订","已经处理的旧授权","已经发送的旧草稿","已确认旧记忆","已写入旧文档","已送达的摘要","等待别人批准","旧事项验收完毕","仍在正常执行","归档旧决策","private-chat-id","RC-001"])expect(html).not.toContain(title);
   });
   test("empty or unavailable requests never fabricate a decision",()=>{
     const settled=renderToStaticMarkup(<PendingActivityList rows={[]} loading={false} error={false} onSelect={()=>{}} onReload={()=>{}}/>);

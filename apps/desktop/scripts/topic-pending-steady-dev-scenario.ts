@@ -124,7 +124,17 @@ export async function runPendingSteadyScenario(page:Page,root:string,fixture:Pen
     }finally{db.close();}
   }
   await changed(1);
-  await pending.getByRole("button",{name:/待验收：撤权前实际验收/}).click();
+  await empty(); // The native result alone is not a request for user action.
+  {
+    const {db,store}=openFixtureStore(fixture.sqlite);
+    try{
+      const current=store.topics.getCurrentWorkItem(fixture.itemId,fixture.auth)!;
+      store.topics.requestOwnerReview({itemId:fixture.itemId,topicId:fixture.topicId,expectedRevision:current.revision,expectedSpecRevision:current.specRevision,
+        auth:fixture.auth,prompt:"请本人明确核对合成执行结果",sourceKey:"explicit-owner-review",actionKey:"request"});
+    }finally{db.close();}
+  }
+  await changed(1);
+  await pending.getByRole("button",{name:/待你验收：撤权前实际验收/}).click();
   await expect(dialog.getByText("合成执行证据",{exact:true})).toBeVisible();
   {
     const {db,store}=openFixtureStore(fixture.sqlite);

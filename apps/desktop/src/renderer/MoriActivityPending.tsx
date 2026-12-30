@@ -10,12 +10,12 @@ import { stageText } from "./AssistantTopicActivity";
 import {initialPendingActivityRead,PendingActivityReader} from "./mori-pending-activity-reader";
 import "./mori-activity-pending.css";
 
-type TopicPending={topicId:string;itemId:string;threadId?:string;topicTitle:string;title:string;stage:TopicActivityStage;platform?:string};
+type TopicPending={topicId:string;itemId:string;threadId?:string;topicTitle:string;title:string;stage:TopicActivityStage;platform?:string;prompt?:string};
 type PendingRow={key:string;kind:"primary";input:MoriAssistantPendingInput;title:string;label:string;hint:string;rank:number}
   | {key:string;kind:"approval";entry:PendingActivityApproval;title:string;label:string;hint:string;rank:number}
   | {key:string;kind:"topic";topic:TopicPending;title:string;label:string;hint:string;rank:number};
 
-const stages:Partial<Record<TopicActivityStage,string>>={decision:"待确认",review:"待验收",blocked:"遇到阻碍",reconcile:"待核对",changes:"需要修订"};
+const stages:Partial<Record<TopicActivityStage,string>>={decision:"待确认",user_review:"待你验收"};
 const natural=(text:string|undefined,fallback="")=>(text??"").replace(/\b(?:RC-\d+|W-\d{3,}|S-[a-f\d]{12}|(?:thr|topic|scope|wi|job|dispatch|smsg|action|reply|share|lease|prn|principal|iev|batch|exec|out|grant)_[a-f\d-]{12,})\b/gi,"").replace(/^\s*[：:·-]\s*|\s*[：:·-]\s*$/g,"").trim()||fallback;
 const projectName=(path:string|undefined,snapshot:PendingActivityApprovalSnapshot|undefined)=>
   natural(snapshot?.projects.find(p=>p.projectPath===path)?.displayName ?? path?.split(/[\\/]/).filter(Boolean).at(-1),"未指定项目");
@@ -49,12 +49,12 @@ export function buildActivityPendingRows(snapshot:PendingActivityApprovalSnapsho
     const external=topic.sessions.find(s=>s.kind==="conversation"&&s.state==="current"&&(s.platform==="feishu"||s.platform==="wechat"));
     for(const item of topic.items){
       const label=stages[item.stage];
-      if(!label)continue;
-      const target:TopicPending={topicId:topic.id,itemId:item.id,topicTitle:topic.title,title:item.title,stage:item.stage,
+      if(!label||!item.attention||item.attention.kind!==(item.stage==="user_review"?"review":"decision"))continue;
+      const target:TopicPending={topicId:topic.id,itemId:item.id,topicTitle:topic.title,title:item.title,stage:item.stage,prompt:natural(item.attention.prompt,"查看需确认内容"),
         ...(local?{threadId:local.threadId}:external?.platform?{platform:external.platform}:{})};
       rows.push({key:"topic:"+topic.id+":"+item.id,kind:"topic",topic:target,title:natural(item.title,"跟进事项"),
-        label,hint:natural(topic.title,"原话题")+(external&&!local?" · "+(external.platform==="feishu"?"飞书":"微信"):""),
-        rank:item.stage==="decision"?1:item.stage==="review"?3:5});
+        label,hint:natural(item.attention.prompt,"查看需确认内容")+" · "+natural(topic.title,"原话题")+(external&&!local?" · "+(external.platform==="feishu"?"飞书":"微信"):""),
+        rank:item.stage==="decision"?1:3});
     }
   }
   return rows.sort((a,b)=>a.rank-b.rank);
@@ -74,7 +74,7 @@ export function PendingActivityList({rows,loading,error,onSelect,onReload}:{
       {rows.map(row=>{
         const Icon=row.kind==="primary"?(row.input.kind==="question"?MessageCircle:KeyRound):
           row.kind==="approval"?(row.entry.kind==="document"?FileCheck2:row.entry.actionable?ShieldCheck:AlertCircle):
-          row.topic.stage==="decision"?MessageCircle:row.topic.stage==="review"?ClipboardCheck:AlertCircle;
+          row.topic.stage==="decision"?MessageCircle:row.topic.stage==="user_review"?ClipboardCheck:AlertCircle;
         return <li key={row.key}><button type="button" className="mori-activity-pending-row"
           onClick={()=>onSelect(row)} aria-label={ui(row.label)+"："+row.title}>
           <Icon size={15} aria-hidden className={row.rank>=5?"is-muted":"is-attention"}/>
@@ -231,16 +231,19 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
   },[assistantId,reload]);
   if(!row.threadId)return <div>
     <p>{natural(row.topicTitle)} · {natural(row.title)}</p>
+    {row.prompt&&<p>{natural(row.prompt)}</p>}
     <p className="mori-pending-warning">{ui(row.platform==="feishu"?"请在原飞书会话处理此事项，不能借用本机身份代为授权。":
       row.platform==="wechat"?"请在原微信会话处理此事项，不能借用本机身份代为授权。":"原可处理会话暂不可核验，保留事项待核对。")}</p>
   </div>;
   const item=data?.topics.find(t=>t.id===row.topicId)?.items.find(i=>i.id===row.itemId);
   const destinations=data?.topics.filter(t=>item?.moveTargets?.includes(t.id))??[];
+  const token=(i:TopicActivityItem,a:TopicActivityControl)=>a==="review"?i.ownerReview?.token:["approve","reject","answer"].includes(a)?i.decision?.token:undefined;
+  const gated=(a:TopicActivityControl)=>["approve","reject","answer","review"].includes(a);
   const available=(i:TopicActivityItem)=>i.actions.filter(a=>topicActionLabels[a]&&(a!=="move"||destinations.length>0)&&
-    (!["approve","reject","answer"].includes(a)||!!i.decision?.token));
+    (!gated(a)||!!token(i,a)));
   const current=Boolean(item&&selection&&available(item).includes(selection.action)&&
     item.revision===selection.revision&&item.specRevision===selection.specRevision&&
-    (!["approve","reject","answer"].includes(selection.action)||item.decision?.token===selection.token));
+    (!gated(selection.action)||token(item,selection.action)===selection.token));
   const needsText=selection&&["answer","append","revise","recover"].includes(selection.action);
   const submit=async()=>{
     if(!item||!selection||!current||!row.threadId||inflight.current||!window.eco||
@@ -265,6 +268,8 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
       <p><strong>{ui(stageText[item.stage]??"事项状态已改变")}</strong></p>
       {item.objective&&<p>{item.objective}</p>}{item.progress&&<p>{item.progress}</p>}
       {item.decision&&<section className="mori-pending-content"><h4>{item.decision.prompt}</h4>{item.decision.detail&&<pre>{item.decision.detail}</pre>}</section>}
+      {item.ownerReview&&<section className="mori-pending-content"><h4>{ui("需要你验收的内容")}</h4><p>{item.ownerReview.prompt}</p></section>}
+      {item.stage==="review"&&<p className="mori-pending-notice">{ui("助理将核对执行结果，无需你处理。")}</p>}
       {item.nextFollowUpAt&&<p>{ui("下次跟进")} · {new Date(item.nextFollowUpAt).toLocaleString()}</p>}
       {item.result&&<section className="mori-pending-content"><h4>{ui("实际结果")}</h4><pre>{item.result}</pre></section>}
       {item.files?.length? <details><summary>{ui("关联文件")} ({item.files.length})</summary>{item.files.map((f,i)=><p key={i}>{f}</p>)}</details>:null}
@@ -272,7 +277,7 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
       {!selection&&<div className="mori-pending-actions">{available(item).map(a=><SettingsButton key={a} type="button" disabled={busy}
         variant={["approve","answer","review"].includes(a)?"primary":"secondary"}
         onClick={()=>{setNotice("");setSelection({action:a,revision:item.revision,specRevision:item.specRevision,
-          ...(["approve","reject","answer"].includes(a)&&item.decision?{token:item.decision.token}:{})});setText(a==="revise"?item.objective:"");setDestination("");}}>{ui(topicActionLabels[a]!)}</SettingsButton>)}</div>}
+          ...(token(item,a)?{token:token(item,a)!}:{})});setText(a==="revise"?item.objective:"");setDestination("");}}>{ui(topicActionLabels[a]!)}</SettingsButton>)}</div>}
       {selection&&<div className="mori-pending-confirm">
         <p>{ui(topicActionLabels[selection.action]!)}</p>
         {needsText&&<SettingsTextarea rows={3} value={text} disabled={!current||busy} onChange={e=>setText(e.target.value)}/>}

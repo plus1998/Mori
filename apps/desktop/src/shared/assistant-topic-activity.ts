@@ -19,6 +19,7 @@ export type TopicActivityStage =
   | "running"
   | "decision"
   | "review"
+  | "user_review"
   | "done"
   | "stopping"
   | "stopped"
@@ -41,6 +42,8 @@ export interface TopicActivityCommand {
 export interface TopicActivityRuntimeFacts {
   actions: TopicActivityControl[];
   decision?: { token: string; kind: "question" | "approval"; prompt: string; detail?: string };
+  /** Explicit original owner handoff, never inferred from awaiting_review or native success. */
+  ownerReview?:{token:string;prompt:string};
   progress?: string;
   result?: string;
   files?: string[];
@@ -92,6 +95,8 @@ export interface TopicSidebarSession {
   platform?: "desktop"|"feishu"|"wechat";
   state?: "current" | "retired" | "interrupted";
 }
+/** A specifically evidenced user action, not a general unfinished status. */
+export interface TopicSidebarAttention {kind:"decision"|"review";prompt:string}
 export interface TopicSidebarView {
   topics: Array<{
     id: string;
@@ -104,7 +109,7 @@ export interface TopicSidebarView {
     historyOnly?: boolean;
     open: boolean;
     sessions: TopicSidebarSession[];
-    items: Array<{ id: string; title: string; stage: TopicActivityStage }>;
+    items: Array<{ id: string; title: string; stage: TopicActivityStage;attention?:TopicSidebarAttention }>;
   }>;
   unassigned: TopicSidebarSession[];
 }
@@ -154,7 +159,7 @@ export function validateTopicActivityCommand(value: unknown): TopicActivityComma
   )
     throw new Error("请选择另一个可见的话题。");
   if (
-    ["approve", "reject", "answer"].includes(String(v.action)) &&
+    ["approve", "reject", "answer", "review"].includes(String(v.action)) &&
     (typeof v.decisionToken !== "string" || !v.decisionToken.trim() || v.decisionToken.length > 1024)
   )
     throw new Error("此问题或审批已改变，请查看最新内容。");
@@ -168,7 +173,7 @@ export function validateTopicActivityCommand(value: unknown): TopicActivityComma
     expectedSpecRevision: Number(v.expectedSpecRevision),
     ...(typeof v.text === "string" ? { text: v.text } : {}),
     ...(v.action === "move" ? { targetTopicId: v.targetTopicId as string } : {}),
-    ...(["approve", "reject", "answer"].includes(String(v.action))
+    ...(["approve", "reject", "answer", "review"].includes(String(v.action))
       ? { decisionToken: v.decisionToken as string }
       : {}),
   };

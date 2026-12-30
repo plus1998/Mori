@@ -232,6 +232,9 @@ async function seedCards() {
   topics.registerExecution({...pendingFact,execution:{key:pendingFact.executionKey,status:"queued"}});
   topics.recordExecution({...pendingFact,state:"running"});
   topics.recordExecution({...pendingFact,state:"succeeded",receipt:{result:"原采购验收证据"}});
+  const explicitPending=topics.getCurrentWorkItem(pendingReview.id,otherAuth)!;
+  topics.requestOwnerReview({itemId:pendingReview.id,topicId:other.id,expectedRevision:explicitPending.revision,expectedSpecRevision:explicitPending.specRevision,
+    auth:otherAuth,prompt:"请本人核对采购验收结果",sourceKey:"explicit-pending-review",actionKey:"request"});
   const oldActive=op.createTopicWorkItem({topicId:other.id,title:"独立采购后续安排",objective:"继续原采购核对",auth:otherAuth,sourceKey:"old-active-item",actionKey:"create"});
   topics.updateWorkFollowUp({itemId:oldActive.id,topicId:other.id,expectedRevision:oldActive.revision,expectedSpecRevision:oldActive.specRevision,
     nextFollowUpAt:"2099-12-30T03:00:00.000Z",sourceKey:"old-active-item",actionKey:"schedule",auth:otherAuth});
@@ -635,10 +638,11 @@ try {
     const beforePending=await page.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
     const pendingFeed=await page.locator(".mori-messages").elementHandle();
     const pendingComposer=await page.locator(".mori-composer-wrap").elementHandle();
-    await expect(pending.getByRole("button",{name:/待验收：独立采购验收/})).toBeAttached();
+    await expect(pending.getByRole("button",{name:/待你验收：独立采购验收/})).toBeAttached();
+    await expect(pending.getByRole("button",{name:/检查交通方案/})).toHaveCount(0);
     await expect(pending.getByRole("button",{name:/待确认记忆：待确认合成记忆/})).toBeAttached();
     expect(await page.evaluate(()=>!!(document.querySelector(".mori-activity-pending")!.compareDocumentPosition(document.querySelector(".mori-sidebar-activity")!)&Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
-    await pending.getByRole("button",{name:/待验收：独立采购验收/}).click();
+    await pending.getByRole("button",{name:/待你验收：独立采购验收/}).click();
     const reviewDialog=page.getByRole("dialog",{name:"独立采购验收",exact:true});
     await expect(reviewDialog).toBeVisible();
     await expect(reviewDialog.getByRole("button",{name:"确认验收通过",exact:true})).toBeVisible();
@@ -651,7 +655,7 @@ try {
       finally{verify.close();}
     }).toBe("accepted");
     await page.locator("dialog.mori-pending-dialog[open]").getByRole("button",{name:"关闭",exact:true}).click();
-    await expect(pending.getByRole("button",{name:/待验收：独立采购验收/})).toHaveCount(0);
+    await expect(pending.getByRole("button",{name:/待你验收：独立采购验收/})).toHaveCount(0);
     await pending.getByRole("button",{name:/待确认记忆：待确认合成记忆/}).click();
     const memoryDialog=page.getByRole("dialog",{name:"待确认合成记忆",exact:true});
     await expect(memoryDialog.getByText("这是一条离线验收提议", {exact:true})).toBeVisible();
@@ -722,7 +726,7 @@ try {
     await toggle.click();
     await expect(panel.locator(".ma-topic")).toHaveCount(2);
 
-    for (const stage of ["received", "queued", "running", "decision", "review", "done"])
+    for (const stage of ["received", "queued", "running", "blocked", "review", "done"])
       await expect(panel.locator('[data-stage="' + stage + '"]')).toHaveCount(1);
     await expect(panel.getByText("出行预算", { exact: true })).toBeVisible();
     const body = await panel.innerText();

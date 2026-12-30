@@ -1798,15 +1798,27 @@ test("owner activity pending IPC opens and processes an exact non-selected deskt
     };
     const a=await make("待验收事项"),b=await make("主对话");
     await service.selectSession(b.threadId);
+    const pendingRead=handlers.get(M.pendingActivityApprovals)!;
+    type PendingSnapshot=import("../src/shared/mori-activity-pending").PendingActivityApprovalSnapshot;
+    const internal=(await read(owner,inst.id,a.threadId,a.topic.id,a.item.id) as import("../src/shared/assistant-topic-activity").TopicActivityView).topics[0]!.items[0]!;
+    expect(internal.stage).toBe("review");expect(internal.actions).not.toContain("review");
+    expect((await pendingRead(owner,inst.id) as PendingSnapshot).pendingTopics!.topics.flatMap(t=>t.items)).toHaveLength(0);
+    const forged={threadId:a.threadId,topicId:a.topic.id,itemId:a.item.id,expectedRevision:internal.revision,expectedSpecRevision:internal.specRevision,commandId:"invented",action:"review",decisionToken:"fake"};
+    await expect(Promise.resolve(act(owner,inst.id,forged))).rejects.toThrow("事项状态已改变");
+    const explicit=store.getCurrentWorkItem(a.item.id,a.auth)!;
+    store.requestOwnerReview({itemId:explicit.id,topicId:a.topic.id,expectedRevision:explicit.revision,expectedSpecRevision:explicit.specRevision,auth:a.auth,
+      prompt:"请亲自核对合成结果",sourceKey:"main-request-owner-review",actionKey:"request"});
+    expect((await pendingRead(owner,inst.id) as PendingSnapshot).pendingTopics!.topics.flatMap(t=>t.items)).toEqual([expect.objectContaining({
+      id:a.item.id,stage:"user_review",attention:{kind:"review",prompt:"请亲自核对合成结果"}})]);
     const at=await read(owner,inst.id,a.threadId,a.topic.id,a.item.id) as import("../src/shared/assistant-topic-activity").TopicActivityView;
     expect(at.topics).toHaveLength(1);
     const current=at.topics[0]!.items[0]!;
-    expect(current).toMatchObject({id:a.item.id,title:"待验收事项 核对",stage:"review"});
+    expect(current).toMatchObject({id:a.item.id,title:"待验收事项 核对",stage:"user_review",ownerReview:{prompt:"请亲自核对合成结果"}});
     expect(current.actions).toContain("review");
     expect(service.store.state.currentThreadId).toBe(b.threadId);
     expect(await oldRead(owner,inst.id,a.threadId)).toEqual({topics:[]});
     const command={threadId:a.threadId,topicId:a.topic.id,itemId:a.item.id,
-      expectedRevision:current.revision,expectedSpecRevision:current.specRevision,commandId:"human-confirmed-review",action:"review"};
+      expectedRevision:current.revision,expectedSpecRevision:current.specRevision,commandId:"human-confirmed-review",action:"review",decisionToken:current.ownerReview!.token};
     await expect(Promise.resolve(read({},inst.id,a.threadId,a.topic.id,a.item.id))).rejects.toThrow("主窗口");
     await expect(Promise.resolve(act({},inst.id,command))).rejects.toThrow("主窗口");
     await expect(Promise.resolve(read(owner,inst.id,b.threadId,a.topic.id,a.item.id))).rejects.toThrow("原事项授权");
@@ -1814,11 +1826,13 @@ test("owner activity pending IPC opens and processes an exact non-selected deskt
     await expect(Promise.resolve(act(owner,inst.id,{...command,action:"approve",decisionToken:"invented"}))).rejects.toThrow(/状态|审批/);
     await expect(Promise.resolve(act(owner,inst.id,{...command,expectedRevision:current.revision+1}))).rejects.toThrow(/更新/);
     expect(store.getCurrentWorkItem(a.item.id,a.auth)?.businessState).toBe("awaiting_review");
+    await expect(Promise.resolve(act(owner,inst.id,{...command,decisionToken:"wrong-human-review-token"}))).rejects.toThrow(/请求|验收/);
     await act(owner,inst.id,command);
     expect(store.getCurrentWorkItem(a.item.id,a.auth)?.businessState).toBe("accepted");
     expect(service.store.state.currentThreadId).toBe(b.threadId);
     const done=await read(owner,inst.id,a.threadId,a.topic.id,a.item.id) as typeof at;
     expect(done.topics[0]!.items[0]).toMatchObject({stage:"done",actions:[]});
+    expect((await pendingRead(owner,inst.id) as PendingSnapshot).pendingTopics!.topics.flatMap(t=>t.items)).toHaveLength(0);
     await expect(Promise.resolve(act(owner,inst.id,command))).rejects.toThrow("事项状态已改变");
     // The sidebar must preserve exact non-primary controls, not only reviews.
     const received=inst.operator.store.createTopicWorkItem({topicId:a.topic.id,title:"收到的待跟进事项",objective:"整理计划",auth:a.auth,sourceKey:"received-synthetic",actionKey:"create"});
@@ -1844,11 +1858,14 @@ test("owner activity pending IPC opens and processes an exact non-selected deskt
     expect(store.getCurrentWorkItem(received.id,a.auth)?.topicId).toBe(dest.id);
     expect(service.store.state.currentThreadId).toBe(b.threadId);
     const stale=await make("授权变化事项");
+    const staleItem=store.getCurrentWorkItem(stale.item.id,stale.auth)!;
+    store.requestOwnerReview({itemId:staleItem.id,topicId:stale.topic.id,expectedRevision:staleItem.revision,expectedSpecRevision:staleItem.specRevision,auth:stale.auth,
+      prompt:"需要原用户验收",sourceKey:"stale-owner-request",actionKey:"request"});
     const staleView=await read(owner,inst.id,stale.threadId,stale.topic.id,stale.item.id) as import("../src/shared/assistant-topic-activity").TopicActivityView;
     const seen=staleView.topics[0]!.items[0]!;
     store.revokeScopePrincipal(stale.auth.scopeId,stale.auth.principalId);
     await expect(Promise.resolve(act(owner,inst.id,{threadId:stale.threadId,topicId:stale.topic.id,itemId:stale.item.id,
-      expectedRevision:seen.revision,expectedSpecRevision:seen.specRevision,commandId:"stale-review",action:"review"}))).rejects.toThrow("原事项授权");
+      expectedRevision:seen.revision,expectedSpecRevision:seen.specRevision,commandId:"stale-review",action:"review",decisionToken:seen.ownerReview!.token}))).rejects.toThrow("原事项授权");
 
     // The same active-owner check, exact pending record and token apply to
     // real operator approvals, not just Topic controls.
@@ -1902,6 +1919,9 @@ test("owner activity pending IPC opens and processes an exact non-selected deskt
     const extItem=inst.operator.store.createTopicWorkItem({topicId:externalTopic.id,title:"飞书任务",objective:"检查原会话",auth:externalAuth,sourceKey:"external-root",actionKey:"item"});
     store.registerExecution({executionKey:"ext-fact",itemId:extItem.id,topicId:externalTopic.id,specRevision:1,attempt:"one",auth:externalAuth,execution:{key:"ext-fact",status:"queued"}});
     store.recordExecution({executionKey:"ext-fact",itemId:extItem.id,topicId:externalTopic.id,specRevision:1,attempt:"one",auth:externalAuth,state:"succeeded",receipt:{status:"completed"}});
+    const extCurrent=store.getCurrentWorkItem(extItem.id,externalAuth)!;
+    expect(()=>store.requestOwnerReview({itemId:extItem.id,topicId:externalTopic.id,expectedRevision:extCurrent.revision,expectedSpecRevision:extCurrent.specRevision,
+      auth:externalAuth,prompt:"不借用桌面身份",sourceKey:"external-owner-review",actionKey:"request"})).toThrow(/原桌面主人/);
     await expect(Promise.resolve(read(owner,inst.id,external,externalTopic.id,extItem.id))).rejects.toThrow("原事项授权");
     expect(service.store.state.currentThreadId).toBe(b.threadId);
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
@@ -2073,6 +2093,12 @@ test("pending activity projection IPC publishes changed revisions only to the ac
     const item=operator.store.createTopicWorkItem({topicId:topic.id,title:"权限撤销前待验收",objective:"真实结果",auth,sourceKey:"real-review-source",actionKey:"create"});
     store.registerExecution({itemId:item.id,topicId:topic.id,executionKey:"receipt",specRevision:1,attempt:"one",auth,execution:{key:"receipt",status:"queued"}});
     store.recordExecution({itemId:item.id,topicId:topic.id,executionKey:"receipt",specRevision:1,attempt:"one",auth,state:"succeeded",receipt:{status:"completed",result:"真实完成"}});
+    const previous=events.length;operator.notifyChanged();
+    // Ordinary succeeded -> assistant reviewing does not create owner pending push.
+    expect(events).toHaveLength(previous);
+    const awaiting=store.getCurrentWorkItem(item.id,auth)!;
+    store.requestOwnerReview({itemId:item.id,topicId:topic.id,expectedRevision:awaiting.revision,expectedSpecRevision:awaiting.specRevision,
+      auth,prompt:"请本人确认结果",sourceKey:"explicit-owner-review",actionKey:"request"});
     operator.notifyChanged();
     const granted=events.at(-1)!;
     expect(granted.snapshot!.pendingTopics!.topics.flatMap(t=>t.items).map(i=>i.title)).toContain("权限撤销前待验收");

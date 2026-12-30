@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { availableParallelism } from "node:os";
 import { topicDirectExecutionKey } from "../shared/mori-topic";
 import type { MoriTopicStore } from "./mori-topic-store";
-import { workActivityStage } from "./mori-topic-activity";
+import { workActivityStage,workActivityOwnerAttention } from "./mori-topic-activity";
 import type { TopicAuthority, TopicLease, TopicWorkItem, TopicReplyAddress, TopicExecutionState, TopicAction, TopicDirectWorkStart, DesktopRevisionDelivery, DesktopRevisionTarget } from "../shared/mori-topic";
 import type { TopicActivityCommand, TopicActivityRuntimeFacts, TopicSidebarSession, TopicSidebarView, TopicSidebarHistory } from "../shared/assistant-topic-activity";
 import type { MoriAssistantInbox } from "./mori-assistant-inbox";
@@ -4714,7 +4714,8 @@ export class MoriAssistantService {
           if(dates?.updatedAt&&dates.updatedAt>updatedAt)updatedAt=dates.updatedAt;
           const at=dates?.completedAt??dates?.updatedAt;
           if(settled&&at&&(!completedAt||at>completedAt))completedAt=at;
-          return {id:item.id,title:title(item.title,"事项"),stage};
+          const ownerAttention=auth.isOwner?workActivityOwnerAttention(stage,runtime):undefined;
+          return {id:item.id,title:title(item.title,"事项"),stage,...(ownerAttention?{attention:{...ownerAttention,prompt:title(ownerAttention.prompt,"请查看原需确认内容")}}:{})};
         });
         result.topics.push({id:topic.id,title:title(topic.title,"主题"),updatedAt,unfinished,
           ...(!unfinished&&!historyOnly?{completedAt:completedAt??topic.updatedAt}:{}),...(historyOnly?{historyOnly:true}:{}),open:topic.lifecycle==="open"&&!historyOnly,sessions,items:projected});
@@ -4869,7 +4870,7 @@ export class MoriAssistantService {
         const score=!q?0:material.includes(q)?100:words.reduce((n,word)=>n+(material.includes(word)?1:0),0);
         return {entry,score};
       }).sort((a,b)=>b.score-a.score).slice(offset,offset+limit).map(({entry})=>({
-        ...entry,items:entry.items.map(i=>({...i,executions:store.listTopicWorkExecutions(i.id,entry.topic.id,auth)}))}));
+        ...entry,items:entry.items.map(i=>({...i,ownerReviewPending:store.hasPendingOwnerReview(i.id,entry.topic.id,auth),executions:store.listTopicWorkExecutions(i.id,entry.topic.id,auth)}))}));
     }
     if(name==="mori_topic_select") {
       const existing=str("topicId");
@@ -4938,8 +4939,20 @@ export class MoriAssistantService {
       this.lane.directWorkCompletions.set(item.id,{item,auth,actionId:action.id,evidence:str("evidence")});
       return {state:"awaiting_native_final",message:"原生本轮结束并持久保存真实答复后才能记为已执行。"};
     }
+    if(name==="mori_topic_request_owner_review"){
+      const item=this.topicItem(topicId,str("itemId"),auth),direct=this.lane.directWorkCompletions.get(item.id);
+      if(direct?.review)throw Error("已登记助理验收，不再转为人工验收。");
+      const deferred=direct&&this.runId&&item.businessState==="open"?{
+        executionKey:topicDirectExecutionKey(item.id,this.runId,item.specRevision),actionId:direct.actionId}:undefined;
+      const result=store.requestOwnerReview({itemId:item.id,topicId,expectedRevision:Number(args.expectedRevision),expectedSpecRevision:Number(args.expectedSpecRevision),
+        prompt:str("prompt"),auth,sourceKey,actionKey,...(deferred?{deferred}:{})});
+      this.deps.changed();
+      return result;
+    }
     if(name==="mori_topic_review") {
       const state=str("decision");
+      if(state==="accepted"&&store.hasPendingOwnerReview(str("itemId"),topicId,auth))
+        throw Error("明确的人工验收仍待原用户确认，请勿代为批准。");
       const direct=this.lane.directWorkCompletions.get(str("itemId"));
       if(state==="accepted"&&direct&&direct.item.specRevision===Number(args.expectedSpecRevision)){
         if(!actionKey||!str("evidence"))throw new Error("验收缺少依据。");
@@ -5378,28 +5391,29 @@ export class MoriAssistantService {
     try{
       const item=this.topicItem(topicId,itemId,auth);
       if(item.businessState==="legacy_closed")return {actions:[]};
+      const ownerReview=this.topicStore!.readOwnerReview(item.id,topicId,auth);
       const task=this.subtasks.workersForItem(item.id).find(t=>this.workerMatches(t,auth,topicId,itemId));
       if(!task){
         const project=this.projectForItem(item,auth),thread=project&&this.deps.conversations.getThread(project.id);
         const actions:TopicActivityRuntimeFacts["actions"]=["append","revise"];
         if(thread&&["running","queued","blocked","awaiting_plan"].includes(thread.status))actions.push("stop");
         if(thread?.status==="completed")actions.push("resume");
-        if(item.businessState==="awaiting_review")actions.push("review");
+        if(ownerReview)actions.push("review");
         if(item.businessState==="cancelled")return {actions:[]};
-        return {actions,...(thread?{progress:thread.message||thread.status}:{}),...(project?.record.stopBusId&&thread&&thread.status!=="completed"?{stopPending:true}:{})};
+        return {actions,...(ownerReview?{ownerReview}:{}),...(thread?{progress:thread.message||thread.status}:{}),...(project?.record.stopBusId&&thread&&thread.status!=="completed"?{stopPending:true}:{})};
       }
       const actions:TopicActivityRuntimeFacts["actions"]=[];
       if(["starting","waiting","running","question","stopping"].includes(task.status)){
         if(task.status!=="stopping")actions.push("append","revise","stop");
       }else if(task.status==="completed"||task.status==="failed"||task.status==="cancelled")actions.push("resume","revise");
-      if(item.businessState==="awaiting_review")actions.push("review");
+      if(ownerReview)actions.push("review");
       if(task.status==="question"&&task.questionId){
         actions.push(...(task.approvalDetail!==undefined?["approve","reject"] as const:["answer"] as const));
       }
       const decision=task.status==="question"&&task.questionId?{token:this.workerDecisionToken(task,auth),kind:task.approvalDetail!==undefined?"approval" as const:"question" as const,
         prompt:task.question??"需要确认",...(task.approvalDetail!==undefined?{detail:task.approvalDetail}:{})}:undefined;
       const inputStatus=task.inputs.at(-1)?.status;
-      return {actions,progress:task.progress,...(decision?{decision}:{}),...(task.result?{result:task.result}:{}),...(task.files?{files:task.files}:{}),
+      return {actions,...(ownerReview?{ownerReview}:{}),progress:task.progress,...(decision?{decision}:{}),...(task.result?{result:task.result}:{}),...(task.files?{files:task.files}:{}),
         ...(inputStatus?{inputStatus}:{}),...(task.status==="stopping"||task.status==="interrupted"?{stopPending:true}:{})};
     }catch{return {actions:[]};}
   }
@@ -5423,9 +5437,9 @@ export class MoriAssistantService {
     const facts=this.getDesktopWorkItemControls(command.threadId,item.topicId,item.id,allowSidebar);
     if(!prior && !facts.actions.includes(command.action))throw new Error("当前执行状态不支持此操作。");
     if(command.action==="review"){
-      const evidence=this.topicStore!.readExecutionFacts(item.id,item.topicId,auth).filter(f=>f.state==="succeeded"&&f.specRevision===item.specRevision);
-      return this.topicStore!.reviewWorkItem({itemId:item.id,topicId:item.topicId,expectedSpecRevision:item.specRevision,state:"accepted",evidence:{humanReview:true,executions:evidence.map(e=>e.executionKey)},
-        auth,sourceKey:"desktop:"+command.commandId,actionKey:"review"});
+      if(!facts.ownerReview||command.decisionToken!==facts.ownerReview.token)throw Error("原人工验收请求已改变。");
+      return store.confirmOwnerReview({itemId:item.id,topicId:item.topicId,expectedSpecRevision:command.expectedSpecRevision,expectedRevision:command.expectedRevision,
+        token:command.decisionToken,auth,sourceKey:"desktop:"+command.commandId,actionKey:"review"});
     }
     if(["approve","reject","answer"].includes(command.action)&&(!task?.questionId||command.decisionToken!==this.workerDecisionToken(task,auth)))throw new Error("问题或审批已改变。");
     let deliveryAction:TopicAction|undefined;
