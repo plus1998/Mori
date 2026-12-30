@@ -59,7 +59,19 @@ export async function runGlobalLocaleScenario(app:ElectronApplication,page:Page,
     await reset.getByRole("button",{name:zh?"取消":"Cancel",exact:true}).click();
     return rendered.length;
   };
-  const zhCount=await inspect("zh-CN");
+  const inspectMcp=async(locale:"zh-CN"|"en-US")=>{
+    const zh=locale==="zh-CN",content=page.locator(".settings-content");
+    await nav.getByRole("button",{name:zh?"MCP 连接器":"MCP servers",exact:true}).click();
+    await content.getByRole("button",{name:zh?"添加服务器":"Add server",exact:true}).click();
+    await expect(content.getByRole("heading",{name:zh?"添加连接器":"Add MCP server",exact:true})).toBeVisible();
+    await content.getByRole("button",{name:zh?"添加环境变量":"Add variable",exact:true}).click();
+    await expect(content.getByPlaceholder(zh?"变量名":"Variable name",{exact:true})).toBeVisible();
+    await expect(content.getByPlaceholder(zh?"变量值":"Variable value",{exact:true})).toBeVisible();
+    await page.screenshot({path:path.join(root,`global-mcp-variables-${locale}.png`)});
+    // Leave without saving the draft server.
+    await nav.getByRole("button",{name:zh?"常规":"General",exact:true}).click();
+  };
+  const zhCount=await inspect("zh-CN");await inspectMcp("zh-CN");
   await nav.getByRole("button",{name:"常规",exact:true}).click();
   await page.getByRole("combobox",{name:"语言",exact:true}).click();
   await page.getByRole("option",{name:"English",exact:true}).click();
@@ -67,15 +79,15 @@ export async function runGlobalLocaleScenario(app:ElectronApplication,page:Page,
   if(verifyNative)await expect.poll(async()=>(await nativeMenu()).some(m=>m.label==="File")).toBe(true);
   const menuEn=await nativeMenu();
   if(verifyNative){expect(menuEn.some(m=>m.label==="View")).toBe(true);expect(menuEn.some(m=>m.children.some(c=>c.label==="New conversation"||c.label==="New Chat"))).toBe(true);}
-  const enCount=await inspect("en-US");
+  const enCount=await inspect("en-US");await inspectMcp("en-US");
   // Verify other global settings pages' basic actual English headings.
   const enabledPages=await nav.locator("button").allTextContents();
   expect(enabledPages).toContain("Keyboard shortcuts");
-  const known=["General","Providers","Git","Skills","MCP"];
+  const known=["General","Provider","Git","Skills","MCP servers","Video generation","Creative Drawing","Harness","Multi-Agents","SubAgents","Context","Storage","Connection","Browser","Computer Use"];
   const inspectedPages:string[]=[];
   for(const name of known){
     const button=nav.getByRole("button",{name,exact:true});
-    if(await button.count()===1){await button.click();inspectedPages.push(name);}
+    if(await button.count()===1){await button.click();await expect(page.locator(".settings-content")).toBeVisible();inspectedPages.push(name);}
   }
   await nav.getByRole("button",{name:"General",exact:true}).click();
   await page.getByRole("combobox",{name:"Language",exact:true}).click();
@@ -85,6 +97,6 @@ export async function runGlobalLocaleScenario(app:ElectronApplication,page:Page,
   const after=await page.evaluate(async()=>({bindings:(await window.eco!.getKeyboardShortcuts()).bindings,
     thread:(await window.eco!.moriAssistantSnapshot(undefined,false,"personal")).currentThreadId}));
   expect(after).toEqual(before);
-  await fs.writeFile(path.join(root,"global-locale-reconciliation.json"),JSON.stringify({zhCount,enCount,englishNoCjk:true,actualConflictAndCancel:true,resetCancelled:true,bindingsAndThreadUnchanged:true,nativeVerified:verifyNative,menuZh,menuEn,inspectedPages},null,2));
+  await fs.writeFile(path.join(root,"global-locale-reconciliation.json"),JSON.stringify({zhCount,enCount,englishNoCjk:true,actualConflictAndCancel:true,resetCancelled:true,bindingsAndThreadUnchanged:true,nativeVerified:verifyNative,menuZh,menuEn,inspectedPages,mcpVariablePlaceholdersBothLanguages:true},null,2));
   console.log("PASS real desktop global locale and all shortcut labels/descriptions/search/record conflict/reset in English and Chinese; persisted bindings unchanged.");
 }
