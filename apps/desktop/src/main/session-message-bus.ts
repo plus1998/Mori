@@ -1570,6 +1570,16 @@ export class SessionMessageBus {
     return record&&adapter?.authorize(record.command)?structuredClone(record.receipt):undefined;
   }
 
+  /** Host-only exact result lookup for a current WorkItem. No queue or wake is
+   * created: this reads the original authorized logical action and receipt. */
+  readEndpointResult(owner:string,scopeId:string,subjectId:string,sourceKey:string,actionKey:string):
+    {command:SessionEndpointCommand;receipt:SessionEndpointReceipt}|undefined {
+    const record=this.store.getEndpointBySource(owner,scopeId,sourceKey,actionKey);
+    if(!record||record.command.subjectId!==subjectId||record.command.operation!=="result"||
+      !this.adapters.get(owner)?.authorize(record.command))return;
+    return {command:structuredClone(record.command),receipt:structuredClone(record.receipt)};
+  }
+
   /** Asynchronous, actual native acknowledgement. Not an MCP/IPC method. */
   recordEndpointReceipt(owner: string, id: string, ack: SessionEndpointAck): SessionEndpointReceipt {
     const record=this.store.getEndpoint(owner,id);

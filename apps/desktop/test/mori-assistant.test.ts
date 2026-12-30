@@ -439,6 +439,47 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      await callMcp(tasks,'mori_run_project_bash',request.args);
    })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.startsWith('audit-review-facts:')){
+   (async()=>{
+     const mode=text.split('\\n')[0].split(':')[1];
+     const topic=await callMcp(tasks,'mori_topic_select',{title:'Two real review branches',actionKey:'review-facts-topic'},false,true);
+     const item=await callMcp(tasks,'mori_topic_create_item',{topicId:topic.id,title:'review-facts-'+mode,objective:'Review exact facts '+mode,actionKey:'review-facts-item'},false,true);
+     await callMcp(tasks,'mori_start_subtask',{key:'fast-review-facts',title:'review-facts-fast',prompt:'verified quick evidence',workItemId:item.id},false,true);
+     await callMcp(tasks,'mori_start_subtask',{key:'slow-review-facts',title:'review-facts-slow',prompt:'review-facts-worker-fail',workItemId:item.id},false,true);
+     text='Both actual branches assigned.';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
+  else if(text==='review-facts-worker-fail'){
+   (async()=>{
+     const fs=require('node:fs');
+     fs.writeFileSync(${JSON.stringify(path.join(root,"review-facts-worker-started"))},'started');
+     while(!fs.existsSync(${JSON.stringify(path.join(root,"review-facts-worker-release"))}))await new Promise(r=>setTimeout(r,5));
+     send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:'definite native worker failure'}}}});
+   })();
+  }
+  else if(text.startsWith('以下为已绑定执行会话的事件')&&text.includes('review-facts-fast')){
+   (async()=>{
+     const fs=require('node:fs');
+     fs.writeFileSync(${JSON.stringify(path.join(root,"review-facts-first-receipt-started"))},'started');
+     while(!fs.existsSync(${JSON.stringify(path.join(root,"review-facts-first-receipt-release"))}))await new Promise(r=>setTimeout(r,5));
+     text='Actual first result consumed, no business conclusion yet.';complete();
+   })();
+  }
+  else if(text.startsWith('以下为已绑定执行会话的事件')&&text.includes('review-facts-slow')){
+   (async()=>{
+     const fs=require('node:fs'),explicit=text.includes('Review exact facts explicit');
+     fs.writeFileSync(${JSON.stringify(path.join(root,"review-facts-last-receipt-started"))},'started');
+     while(!fs.existsSync(${JSON.stringify(path.join(root,"review-facts-last-receipt-release"))}))await new Promise(r=>setTimeout(r,5));
+     if(explicit){
+       const catalog=await callMcp(tasks,'mori_topic_catalog',{},false,true);
+       const group=catalog.find(g=>g.items.some(i=>i.title==='review-facts-explicit'));
+       const item=group.items.find(i=>i.title==='review-facts-explicit');
+       await callMcp(tasks,'mori_topic_review',{topicId:group.topic.id,itemId:item.id,expectedRevision:item.revision,expectedSpecRevision:item.specRevision,
+         decision:'accepted',evidence:'The successful real branch fully answered the objective; redundant branch failed definitively.',actionKey:'main-facts-review'},false,true);
+     }
+     text=explicit?'Main accepted actual result.':'Main consumed actual result without conclusion.';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
   else if(text.startsWith('audit-parallel-branches')){
    (async()=>{
      const topic=await callMcp(tasks,'mori_topic_select',{title:'并行核对',actionKey:'parallel-topic'},false,true);
@@ -7994,3 +8035,63 @@ test("scheduled topic checks an unresolved execution, explicit Agent notice alon
     expect(store.findActionForSource(auth.scopeId,"occurrence-yes-notice","notice",auth)?.receipt).toEqual({requested:true,deliveryConfirmed:false});
   }finally{await f.close();}
 },35000);
+
+test("v3 multi-branch Main result consumes all actual terminal receipts before the one orphan fallback; explicit verdict needs no extra run",async()=>{
+  for(const mode of ["explicit","orphan"] as const){
+    const f=await scopedWorkerFixture();
+    try{
+      const exists=async(name:string)=>!!await fs.stat(path.join(f.root,name)).catch(()=>undefined);
+      const wait=async(predicate:()=>boolean|Promise<boolean>)=>{
+        for(let i=0;i<700;i++){if(await predicate())return;await Bun.sleep(10);}
+        throw Error("timed out waiting for exact native event");
+      };
+      const releases=["review-facts-worker-release","review-facts-first-receipt-release","review-facts-last-receipt-release"];
+      const release=(name:string)=>fs.writeFile(path.join(f.root,name),"go");
+      const rows=()=>f.db.prepare("SELECT bus_message_id,endpoint_state,endpoint_request FROM session_messages WHERE meta_kind='endpoint.result'").all() as Array<{bus_message_id:string;endpoint_state:string;endpoint_request:string}>;
+      const reviews=()=>rows().filter(r=>JSON.parse(r.endpoint_request).payload?.mainReviewActionId);
+      const workers=()=>rows().filter(r=>JSON.parse(r.endpoint_request).from.kind==="subtask");
+      await f.service.send("audit-review-facts:"+mode,"desktop","review-facts-native-"+mode,[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
+      const item=f.operator.topics.catalog(f.auth.scopeId,f.auth).flatMap(g=>g.items).find(i=>i.title==="review-facts-"+mode)!;
+      expect(item).toBeDefined();
+      const current=()=>f.operator.topics.getCurrentWorkItem(item.id,f.auth)!;
+      const facts=()=>f.operator.topics.readExecutionFacts(item.id,item.topicId,f.auth);
+      await wait(()=>exists("review-facts-worker-started"));
+      await wait(()=>exists("review-facts-first-receipt-started"));
+      expect(facts().map(f=>f.state).sort()).toEqual(["running","succeeded"]);
+      expect(current().businessState).toBe("open");
+      expect(reviews()).toHaveLength(0);
+      expect(f.operator.topics.pendingMainReviewWakes()).toHaveLength(0);
+      // Finish the sibling while the first native Main result is being consumed.
+      // The business is now factually ready. The second actual terminal result
+      // is still NOT consumed, so a separate internal review must not jump ahead.
+      await release(releases[0]!);
+      await wait(()=>facts().some(x=>x.state==="failed"));
+      expect(current().businessState).toBe("awaiting_review");
+      await release(releases[1]!);
+      await wait(()=>exists("review-facts-last-receipt-started"));
+      expect(workers().filter(r=>r.endpoint_state==="consumed")).toHaveLength(1);
+      expect(reviews()).toHaveLength(0);
+      expect(f.operator.topics.pendingMainReviewWakes()).toHaveLength(0);
+      await release(releases[2]!);
+      await wait(()=>workers().length===2&&workers().every(r=>r.endpoint_state==="consumed"));
+      if(mode==="explicit"){
+        expect(current().businessState).toBe("accepted");
+        expect(reviews()).toHaveLength(0);
+      }else{
+        await wait(()=>reviews()[0]?.endpoint_state==="consumed");
+        expect(current().businessState).toBe("awaiting_review");
+        expect(reviews()).toHaveLength(1);
+        expect(f.operator.topics.latestMainReviewWake(item.id,item.topicId,f.auth)?.outcome).toBe("no_conclusion");
+      }
+      for(let i=0;i<3;i++){await f.service["drainMainReviews"]();await f.bus.drainEndpoints(f.service.assistantId);}
+      expect(reviews()).toHaveLength(mode==="orphan"?1:0);
+      expect(facts().map(x=>x.state).sort()).toEqual(["failed","succeeded"]);
+      expect(f.service["subtasks"].workersForItem(item.id)).toHaveLength(2);
+      expect(f.operator.topics.pendingMainReviewWakes()).toHaveLength(0);
+    }finally{
+      for(const name of ["review-facts-worker-release","review-facts-first-receipt-release","review-facts-last-receipt-release"])
+        await fs.writeFile(path.join(f.root,name),"exit").catch(()=>{});
+      await f.close();
+    }
+  }
+},30000);

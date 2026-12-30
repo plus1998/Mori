@@ -12,6 +12,7 @@ import type { TopicActivityCommand, TopicActivityRuntimeFacts, TopicActivityBran
 import {inboxKey as inboxIdentityKey,type MoriAssistantInbox,type BodyQueueCommand,type BodyQueueRow,type QueueImageRef} from "./mori-assistant-inbox";
 import {SessionResourceBusy} from "./session-execution-resources";
 import type { SessionEndpointBus, SessionEndpointCommand, SessionEndpointAck, SessionEndpointAttempt, SessionEndpointReceipt } from "./session-endpoint";
+import {topicExecutionReadyForReview} from "../shared/mori-topic-business-state";
 import { MORI_TOPIC_TOOLS, MORI_TOPIC_TOOL_NAMES } from "./mori-assistant-topic-tools";
 import { mkdir, realpath, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -1366,7 +1367,8 @@ export class MoriAssistantService {
         const run=v2.getRun(intent.threadId,intent.runId);
         if(run?.status!=="completed")continue;
         const answerIds=v2.bootstrap(intent.threadId).messages.filter(message=>message.runId===intent.runId&&message.role==="assistant"&&message.channel==="answer"&&message.status==="final"&&message.body.trim()).map(message=>message.messageId);
-        if(answerIds.length)store.finishDirectWork(intent.actionId,{threadId:intent.threadId,runId:intent.runId,answerIds},intent.auth);
+        if(answerIds.length)store.finishDirectWork(intent.actionId,{threadId:intent.threadId,runId:intent.runId,answerIds},intent.auth,
+          binding=>this.prepareMainReviewForConsumedWork(binding));
       }catch{/* A missing/stale grant or unproven final is pending review, never a retry. */}
     }
     // A started body action survives restart; a crash does not mean it completed.
@@ -3576,7 +3578,8 @@ export class MoriAssistantService {
         for(const direct of this.lane.directWorkCompletions.values()){
           try{
             this.assertTopicAuthority(direct.auth);
-            this.topicStore.finishDirectWork(direct.actionId,{runId,threadId,answerIds:answers.filter(a=>!a.interrupted&&a.body.trim()).map(a=>a.id)},direct.auth);
+            this.topicStore.finishDirectWork(direct.actionId,{runId,threadId,answerIds:answers.filter(a=>!a.interrupted&&a.body.trim()).map(a=>a.id)},direct.auth,
+              binding=>this.prepareMainReviewForConsumedWork(binding));
           }catch(error){this.error="直接工作记录待核对："+redactThreadError(error instanceof Error?error.message:String(error)).message;}
         }
       }
@@ -5635,6 +5638,8 @@ export class MoriAssistantService {
     }
     if(name==="mori_topic_review") {
       const state=str("decision");
+      if((state==="accepted"||state==="cancelled")&&this.hasUnconfirmedWorkEffects(str("itemId"),auth))
+        throw Error("存在尚未确认停止或核对的项目资源，不能验收或取消。");
       if(state==="accepted"&&store.hasPendingOwnerReview(str("itemId"),topicId,auth))
         throw Error("明确的人工验收仍待原用户确认，请勿代为批准。");
       const direct=this.lane.directWorkCompletions.get(str("itemId"));
@@ -5912,7 +5917,8 @@ export class MoriAssistantService {
       const answers=v2.readHandoffSourceItems(thread.id,message.createdSeq).messages.filter(m=>m.runId===run.runId&&m.role==="assistant"&&m.channel==="answer"&&m.status==="final");
       const result=answers.map(m=>m.body).join("\n\n").slice(0,16000);
       this.topicStore!.recordExecution({executionKey:entry.executionKey,itemId:w.itemId,topicId,specRevision:w.specRevision,attempt:entry.attempt,auth:w.auth,state,
-        receipt:{threadId:thread.id,runId:run.runId,status:run.status,result,answerIds:answers.map(m=>m.messageId)}});
+        receipt:{threadId:thread.id,runId:run.runId,status:run.status,result,answerIds:answers.map(m=>m.messageId),
+          ...(state==="failed"&&entry.lease?{needsReconciliation:true}:{})}});
       if(["succeeded","failed","cancelled","blocked"].includes(state)&&bus){
         const actionKey="project-event:"+run.runId+":"+state;
         await bus.dispatchEndpoint({assistantId:this.assistantId,scopeId:w.auth.scopeId,subjectId:w.itemId,permissionKey:this.topicPermissionKey(w.auth),sourceKey:entry.attempt,actionKey,
@@ -5982,6 +5988,9 @@ export class MoriAssistantService {
       f.state==="failed"&&f.receipt&&typeof f.receipt==="object"&&(f.receipt as {needsReconciliation?:boolean}).needsReconciliation===true))
       throw new Error("原事项有实际执行效果待核对，先核实或确认安全的独立目标，不重复派发可能冲突的工作。");
   }
+  private hasUnconfirmedWorkEffects(itemId:string,auth:TopicAuthority):boolean {
+    return this.sessionBus?.executionResources.hasUnconfirmedSubject({assistantId:this.assistantId,scopeId:auth.scopeId,subjectId:itemId})??false;
+  }
   private mainReviewTool(name:string):boolean {
     return ["mori_topic_review_state","mori_topic_review","mori_topic_request_owner_review","mori_topic_progress"].includes(name);
   }
@@ -5991,8 +6000,8 @@ export class MoriAssistantService {
       const source=this.inbox?.get(wake.originalSourceKey);
       if(source&&(source.recalledAt||["cancelled","rejected","unknown"].includes(source.state)))return false;
       const store=this.topicStore!;
-      const explicit=store.readOwnerReview(wake.itemId,wake.topicId,wake.auth);
-      return this.settings.enabled&&!this.closed&&!explicit&&store.isMainReviewDue(wake);
+      const explicit=store.hasPendingOwnerReview(wake.itemId,wake.topicId,wake.auth);
+      return this.settings.enabled&&!this.closed&&!explicit&&!this.hasUnconfirmedWorkEffects(wake.itemId,wake.auth)&&store.isMainReviewDue(wake);
     }catch{return false;}
   }
   private isMainReviewEndpoint(c:SessionEndpointCommand):boolean{
@@ -6103,7 +6112,7 @@ export class MoriAssistantService {
     const proof=this.mainReviewNative(current,receipt);
     const terminal=proof?.run?.status==="completed"&&proof.msg.status==="final";
     if(receipt.state==="consumed"&&!terminal)throw Error("原验收回合实际终态待核对。");
-    const outcome=item.businessState!=="awaiting_review"||store.readOwnerReview(item.id,item.topicId,wake.auth)?"settled":
+    const outcome=item.businessState!=="awaiting_review"||store.hasPendingOwnerReview(item.id,item.topicId,wake.auth)?"settled":
       terminal?"no_conclusion":"unknown";
     store.recordMainReviewOutcome(current,outcome,proof?.native);
     this.emit();
@@ -6112,7 +6121,7 @@ export class MoriAssistantService {
     const store=this.topicStore;
     if(!store)return;
     const item=store.getCurrentWorkItem(itemId,auth);
-    if(!item||item.topicId!==topicId||item.businessState!=="awaiting_review"||store.readOwnerReview(itemId,topicId,auth))return;
+    if(!item||item.topicId!==topicId||item.businessState!=="awaiting_review"||store.hasPendingOwnerReview(itemId,topicId,auth)||this.hasUnconfirmedWorkEffects(itemId,auth))return;
     const wake=store.latestMainReviewWake(itemId,topicId,auth);
     if(!wake?.outcome||wake.outcome==="settled")return;
     const source=this.inbox?.get(wake.originalSourceKey);
@@ -6133,11 +6142,67 @@ export class MoriAssistantService {
     }catch{return runtime;}
   }
 
-  private prepareMainReviewAfterResult(c:SessionEndpointCommand,original:SubtaskOrigin,topicId:string,auth:TopicAuthority):void{
+  private prepareMainReviewAfterResult(c:SessionEndpointCommand,receipt:SessionEndpointReceipt,original:SubtaskOrigin,topicId:string,auth:TopicAuthority):void{
     const w=original.topicWork;
     if(!w||w.itemId!==c.subjectId||w.specRevision!==c.revision)return;
+    this.prepareMainReviewForConsumedWork({itemId:w.itemId,topicId,specRevision:c.revision,auth,originalSourceKey:w.sourceKey},{command:c,receipt});
+  }
+  private prepareMainReviewForConsumedWork(binding:{itemId:string;topicId:string;specRevision:number;auth:TopicAuthority;originalSourceKey:string},
+    current?:{command:SessionEndpointCommand;receipt:SessionEndpointReceipt}):void{
+    const {itemId,topicId,specRevision,auth,originalSourceKey}=binding,store=this.topicStore!,bus=this.sessionBus;
+    if(!bus)return;
     this.assertTopicAuthority(auth);
-    this.topicStore!.prepareMainReviewWake({itemId:w.itemId,topicId,specRevision:c.revision,auth,originalSourceKey:w.sourceKey});
+    const source=this.inbox?.get(originalSourceKey);
+    if(source&&(source.recalledAt||["cancelled","rejected","unknown"].includes(source.state)))return;
+    const item=store.getCurrentWorkItem(itemId,auth);
+    if(!item||item.topicId!==topicId||item.specRevision!==specRevision||item.businessState!=="awaiting_review"||
+      store.hasPendingOwnerReview(item.id,topicId,auth)||this.hasUnconfirmedWorkEffects(item.id,auth))return;
+    const facts=store.readExecutionFacts(item.id,topicId,auth);
+    if(!topicExecutionReadyForReview(facts,item.specRevision))return;
+    // A separate result wake is an orphan fallback, not one more normal processing
+    // pass. Wait until every current worker/project result has *actually* been
+    // consumed by Main. The current receipt is independently verified just before
+    // this hook; other receipts must be the exact original durable logical action.
+    const consumed=(sourceKey:string,actionKey:string,origin:SubtaskOrigin,from:SessionEndpointCommand["from"],state:string)=>{
+      const result=current?.command.sourceKey===sourceKey&&current.command.actionKey===actionKey?current:
+        bus.readEndpointResult(this.assistantId,auth.scopeId,item.id,sourceKey,actionKey);
+      if(!result||result.receipt.state!=="consumed"||result.command.subjectId!==item.id||
+        result.command.revision!==item.specRevision||result.command.permissionKey!==this.topicPermissionKey(auth)||
+        result.command.from.kind!==from.kind||result.command.from.id!==from.id||
+        result.command.to.kind!=="assistant"||result.command.to.id!==topicId)return false;
+      let event:{state?:string;event?:string;executionRevision?:number};
+      try{event=JSON.parse(result.command.body);}catch{return false;}
+      if(!event||event.state!==state||event.event==="question"||event.executionRevision!==item.specRevision)return false;
+      return this.bodyResultEvidence(result.command,{busMessageId:result.receipt.busMessageId,receipt:result.receipt},
+        origin,topicId,auth)?.state==="consumed";
+    };
+    for(const fact of facts.filter(f=>f.specRevision===item.specRevision&&!f.superseded)){
+      const task=this.subtasks.workersForItem(item.id).find(t=>fact.executionKey==="subtask:"+t.taskId+":"+t.runId+":"+item.specRevision&&
+        fact.attempt===t.runId&&this.workerMatches(t,auth,topicId,item.id));
+      if(task){
+        // A queued task cancelled before any native attempt has no result to consume.
+        if(fact.state==="cancelled"&&task.status==="cancelled"&&!task.startedAt&&!task.nativeId)continue;
+        const nativeState=task.status==="completed"?"succeeded":task.status;
+        if(nativeState!==fact.state||!consumed("worker:"+task.runId,"result",task.origin,{kind:"subtask",id:task.taskId},task.status))return;
+        continue;
+      }
+      const project=Object.entries(this.store.state.topicProjectExecutions??{}).find(([,entry])=>entry.executionKey===fact.executionKey&&entry.attempt===fact.attempt);
+      if(project){
+        const [id,entry]=project;
+        const runId=(fact.receipt as {runId?:string}|undefined)?.runId;
+        if(!runId||!consumed(entry.attempt,"project-event:"+runId+":"+fact.state,entry.origin,{kind:"project",id},fact.state))return;
+        continue;
+      }
+      // A verified native Main direct result is already consumed in its original
+      // run. Other missing native bindings are deliberately not treated as proof.
+      const direct=fact.receipt as {threadId?:string;runId?:string;answerIds?:string[]}|undefined;
+      const v2=this.deps.conversations.conversationV2();
+      if(!direct?.threadId||!direct.runId||!direct.answerIds?.length||fact.executionKey!==topicDirectExecutionKey(item.id,direct.runId,item.specRevision)||
+        v2.getRun(direct.threadId,direct.runId)?.status!=="completed"||
+        !direct.answerIds.every(id=>{const message=v2.getMessage(direct.threadId!,id);return !!message&&message.runId===direct.runId&&
+          message.role==="assistant"&&message.channel==="answer"&&message.status==="final"&&!message.isDeleted;}))return;
+    }
+    store.prepareMainReviewWake(binding);
   }
   private canRestoreResultInput(message:ConversationMessage):boolean {
     if(this.deps.conversations.listThreadFollowUps(message.conversationId).some(f=>f.conversationMessageId===message.messageId))return false;
@@ -6211,7 +6276,7 @@ export class MoriAssistantService {
         if(!original)return;
         if(this.bodyResultEvidence(c,{busMessageId:receipt.busMessageId,receipt},original,binding.topicId,binding.auth)?.state!=="consumed")
           throw new Error("原生回投真实消费未核实。");
-        this.prepareMainReviewAfterResult(c,original,binding.topicId,binding.auth);
+        this.prepareMainReviewAfterResult(c,receipt,original,binding.topicId,binding.auth);
       },
       onReceipt:(c,receipt)=>{
         if(c.operation==="result"&&this.isMainReviewEndpoint(c))this.observeMainReview(this.mainReviewContext(c),receipt);
@@ -6339,7 +6404,15 @@ export class MoriAssistantService {
           ...(task.confirmedInputReceipts?.[consumed.id]?{nativeReceipt:task.confirmedInputReceipts[consumed.id]}:{})}}:{})});
       }
       this.topicStore!.recordExecution({executionKey:key,itemId:w.itemId,topicId,specRevision:w.specRevision,attempt:task.runId,auth:w.auth,state,
-        receipt:{nativeId:task.nativeId??task.taskId,state:task.status,...(task.stopReceipt?{confirmedStop:task.stopReceipt}:{}),...(task.status==="completed"?{result:task.result,files:task.files}:{}),...(task.status==="interrupted"?{needsReconciliation:true}:{})}});
+        receipt:{nativeId:task.nativeId??task.taskId,state:task.status,...(task.stopReceipt?{confirmedStop:task.stopReceipt}:{}),...(task.status==="completed"?{result:task.result,files:task.files}:{}),...(task.status==="interrupted"||task.inputs.some(i=>i.status==="unknown")?{needsReconciliation:true}:{})}});
+      // If a queued branch was cancelled before a native attempt, no worker
+      // result will ever arrive. Only the already verified Main consumption of
+      // other terminal results can qualify this as an orphan; a normal active
+      // Main decision still wins at the review delivery gate.
+      if(task.status==="cancelled"&&!task.startedAt&&!task.nativeId){
+        this.prepareMainReviewForConsumedWork({itemId:w.itemId,topicId,specRevision:w.specRevision,auth:w.auth,originalSourceKey:w.sourceKey});
+        this.scheduleMainReviewDrain();
+      }
       if(task.stopCommandId&&task.status==="cancelled")try{
         this.sessionBus?.recordEndpointReceipt(this.assistantId,task.stopCommandId,{state:"stopped",nativeId:task.taskId,turnId:task.stopReceipt?.turnId??task.runId});
       }catch{/* Pending acknowledgement is reconciled from the exact persisted native status. */}
@@ -6405,7 +6478,7 @@ export class MoriAssistantService {
       represented.add(key);
       const previousVersion=spec!==item.specRevision;
       const inputStatus=task.inputs.at(-1)?.status;
-      const unknown=task.status==="interrupted"||inputStatus==="unknown";
+      const unknown=task.status==="interrupted"||task.inputs.some(i=>i.status==="unknown");
       const active=["starting","waiting","running","question","stopping"].includes(task.status);
       const successor=workers.some(t=>t.previous===task.taskId);
       const actions:TopicActivityBranch["actions"]=[];
@@ -6447,7 +6520,8 @@ export class MoriAssistantService {
         (!!run&&run.runId===latest?.runId&&v2.latestUserMessageId(id)===record.requestId||!run&&!latest&&fact.state==="queued"&&
           v2.latestUserMessageId(id)===record.requestId&&["queued","running"].includes(thread.status));
       const settledFact=!!fact&&["succeeded","failed","cancelled"].includes(fact.state);
-      const unknown=(!exact&&!settledFact)||fact?.state==="unknown"||fact?.state==="interrupted";
+      const unknown=(!exact&&!settledFact)||fact?.state==="unknown"||fact?.state==="interrupted"||
+        !!(fact?.receipt as {needsReconciliation?:boolean}|undefined)?.needsReconciliation;
       const actions:TopicActivityBranch["actions"]=[];
       if(exact&&active&&!record.stopBusId)actions.push("stop");
       if(exact&&!previousVersion&&!unknown&&!record.stopBusId&&thread&&!["failed","blocked","awaiting_plan"].includes(thread.status)){
@@ -6467,11 +6541,12 @@ export class MoriAssistantService {
     for(const fact of facts){
       if(represented.has(fact.executionKey))continue;
       const direct=fact.executionKey.startsWith("direct:");
-      const settled=["succeeded","failed","cancelled"].includes(fact.state);
+      const uncertain=!!(fact.receipt as {needsReconciliation?:boolean}|undefined)?.needsReconciliation;
+      const settled=["succeeded","failed","cancelled"].includes(fact.state)&&!uncertain;
       if(settled&&!direct)continue;
       const previousVersion=fact.specRevision!==item.specRevision;
       const directSession=direct&&settled&&!previousVersion?store.currentSession(item.topicId,auth):undefined;
-      const stage:TopicActivityBranch["stage"]=fact.state==="unknown"||fact.state==="interrupted"?"reconcile":
+      const stage:TopicActivityBranch["stage"]=uncertain||fact.state==="unknown"||fact.state==="interrupted"?"reconcile":
         direct&&fact.state==="succeeded"?"review":direct&&fact.state==="cancelled"?"stopped":
         fact.state==="running"?"running":fact.state==="queued"?"queued":"blocked";
       branches.push({view:{token:hash("evidence",fact.executionKey,fact.attempt,fact.specRevision),
@@ -6498,7 +6573,7 @@ export class MoriAssistantService {
     try{
       const item=this.topicItem(topicId,itemId,auth);
       if(item.businessState==="legacy_closed"||!this.topicStore!.canReadWorkItemEvidence(item.id,topicId,auth))return {actions:[]};
-      const ownerReview=this.topicStore!.readOwnerReview(item.id,topicId,auth);
+      const ownerReview=this.hasUnconfirmedWorkEffects(item.id,auth)?undefined:this.topicStore!.readOwnerReview(item.id,topicId,auth);
       const ownerReviewHold=this.topicStore!.readOwnerReviewHold(item.id,topicId,auth);
       const branches=this.desktopWorkBranches(item,auth),activeExecution=this.isExecutingMainWork(item,auth)||branches.some(b=>b.view.activeExecution);
       if(!branches.length)return {actions:[...(item.businessState==="cancelled"?[]:["append","revise"] as const),...(ownerReview?["review"] as const:[]),...(ownerReviewHold?["waive_review"] as const:[])],...(ownerReview?{ownerReview}:{}),...(ownerReviewHold?{ownerReviewHold}:{}),...(activeExecution?{activeExecution:true}:{})};
@@ -6555,6 +6630,7 @@ export class MoriAssistantService {
       return result;
     }
     if(command.action==="review"){
+      if(this.hasUnconfirmedWorkEffects(item.id,auth))throw Error("存在尚未确认停止或核对的项目资源，不能验收。");
       if(!facts.ownerReview||command.decisionToken!==facts.ownerReview.token)throw Error("原人工验收请求已改变。");
       return store.confirmOwnerReview({itemId:item.id,topicId:item.topicId,expectedSpecRevision:command.expectedSpecRevision,expectedRevision:command.expectedRevision,
         token:command.decisionToken,auth,sourceKey:"desktop:"+command.commandId,actionKey:"review"});

@@ -50,11 +50,13 @@ export function workActivityStage(
   if (facts.includes("queued") || runtime.branches?.some(b=>b.stage==="queued")) return "queued";
   if (item.businessState === "accepted") return "done";
   if (item.businessState === "cancelled") return "stopped";
-  if (facts.some((e) => e === "failed" || e === "blocked" || e === "interrupted") || runtime.branches?.some(b=>b.stage==="blocked"&&b.previousVersion)) return "blocked";
+  if (facts.some((e) => e === "blocked" || e === "interrupted") || runtime.branches?.some(b=>b.stage==="blocked"&&b.previousVersion&&item.businessState!=="awaiting_review")) return "blocked";
   if (item.businessState === "changes_requested") return "changes";
   if (item.businessState === "awaiting_review" && workActivityOwnerAttention("user_review",runtime)) return "user_review";
   if (item.businessState === "awaiting_review" && runtime.reviewRecovery) return "review_pending";
-  if (item.businessState === "awaiting_review" || facts.includes("succeeded")) return "review";
+  if (item.businessState === "awaiting_review") return "review";
+  if (facts.includes("failed")) return "blocked";
+  if (facts.includes("succeeded")) return "review";
   if (facts.length && facts.every((e) => e === "cancelled")) return "stopped";
   // An old waiting-owner status alone may be a stale worker receipt with no
   // current native question or owner handoff. Do not invent a question.

@@ -1,4 +1,4 @@
-import type {TopicBusinessState} from "./mori-topic";
+import type {TopicBusinessState,TopicExecutionState} from "./mori-topic";
 
 /** Topic business state is authoritative; legacy work-tracker status is a
  * compatible projection, not an independent way to reopen or close work. */
@@ -19,4 +19,18 @@ export function topicBusinessReviewAllowed(state:TopicBusinessState|string,decis
 }
 export function topicBusinessCanReceiveSuccess(state:TopicBusinessState|string):boolean{
   return state==="open"||state==="awaiting_review"||state==="changes_requested";
+}
+
+/** Objective execution readiness is not a business verdict. A definite failed
+ * or cancelled sibling is evidence Main can weigh, not a veto. Uncertain
+ * effects, unresolved native work and unverified success remain a hard fence. */
+export type TopicReviewExecution = {state:TopicExecutionState;specRevision:number;receipt?:unknown;superseded?:boolean};
+export function topicExecutionKnownTerminal(f:TopicReviewExecution):boolean {
+  if(f.receipt && typeof f.receipt==="object" && "needsReconciliation" in f.receipt && f.receipt.needsReconciliation)return false;
+  return f.state==="failed"||f.state==="cancelled"||f.state==="succeeded"&&f.receipt!=null;
+}
+export function topicExecutionReadyForReview(facts:readonly TopicReviewExecution[],specRevision:number):boolean {
+  const live=facts.filter(f=>!f.superseded);
+  return live.some(f=>f.specRevision===specRevision&&f.state==="succeeded"&&topicExecutionKnownTerminal(f)) &&
+    live.every(topicExecutionKnownTerminal);
 }

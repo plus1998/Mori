@@ -2716,7 +2716,7 @@ export class OperatorStore {
         if(spec!==undefined && spec!==null && attempt && (!previousFact?.topic_attempt || previousFact.topic_attempt===attempt || (previousFact.topic_spec_revision ?? 0)<spec)
           &&!["succeeded","failed","cancelled"].includes(previousFact?.topic_execution_state??"")){
           this.db.prepare("UPDATE assistant_executions SET topic_spec_revision=?,topic_attempt=?,topic_execution_state=?,topic_receipt_json=? WHERE execution_key=?").run(spec,attempt,fact,JSON.stringify({status,key:execution.key}),execution.key);
-          if(spec===item.specRevision && fact==="succeeded")this.topics.advanceWorkForSuccessfulExecution(item.id,execution.key,spec);
+          this.topics.reconcileWorkReviewReadiness(item.id);
         }
         return this.getWorkItem(item.id);
       }

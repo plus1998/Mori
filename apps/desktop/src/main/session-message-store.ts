@@ -516,6 +516,14 @@ export class SessionMessageStore {
     });
   }
 
+  /** Exact durable logical action lookup; no reservation, delivery or retry. */
+  getEndpointBySource(owner:string,scopeId:string,sourceKey:string,actionKey:string):EndpointRecord|undefined {
+    const row=this.db.prepare(`SELECT bus_message_id FROM session_messages
+      WHERE endpoint_owner=? AND endpoint_scope=? AND endpoint_source=? AND endpoint_action=?`)
+      .get(owner,scopeId,sourceKey,actionKey);
+    return row?this.getEndpoint(owner,String(row.bus_message_id)):undefined;
+  }
+
   getEndpoint(owner: string, id: string): EndpointRecord | undefined {
     const row = this.db.prepare(`SELECT body,endpoint_request,endpoint_receipt,endpoint_epoch,endpoint_attempts,endpoint_next_turn,endpoint_hold
       FROM session_messages WHERE bus_message_id=? AND endpoint_owner=?`).get(id,owner);

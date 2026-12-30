@@ -291,6 +291,9 @@ describe("native write fences and safe account handover", () => {
         e = { actionKey: "upload", payload: { version: 1 } };
       expect(resources.beginEffect(one, e).disposition).toBe("execute");
       expect(resources.beginEffect(one, e).disposition).toBe("unknown");
+      expect(resources.hasUnconfirmedSubject(req)).toBeTrue();
+      expect(resources.hasUnconfirmedSubject({...req,subjectId:"other-item"})).toBeFalse();
+      expect(resources.hasUnconfirmedSubject({...req,scopeId:"other-scope"})).toBeFalse();
       expect(resources.canAcquire(one.resourceKey)).toBe(false);
       expect(resources.canAcquire(one.resourceKey,one)).toBe(true);
       expect(resources.canAcquire("another-checkout",{...one,attemptId:"next"})).toBe(false);
@@ -308,9 +311,11 @@ describe("native write fences and safe account handover", () => {
         "停用",
       );
       resources.confirmStopped(one, { kind: "native_terminal", reference: "native turn 1 stopped" });
+      expect(resources.hasUnconfirmedSubject(req)).toBeTrue(); // stopped writer, unknown external effect
       expect(resources.canAcquire(one.resourceKey)).toBe(false);
       expect(() => resources.claim(next)).toThrow("效果待核对");
       resources.reconcileEffect(one, { ...e, state: "applied", evidence: { externalReceipt: "fixture-10" } });
+      expect(resources.hasUnconfirmedSubject(req)).toBeFalse();
       expect(() => resources.claim({ ...next, accountId: "c" })).toThrow("账号池");
       expect(() => resources.claim({ ...next, actual: { ...req.actual, model: "other" } })).toThrow("保持");
       expect(resources.canAcquire(one.resourceKey)).toBe(true);

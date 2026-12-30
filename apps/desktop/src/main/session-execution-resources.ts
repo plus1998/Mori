@@ -84,6 +84,16 @@ export class SessionExecutionResources {
     if(work && this.one("SELECT 1 FROM session_execution_claims WHERE work_key=? AND state!='stopped' AND attempt_id!=? LIMIT 1",work,owner?.attemptId??""))return false;
     return !this.one("SELECT 1 FROM session_execution_effects WHERE state='unknown' AND (resource_key=? OR work_key=?) LIMIT 1",resourceKey,work??"");
   }
+  /** A subject's own unresolved writers/effects are a safety fence, independent
+   * of ordinary failed business results or another subject occupying a resource. */
+  hasUnconfirmedSubject(input:{assistantId:string;scopeId:string;subjectId:string}):boolean {
+    return !!this.one(`SELECT 1 FROM session_execution_claims c
+      WHERE json_extract(c.lease_json,'$.assistantId')=? AND json_extract(c.lease_json,'$.scopeId')=?
+      AND json_extract(c.lease_json,'$.subjectId')=? AND (c.state!='stopped' OR EXISTS(
+        SELECT 1 FROM session_execution_effects e WHERE e.token=c.token AND e.state='unknown')) LIMIT 1`,
+      input.assistantId,input.scopeId,input.subjectId);
+  }
+
   claim(input: Claim): SessionExecutionLease {
     const { authorizedAccounts, ...fields } = input;
     for (const s of [

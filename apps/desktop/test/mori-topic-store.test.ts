@@ -711,3 +711,154 @@ test("Main review wake atomically survives SQLite restart, with no inferred revi
     expect(f.s.pendingMainReviewWakes()).toHaveLength(0);
   }finally{f.o.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test("review readiness waits for all actual branches; known failure or cancellation does not decide business acceptance",()=>{
+  const {o,s,scope}=fixture();
+  try{
+    const {sc,auth}=scope(),topic=s.createTopic({scopeId:sc.id,title:"Two branches",auth});
+    for(const terminal of ["failed","cancelled"] as const){
+      const item=o.createTopicWorkItem({topicId:topic.id,title:terminal,objective:"Use any verified equivalent research result",sourceKey:terminal,actionKey:"item",auth});
+      const a={itemId:item.id,topicId:topic.id,specRevision:1,auth,executionKey:terminal+":a",attempt:terminal+":a"};
+      const b={...a,executionKey:terminal+":b",attempt:terminal+":b"};
+      for(const fact of [a,b])s.registerExecution({...fact,execution:{key:fact.executionKey,status:"running"}});
+      s.recordExecution({...b,state:"running"});
+      s.recordExecution({...a,state:"succeeded",receipt:{result:"actual evidence"}});
+      expect(s.getCurrentWorkItem(item.id,auth)?.businessState).toBe("open");
+      const prepare=()=>s.prepareMainReviewWake({itemId:item.id,topicId:topic.id,specRevision:1,auth,originalSourceKey:terminal});
+      expect(prepare()).toBeUndefined();
+      const review={itemId:item.id,topicId:topic.id,expectedSpecRevision:1,state:"accepted" as const,evidence:"Reviewed verified equivalent result",auth};
+      expect(()=>s.reviewWorkItem(review)).toThrow("未完成");
+      // The legacy native tracker sends objective terminal facts too.
+      o.syncExecution({key:b.executionKey,topicSpecRevision:1,topicAttempt:b.attempt,status:terminal});
+      const ready=s.getCurrentWorkItem(item.id,auth)!;
+      expect(ready.businessState).toBe("awaiting_review");
+      expect(o.getWorkItem(item.id)?.status).not.toBe("done");
+      const wake=prepare()!;
+      expect(wake.executionKeys.sort()).toEqual([a.executionKey,b.executionKey].sort());
+      expect(s.isMainReviewDue(wake)).toBeTrue();
+      expect(prepare()?.actionId).toBe(wake.actionId);
+      expect(s.reviewWorkItem(review).businessState).toBe("accepted");
+      expect(prepare()).toBeUndefined();
+      expect(s.isMainReviewDue(wake)).toBeFalse();
+    }
+  }finally{o.close();}
+});
+
+test("unknown writers, historical unfinished branches, and durable human holds fence review despite a sibling receipt",()=>{
+  const {o,s,scope}=fixture();
+  try{
+    const {sc,auth:grant}=scope({platform:"desktop",chatType:"local"}),auth={...grant,isOwner:true};
+    const topic=s.createTopic({scopeId:sc.id,title:"Unsafe branch",auth});
+    const make=(title:string)=>{
+      const item=o.createTopicWorkItem({topicId:topic.id,title,objective:"Verify original goal",sourceKey:title,actionKey:"item",auth});
+      const add=(suffix:string,specRevision=1)=>{
+        const f={itemId:item.id,topicId:topic.id,executionKey:title+":"+suffix,attempt:title+":"+suffix,specRevision,auth};
+        s.registerExecution({...f,execution:{key:f.executionKey,status:"running"}});return f;
+      };
+      const review=()=>s.reviewWorkItem({itemId:item.id,topicId:topic.id,expectedSpecRevision:s.getCurrentWorkItem(item.id,auth)!.specRevision,
+        state:"accepted",evidence:"Actual evidence is sufficient",auth});
+      const wake=()=>s.prepareMainReviewWake({itemId:item.id,topicId:topic.id,specRevision:s.getCurrentWorkItem(item.id,auth)!.specRevision,auth,originalSourceKey:title});
+      return {item,add,review,wake};
+    };
+    for(const state of ["unknown","interrupted","blocked","failed"] as const){
+      const x=make(state),a=x.add("a"),b=x.add("b");
+      s.recordExecution({...a,state:"succeeded",receipt:{result:"done"}});
+      s.recordExecution({...b,state,receipt:{needsReconciliation:true}});
+      expect(x.wake()).toBeUndefined();
+      expect(()=>x.review()).toThrow();
+      expect(()=>s.reviewWorkItem({itemId:x.item.id,topicId:topic.id,expectedSpecRevision:1,state:"cancelled",auth,evidence:"do not ignore uncertainty"})).toThrow("核对");
+    }
+    const old=make("Old writer"),a=old.add("old");
+    s.recordExecution({...a,state:"running"});
+    s.mutateWorkItem({topicId:topic.id,itemId:old.item.id,expectedSpecRevision:1,objective:"New goal",sourceKey:"new",actionKey:"revise",auth});
+    const newer=old.add("new",2);
+    s.recordExecution({...newer,state:"succeeded",receipt:{result:"current evidence"}});
+    expect(old.wake()).toBeUndefined();
+    expect(()=>old.review()).toThrow();
+    s.recordExecution({...a,state:"cancelled",receipt:{confirmed:true}});
+    expect(s.getCurrentWorkItem(old.item.id,auth)?.businessState).toBe("awaiting_review");
+    expect(old.review().businessState).toBe("accepted");
+    const held=make("Human hold"),h=held.add("known");
+    s.recordExecution({...h,state:"succeeded",receipt:{result:"done"}});
+    const prior=s.getCurrentWorkItem(held.item.id,auth)!;
+    s.requestOwnerReview({itemId:held.item.id,topicId:topic.id,expectedRevision:prior.revision,expectedSpecRevision:1,auth,prompt:"Human judgement required",sourceKey:"held",actionKey:"request"});
+    expect(s.readOwnerReview(held.item.id,topic.id,auth)).toBeDefined();
+    // The old obligation is still genuine even if the evidence fingerprint changes.
+    const extra=held.add("extra");
+    s.recordExecution({...extra,state:"failed",receipt:{reason:"ordinary known failure"}});
+    expect(s.readOwnerReview(held.item.id,topic.id,auth)).toBeUndefined();
+    expect(s.hasPendingOwnerReview(held.item.id,topic.id,auth)).toBeTrue();
+    expect(held.wake()).toBeUndefined();
+    expect(()=>held.review()).toThrow("待原用户确认");
+  }finally{o.close();}
+});
+
+test("direct completion proof survives a premature model verdict while a parallel branch is still executing",()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"mixed-direct-review-"));
+  const file=path.join(dir,"operator.sqlite");
+  let f=fixture(new DatabaseSync(file));
+  try{
+    const {sc,auth}=f.scope(),topic=f.s.createTopic({scopeId:sc.id,title:"Mixed",auth});
+    const item=f.o.createTopicWorkItem({topicId:topic.id,title:"Direct and worker",objective:"Independent work on the original goal",sourceKey:"original",actionKey:"item",auth});
+    const start={itemId:item.id,topicId:topic.id,specRevision:1,auth,threadId:"native-main",runId:"native-direct",
+      sourceKey:"original",actionKey:"direct-begin"};
+    const started=f.s.beginDirectWork(start);
+    const worker={itemId:item.id,topicId:topic.id,specRevision:1,auth,executionKey:"subtask:worker:native-worker:1",attempt:"native-worker"};
+    f.s.registerExecution({...worker,execution:{key:worker.executionKey,status:"running",subtaskId:"worker"}});
+    f.s.recordExecution({...worker,state:"running"});
+    const action=f.s.commitAction({scopeId:auth.scopeId,itemId:item.id,topicId:topic.id,sourceKey:"original",actionKey:"direct-completion",intent:"direct_completion",
+      targetRef:item.id,payload:{evidence:"actual independently completed work"},expectedSpecRevision:1,auth});
+    f.s.prepareDirectWork({actionId:action.id,itemId:item.id,topicId:topic.id,specRevision:1,auth,threadId:start.threadId,runId:start.runId,
+      evidence:"actual independently completed work",review:{sourceKey:"original",actionKey:"premature-review",evidence:"Premature review must not erase fact"}});
+    const proof={threadId:start.threadId,runId:start.runId,answerIds:["real-final-answer"]};
+    expect(f.s.finishDirectWork(action.id,proof,auth).businessState).toBe("open");
+    expect(f.s.readExecutionFacts(item.id,topic.id,auth).find(x=>x.executionKey===started.executionKey)).toMatchObject({state:"succeeded",receipt:proof});
+    expect(f.s.pendingDirectWork()).toHaveLength(0);
+    expect(f.s.pendingMainReviewWakes()).toHaveLength(0);
+    expect(f.s.findActionForSource(auth.scopeId,"original","direct-completion",auth)).toMatchObject({status:"committed",receipt:{...proof,reviewNotCommitted:true}});
+    f.o.close();f=fixture(new DatabaseSync(file));
+    expect(f.s.finishDirectWork(action.id,proof,auth).businessState).toBe("open");
+    expect(f.s.readExecutionFacts(item.id,topic.id,auth).filter(x=>x.state==="succeeded")).toHaveLength(1);
+    f.s.recordExecution({...worker,state:"failed",receipt:{reason:"definite alternate worker failure"}});
+    expect(f.s.getCurrentWorkItem(item.id,auth)?.businessState).toBe("awaiting_review");
+    expect(f.s.pendingMainReviewWakes()).toHaveLength(0);
+    expect(f.s.reviewWorkItem({itemId:item.id,topicId:topic.id,expectedSpecRevision:1,state:"accepted",auth,
+      evidence:"New Main decision after reading every actual terminal result"}).businessState).toBe("accepted");
+  }finally{f.o.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test("explicit mixed direct human hold persists before all results, confirmation token only after actual sibling terminal",()=>{
+  const {o,s,scope}=fixture();
+  try{
+    const {sc,auth:grant}=scope({platform:"desktop",chatType:"local"}),auth={...grant,isOwner:true};
+    const topic=s.createTopic({scopeId:sc.id,title:"Owner mixed",auth});
+    const item=o.createTopicWorkItem({topicId:topic.id,title:"Owner mixed",objective:"Human judgment after independent evidence",sourceKey:"mixed-owner",actionKey:"item",auth});
+    const start={itemId:item.id,topicId:topic.id,specRevision:1,auth,threadId:"native-main",runId:"native-direct",
+      sourceKey:"mixed-owner",actionKey:"direct-begin"};
+    const direct=s.beginDirectWork(start);
+    const worker={itemId:item.id,topicId:topic.id,specRevision:1,auth,executionKey:"subtask:mixed-worker:run:1",attempt:"run"};
+    s.registerExecution({...worker,execution:{key:worker.executionKey,status:"running",subtaskId:"mixed-worker"}});
+    s.recordExecution({...worker,state:"running"});
+    const action=s.commitAction({scopeId:auth.scopeId,itemId:item.id,topicId:topic.id,sourceKey:"mixed-owner",actionKey:"direct-completion",intent:"direct_completion",
+      targetRef:item.id,payload:{evidence:"actual work"},expectedSpecRevision:1,auth});
+    s.prepareDirectWork({actionId:action.id,itemId:item.id,topicId:topic.id,specRevision:1,auth,threadId:start.threadId,runId:start.runId,evidence:"actual"});
+    const before=s.getCurrentWorkItem(item.id,auth)!;
+    expect(()=>s.requestOwnerReview({itemId:item.id,topicId:topic.id,expectedRevision:before.revision,expectedSpecRevision:1,auth,
+      prompt:"Owner must review",sourceKey:"bad",actionKey:"request",deferred:{executionKey:worker.executionKey,actionId:action.id}})).toThrow("原生完成证据");
+    expect(s.requestOwnerReview({itemId:item.id,topicId:topic.id,expectedRevision:before.revision,expectedSpecRevision:1,auth,
+      prompt:"Owner must review",sourceKey:"mixed-owner",actionKey:"request",deferred:{executionKey:direct.executionKey,actionId:action.id}}).state).toBe("awaiting_native_final");
+    expect(s.hasPendingOwnerReview(item.id,topic.id,auth)).toBeTrue();
+    expect(s.readOwnerReview(item.id,topic.id,auth)).toBeUndefined();
+    expect(s.finishDirectWork(action.id,{threadId:start.threadId,runId:start.runId,answerIds:["actual-final"]},auth).businessState).toBe("open");
+    expect(s.readOwnerReview(item.id,topic.id,auth)).toBeUndefined();
+    s.recordExecution({...worker,state:"cancelled",receipt:{confirmed:true}});
+    const ready=s.getCurrentWorkItem(item.id,auth)!;
+    expect(ready.businessState).toBe("awaiting_review");
+    expect(s.pendingMainReviewWakes()).toHaveLength(0);
+    const hold=s.readOwnerReview(item.id,topic.id,auth)!;
+    expect(hold.prompt).toBe("Owner must review");
+    expect(()=>s.reviewWorkItem({itemId:item.id,topicId:topic.id,expectedSpecRevision:1,state:"accepted",evidence:"not delegated",auth})).toThrow("待原用户确认");
+    expect(s.confirmOwnerReview({itemId:item.id,topicId:topic.id,expectedSpecRevision:1,expectedRevision:ready.revision,token:hold.token,auth,
+      sourceKey:"desktop:real-user",actionKey:"review"}).businessState).toBe("accepted");
+  }finally{o.close();}
+});

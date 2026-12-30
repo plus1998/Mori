@@ -65,6 +65,7 @@ export type SessionEndpointBus = Pick<
   | "drainEndpoints"
   | "recordEndpointReceipt"
   | "readEndpointReceipt"
+  | "readEndpointResult"
   | "continueEndpoint"
   | "executionResources"
   | "registerCollaborationAdapter"
