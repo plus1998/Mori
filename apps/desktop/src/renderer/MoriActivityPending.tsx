@@ -322,6 +322,7 @@ function ActivityPendingScope({assistantId,pendingInput,view,onOpenPrimaryPendin
   const reader=useRef<PendingActivityReader>(undefined);
   const [selected,setSelected]=useState<Exclude<PendingRow,{kind:"primary"}>>();
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+  const [invalidated,setInvalidated]=useState(false);
   const live=useRef(true),inflight=useRef(false);
   const reload=useCallback(()=>reader.current?.refresh()??Promise.resolve(),[]);
   useEffect(()=>{
@@ -346,11 +347,11 @@ function ActivityPendingScope({assistantId,pendingInput,view,onOpenPrimaryPendin
   const rows=buildActivityPendingRows(snapshot,pendingInput,snapshot?.pendingTopics??(snapshot?view:undefined));
   const choose=(row:PendingRow)=>{
     if(row.kind==="primary"){onOpenPrimaryPending();return;}
-    initialSnapshot.current=row.kind==="approval"?snapshot:undefined;setNotice("");setSelected(row);
+    initialSnapshot.current=row.kind==="approval"?snapshot:undefined;setInvalidated(false);setNotice("");setSelected(row);
   };
-  const close=()=>{if(!busy){setSelected(undefined);setNotice("");initialSnapshot.current=undefined;}};
+  const close=()=>{if(!busy){setSelected(undefined);setInvalidated(false);setNotice("");initialSnapshot.current=undefined;}};
   const action=async(command:ScopeAction)=>{
-    if(!selected||selected.kind!=="approval"||!snapshot||inflight.current||
+    if(invalidated||!selected||selected.kind!=="approval"||!snapshot||inflight.current||
       !snapshot.approvals.some(a=>a.kind===selected.entry.kind&&a.ref===selected.entry.ref&&a.token===selected.entry.token&&a.actionable))return;
     inflight.current=true;setBusy(true);setNotice("");
     try{
@@ -361,22 +362,23 @@ function ActivityPendingScope({assistantId,pendingInput,view,onOpenPrimaryPendin
     finally{inflight.current=false;if(live.current){setBusy(false);await reload();}}
   };
   const selectedApproval=selected?.kind==="approval"?selected.entry:undefined;
-  const stale=Boolean(selectedApproval&&!snapshot?.approvals.some(r=>r.kind===selectedApproval.kind&&r.ref===selectedApproval.ref&&r.token===selectedApproval.token));
+  const stale=Boolean(selectedApproval&&(!initialSnapshot.current||!snapshot?.approvals.some(r=>r.kind===selectedApproval.kind&&r.ref===selectedApproval.ref&&r.token===selectedApproval.token)));
   const selectedTopic=selected?.kind==="topic"?selected.topic:undefined;
   const staleTopic=!!selectedTopic&&!rows.some(r=>r.kind==="topic"&&r.key===selected?.key&&r.topic.threadId===selectedTopic.threadId&&r.topic.platform===selectedTopic.platform);
   useEffect(()=>{
-    if(stale||error)initialSnapshot.current=undefined;
+    if(stale||staleTopic||error){initialSnapshot.current=undefined;if(selected)setInvalidated(true);}
     // A live authority update can remove the exact Topic before its
     // in-flight action returns; the unmounted child cannot clear busy.
     if(staleTopic)setBusy(false);
-  },[stale,staleTopic,error]);
+  },[stale,staleTopic,error,selected]);
+  const hidden=stale||staleTopic||error||invalidated;
   return <>
     <PendingActivityList rows={rows} loading={loading} error={error} onSelect={choose} onReload={()=>void reload()}/>
-    {selected&&<PendingDialog title={stale||staleTopic?ui("待处理"):selected.title} busy={busy} onClose={close}>
-      {selected.kind==="approval"&&!stale&&!error&&initialSnapshot.current&&<ApprovalContent key={selected.key+selected.entry.token}
+    {selected&&<PendingDialog title={hidden?ui("待处理"):selected.title} busy={busy} onClose={close}>
+      {selected.kind==="approval"&&!hidden&&initialSnapshot.current&&<ApprovalContent key={selected.key+selected.entry.token}
         entry={selected.entry} snapshot={initialSnapshot.current} stale={stale||error} busy={busy} notice={notice} onSubmit={action}/>}
-      {selected.kind==="topic"&&!staleTopic&&!error&&<TopicPendingContent assistantId={assistantId} row={selected.topic} busy={busy} onBusyChange={setBusy}/>}
-      {(stale||staleTopic||error)&&<p role="status" className="mori-pending-warning">{ui(notice||"原记录或权限已改变，请重新查看。")}</p>}
+      {selected.kind==="topic"&&!hidden&&<TopicPendingContent assistantId={assistantId} row={selected.topic} busy={busy} onBusyChange={setBusy}/>}
+      {hidden&&<p role="status" className="mori-pending-warning">{ui(notice||"原记录或权限已改变，请重新查看。")}</p>}
     </PendingDialog>}
   </>;
 }
