@@ -37,6 +37,12 @@ interface ComposerFieldSelectProps {
   searchPlaceholder?: string | undefined;
   /** Optional leading visual for a specific option (for built-in providers). */
   renderOptionIcon?: ((option: ComposerFieldOption) => ReactNode) | undefined;
+  /** The compact conversation controls also show the chosen option's icon. */
+  showSelectedIcon?: boolean | undefined;
+  /** Optional fixed menu width; defaults to the existing adaptive field behavior. */
+  menuWidth?: number | undefined;
+  /** A selection may open the next control. Let that control own focus instead. */
+  restoreFocusOnSelect?: ((value: string) => boolean) | undefined;
   children: ReactNode;
 }
 
@@ -105,6 +111,9 @@ export function ComposerFieldSelect({
   searchable = false,
   searchPlaceholder,
   renderOptionIcon,
+  showSelectedIcon = false,
+  menuWidth,
+  restoreFocusOnSelect,
   children,
 }: ComposerFieldSelectProps) {
   const { t } = useTranslation();
@@ -144,7 +153,9 @@ export function ComposerFieldSelect({
     const rect = anchor.getBoundingClientRect();
     const margin = 8;
     const availableWidth = composerFloatingAvailableWidth(margin);
-    const width = Math.min(PANEL_WIDTH, Math.max(TRIGGER_MIN_WIDTH, Math.min(rect.width, availableWidth)));
+    const width = menuWidth !== undefined
+      ? Math.min(menuWidth, availableWidth)
+      : Math.min(PANEL_WIDTH, Math.max(TRIGGER_MIN_WIDTH, Math.min(rect.width, availableWidth)));
     const left = clampComposerFloatingLeft(rect.left, width, margin);
     const spaceAbove = rect.top - margin;
     const spaceBelow = window.innerHeight - rect.bottom - margin;
@@ -162,7 +173,7 @@ export function ComposerFieldSelect({
       zIndex: 10002,
       ...(placeAbove ? { bottom: window.innerHeight - rect.top + 8 } : { top: rect.bottom + 8 }),
     });
-  }, [options.length, searchable]);
+  }, [options.length, searchable, menuWidth]);
 
   const closePanel = useCallback((restoreFocus: boolean) => {
     setOpen(false);
@@ -172,6 +183,10 @@ export function ComposerFieldSelect({
       requestAnimationFrame(() => triggerRef.current?.focus());
     }
   }, []);
+
+  useEffect(() => {
+    if (disabled && open) closePanel(false);
+  }, [disabled, open, closePanel]);
 
   const openPanel = useCallback(() => {
     if (disabled || !hasOptions) {
@@ -246,6 +261,9 @@ export function ComposerFieldSelect({
         }
         closePanel(true);
       } else if (event.key === "Tab") {
+        // The listbox is portaled to body; return to the real trigger's
+        // tab order before letting the browser move next/previous.
+        if (panelRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
         closePanel(false);
       }
     }
@@ -268,8 +286,9 @@ export function ComposerFieldSelect({
   }
 
   function commit(option: ComposerFieldOption) {
+    if (disabled) return;
     onChange(option.value);
-    closePanel(true);
+    closePanel(restoreFocusOnSelect?.(option.value) ?? true);
   }
 
   function handleSearchKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
@@ -358,6 +377,7 @@ export function ComposerFieldSelect({
                   }}
                   type="button"
                   role="option"
+                  disabled={disabled}
                   aria-selected={selected}
                   tabIndex={focusedIndex === index ? 0 : -1}
                   className={
@@ -427,6 +447,9 @@ export function ComposerFieldSelect({
           }
         }}
       >
+        {showSelectedIcon && selectedOption && renderOptionIcon ? (
+          <span className="composer-field-select-trigger-icon" aria-hidden="true">{renderOptionIcon(selectedOption)}</span>
+        ) : null}
         <span
           className={
             isPlaceholder

@@ -1,10 +1,12 @@
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Bot } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ModelRef } from "../shared/ipc";
 import type { MoriAssistantSettings, MoriAssistantSnapshot } from "../shared/mori-assistant";
 import { coreDisplayName, coreIconSrc } from "./SidebarCoreSelector";
 import { formatComposerModelName, formatComposerThinkingEffortLabel } from "./ComposerModelLabel";
 import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
+import { ComposerFieldSelect } from "./ComposerFieldSelect";
 import { SettingsInput, SettingsSelect } from "./components/SettingsControls";
 import { assistantConversationModelPatch, assistantModelPatch, assistantModelRef } from "./mori-assistant-model";
 import { ComposerAcpModelTrigger } from "./ComposerAcpModelTrigger";
@@ -207,6 +209,9 @@ export function AssistantConversationModelPicker({
   const [failure, setFailure] = useState("");
   const [openRequest, setOpenRequest] = useState(0);
   const picked = draftHarness ?? actual;
+  const selectedHarnessDescription = useId();
+  const harnessLabel = picked === "recommended" ? t("moriUi.assistant.recommendedLabel")
+    : ASSISTANT_HARNESSES.find(harness => harness.id === picked)?.label ?? picked;
   const pending = Boolean(draftHarness || draftAcp);
   const draftSettings: MoriAssistantSettings = {
     ...settings, ...draftAcp,
@@ -230,7 +235,7 @@ export function AssistantConversationModelPicker({
     }
   };
   const selectHarness = (value: string) => {
-    if (disabled) return;
+    if (disabled || (value !== "recommended" && !ASSISTANT_HARNESSES.some(harness => harness.id === value))) return;
     setFailure("");
     setDraftAcp(undefined);
     if (value === actual) {
@@ -252,16 +257,25 @@ export function AssistantConversationModelPicker({
   const acpModel = picked === "grok" ? draftSettings.grokModel : draftSettings.agyModel;
   return (
     <div className="mori-conversation-route" data-route-pending={pending || undefined}>
-      <label className="mori-conversation-harness" title="Harness">
-        <span className="sr-only">Harness</span>
-        <select aria-label="Harness" value={picked} disabled={disabled}
-          onChange={event => selectHarness(event.target.value)}>
+      <div className="mori-conversation-harness">
+        <span className="sr-only" id={selectedHarnessDescription}>{harnessLabel}</span>
+        <ComposerFieldSelect aria-label="Harness" aria-describedby={selectedHarnessDescription}
+          title={harnessLabel} value={picked} disabled={disabled} onChange={selectHarness}
+          menuWidth={188} showSelectedIcon
+          restoreFocusOnSelect={value => value === actual || value === "recommended"}
+          renderOptionIcon={({ value }) => {
+            if (value === "recommended") return <Bot size={16} strokeWidth={1.75} aria-hidden />;
+            const agent = ASSISTANT_HARNESSES.find(harness => harness.id === value)?.id;
+            if (!agent) return null;
+            return <img src={coreIconSrc(agent === "grok" || agent === "antigravity" ? "acp" : agent,
+              agent === "antigravity" ? "antigravity" : undefined)} alt="" aria-hidden />;
+          }}>
           {settings.recommendedAccounts.providers.length > 0 || actual === "recommended" ? (
             <option value="recommended">{t("moriUi.assistant.recommendedLabel")}</option>
           ) : null}
           {ASSISTANT_HARNESSES.map(harness => <option key={harness.id} value={harness.id}>{harness.label}</option>)}
-        </select>
-      </label>
+        </ComposerFieldSelect>
+      </div>
       {picked === "recommended" ? <AssistantHarnessModel settings={settings} providers={snapshot.customProviders} /> : isAcp ? (
         <ComposerAcpModelTrigger anchorRef={anchorRef} models={acpModels}
           initialOpen={Boolean(draftHarness)} openRequest={openRequest}

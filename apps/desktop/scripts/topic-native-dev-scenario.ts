@@ -109,28 +109,96 @@ export async function runNativeTopicScenario(
     const snapshot=()=>page.evaluate(async()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
     const offered=(await snapshot()).customProviders.find(p=>p.id==="mori-topic-fixture")!.models.find(m=>m.candidateModelId==="topic-fixture-candidate")!;
     expect(offered).toBeTruthy();
-    const harness=page.getByLabel("Harness",{exact:true});
+    const harness=page.getByRole("button",{name:"Harness",exact:true});
+    const menu=page.getByRole("listbox",{name:"Harness",exact:true});
     const dialog=page.locator(".composer-main-model-picker[role=dialog]");
+    const route=page.locator(".mori-conversation-route");
+    const labels={pi:"Pi",claude:"Claude Code",codex:"Codex",grok:"Grok",antigravity:"Antigravity"};
     const recovered=[];
+    const restoreView=async()=>{
+      await page.waitForFunction(()=>!!window.eco?.moriAssistantSnapshot,undefined,{timeout:30000});
+      if(!await harness.isVisible())await page.getByRole("button",{name:"Mori",exact:true}).click({timeout:30000});
+      await expect(harness).toBeVisible();
+    };
+    const choice=(label:string)=>menu.getByRole("option",{name:label,exact:true});
+    const openHarness=async()=>{await expect(harness).toBeEnabled();await harness.click();await expect(menu).toBeVisible();};
+    const choose=async(label:string)=>{await openHarness();await choice(label).click();await expect(menu).toBeHidden();};
+    // Real light and dark theme tokens, original candidate route, menu checked state, loaded
+    // brand assets, viewport-clamped position, native select absent, and keyboard dismissal.
+    for(const theme of ["light","dark"] as const){
+      await page.evaluate(value=>localStorage.setItem("eco.app-theme",value),theme);
+      await page.reload();await restoreView();
+      await expect(page.locator("html")).toHaveAttribute("data-theme",theme);
+      await expect(route.locator('select[aria-label="Harness"]')).toHaveCount(0);
+      await expect(harness).toHaveAttribute("aria-haspopup","listbox");
+      await expect(harness).toContainText("Codex");
+      await openHarness();
+      const expectedLabels=["推荐账号","Codex","Pi","Claude Code","Grok","Antigravity"];
+      for(const label of expectedLabels)await expect(choice(label)).toHaveCount(1);
+      await expect(menu.getByRole("option")).toHaveCount(6);
+      await expect(choice("Codex")).toHaveAttribute("aria-selected","true");
+      await expect(choice("Codex")).toBeFocused();
+      await expect.poll(()=>menu.locator("img").evaluateAll(imgs=>imgs.length===5&&imgs.every(img=>(img as HTMLImageElement).complete&&(img as HTMLImageElement).naturalWidth>0))).toBe(true);
+      const geometry=await menu.evaluate(e=>{const b=e.getBoundingClientRect();return {left:b.left,top:b.top,right:b.right,bottom:b.bottom,width:innerWidth,height:innerHeight,bg:getComputedStyle(e).backgroundColor};});
+      expect(geometry.left).toBeGreaterThanOrEqual(0);expect(geometry.top).toBeGreaterThanOrEqual(0);
+      expect(geometry.right).toBeLessThanOrEqual(geometry.width);expect(geometry.bottom).toBeLessThanOrEqual(geometry.height);
+      await page.screenshot({path:path.join(root,"composer-harness-"+theme+".png")});
+      await menu.screenshot({path:path.join(root,"composer-harness-menu-"+theme+".png")});
+      await page.keyboard.press("End");await expect(choice("Antigravity")).toBeFocused();
+      await page.keyboard.press("ArrowUp");await expect(choice("Grok")).toBeFocused();
+      await page.keyboard.press("Home");await expect(choice("推荐账号")).toBeFocused();
+      await page.keyboard.press("Escape");await expect(menu).toBeHidden();await expect(harness).toBeFocused();
+      expect((await snapshot()).settings.agent).toBe("codex");
+      await openHarness();
+      const input=page.locator('.mori-composer-wrap [contenteditable="true"]').filter({visible:true}).last();
+      await input.click();await expect(menu).toBeHidden();expect((await snapshot()).settings.agent).toBe("codex");
+    }
+    // Grok and Antigravity are still valid harness choices. A clean isolated
+    // profile has no ACP accounts, so selecting then cancelling must not
+    // commit an incomplete route or contact a real account.
+    for(const core of ["grok","antigravity"] as const){
+      await choose(labels[core]);
+      await expect(harness).toContainText(labels[core]);
+      await expect(dialog).toBeVisible();
+      expect((await snapshot()).settings.agent).toBe("codex");
+      await expect(route).toHaveAttribute("data-route-pending","true");
+      await route.getByRole("button",{name:"取消",exact:true}).click();
+      await expect(harness).toContainText("Codex");
+      await expect(route).not.toHaveAttribute("data-route-pending","true");
+      await expect(dialog).toBeHidden();
+    }
+    // Recommended is a real persisted route, not a decorative menu item.
+    await choose("推荐账号");
+    await expect.poll(async()=>(await snapshot()).settings.accountMode).toBe("recommended");
+    await expect(harness).toContainText("推荐账号");
     for(const core of ["pi","claude","codex"] as const){
       const before=(await snapshot()).settings;
       await expect(harness).toBeEnabled();
-      await harness.selectOption(core);
+      if(core==="claude"){
+        await harness.focus();
+        await harness.press("ArrowDown");await expect(menu).toBeVisible();
+        await expect(choice("Pi")).toBeFocused();
+        await page.keyboard.press("ArrowDown");await expect(choice("Claude Code")).toBeFocused();
+        await page.keyboard.press("Enter");await expect(menu).toBeHidden();
+      }else await choose(labels[core]);
       await expect(dialog).toBeVisible();
+      // The model dialog owns focus after choosing a different Harness, so
+      // the field select must not steal focus back on the next animation frame.
+      await expect.poll(()=>dialog.evaluate(e=>e.contains(document.activeElement))).toBe(true);
       expect((await snapshot()).settings.agent).toBe(before.agent);
+      expect((await snapshot()).settings.accountMode).toBe(before.accountMode);
       await page.screenshot({path:path.join(root,"composer-model-"+core+".png")});
       await dialog.locator(".composer-main-model-picker-model-grid").getByRole("button",{name:offered.label,exact:true}).click({timeout:12000});
       await expect.poll(async()=>{const r=(await snapshot()).settings;return [r.agent,r.providerId,r.model,r.accountMode]}).toEqual([core,"mori-topic-fixture",offered.id,"manual"]);
+      await expect(harness).toContainText(labels[core]);
       recovered.push({core,model:(await snapshot()).settings.model,provider:(await snapshot()).settings.providerId});
-      if(await dialog.isVisible())await page.locator(".mori-conversation-harness").click();
+      if(await dialog.isVisible())await page.keyboard.press("Escape");
     }
     // Confirm exact configured route persisted across a renderer reload, not just the dropdown state.
     const onDisk=JSON.parse(await fs.readFile(path.join(profile,"mori-assistant.json"),"utf8"));
     expect(onDisk.settings).toMatchObject({agent:"codex",providerId:"mori-topic-fixture",model:offered.id});
-    await page.reload();
-    await page.waitForFunction(()=>!!window.eco?.moriAssistantSnapshot,undefined,{timeout:30000});
-    if(!await harness.isVisible())await page.getByRole("button",{name:"Mori",exact:true}).click({timeout:30000});
-    await expect(harness).toHaveValue("codex");
+    await page.reload();await restoreView();
+    await expect(harness).toContainText("Codex");
     await page.locator(".mori-conversation-route").getByRole("button",{name:/主模型/}).click();
     const slider=dialog.getByRole("slider");
     await expect(slider).toBeVisible();
@@ -152,7 +220,7 @@ export async function runNativeTopicScenario(
     await page.keyboard.press("Escape");
     await page.locator(".mori-conversation-route").evaluate(el=>el instanceof HTMLElement&&el.blur());
     await fs.writeFile(path.join(root,"composer-model-reconciliation.json"),JSON.stringify({routes:recovered,settings:(await snapshot()).settings.reasoningEffort},null,2));
-    console.log("PASS real composer Harness selection keeps route until model confirmation; Pi, Claude and Codex persisted.");
+    console.log("PASS shared Harness listbox light/dark + keyboard/focus/close, recommended persistence, ACP cancel, Pi/Claude/Codex model persistence.");
   }
   async function send(text: string) {
     const box = page
@@ -332,7 +400,11 @@ export async function runNativeTopicScenario(
     panel.getByRole("region", { name: "命令行工具调研" }).locator('article[data-stage="running"]'),
   ).toHaveCount(3, { timeout: 12_000 });
   await page.screenshot({ path: path.join(root, "native-three-running.png") });
-  if(modelComposer)await expect(page.getByLabel("Harness",{exact:true})).toBeDisabled();
+  if(modelComposer){
+    const lockedHarness=page.getByRole("button",{name:"Harness",exact:true});
+    await expect(lockedHarness).toBeDisabled();
+    await expect(page.getByRole("listbox",{name:"Harness",exact:true})).toHaveCount(0);
+  }
   await send("Codex 那项请补充 CLI Dot 的说明，Claude 和 Pi 的目标不变。");
   const amended = await awaitFact(
     (f) =>

@@ -3736,22 +3736,52 @@
   min-width: 0;
   max-width: 100%;
 }
-.mori-conversation-harness { flex: none; }
-.mori-conversation-harness select {
-  appearance: auto;
-  border: 0;
+.mori-conversation-harness { display: inline-flex; flex: none; min-width: 0; }
+.mori-conversation-harness .composer-field-select { width: auto; }
+.mori-conversation-harness .composer-field-select-trigger {
+  height: 32px;
+  min-height: 32px;
+  width: auto;
+  max-width: 144px;
+  gap: 5px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 9px;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--composer-toolbar-text);
   font: inherit;
   font-size: 12px;
-  max-width: 116px;
-  cursor: pointer;
-  padding: 3px 0;
+  line-height: 1;
 }
-.mori-conversation-harness select:disabled { cursor: default; opacity: .55; }
+.mori-conversation-harness .composer-field-select-trigger:hover:not(:disabled),
+.mori-conversation-harness .composer-field-select-trigger.is-active {
+  border-color: transparent;
+  background: var(--composer-toolbar-hover-bg);
+  color: var(--composer-toolbar-hover-text);
+}
+.mori-conversation-harness .composer-field-select-trigger:focus-visible {
+  border-color: transparent;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.mori-conversation-harness .composer-field-select-trigger:disabled { cursor: not-allowed; opacity: .45; }
+.mori-conversation-harness .composer-field-select-trigger-label { font-weight: 450; }
+.mori-conversation-harness .composer-field-select-trigger-icon {
+  display: inline-grid;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+}
+.mori-conversation-harness .composer-field-select-trigger-icon img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+.mori-conversation-harness .composer-field-select-chevron { width: 12px; height: 12px; }
 .mori-conversation-route .composer-model-selector { min-width: 0; }
 .mori-conversation-route .composer-model-trigger { max-width: min(240px, 32vw); }
-.mori-conversation-route[data-route-pending] .mori-conversation-harness select { color: var(--text-primary); }
+.mori-conversation-route[data-route-pending] .mori-conversation-harness .composer-field-select-trigger { color: var(--text-primary); }
 .mori-route-cancel { border: 0; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 17px; }
 .mori-route-error { max-width: 120px; font-size: 11px; color: var(--danger, #e35a62); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .composer-floating-settings-menu .mori-conversation-route .composer-model-trigger { max-width: 145px; }
