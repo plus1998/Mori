@@ -179,9 +179,17 @@ test("pure mention result: a real original-business receipt completes without an
     sent.push(args);return {...args,sent:true,messageId:"om_one"};
   });
   await guard.finish(async()=>{throw Error("must not reply to @ again");});
-  await expect(guard.call("mori_im_send_message",{...target,replyToMessageId:"om_wake",text:"又一份总结"},async()=>{throw Error("not invoked");})).rejects.toThrow("一次");
   expect(sent).toHaveLength(1);
   expect(sent[0]).toMatchObject({replyToMessageId:"om_business",replyInThread:false});
+  // The actual prior receipt only satisfies the automatic reply obligation.
+  // A new explicit Agent progress action still reaches its original address.
+  // Result-event idempotency is exercised by the real Host/SQLite Outbox test.
+  await guard.call("mori_im_send_message",{...target,replyToMessageId:"om_wake",progressOnly:true,text:"另一条独立进展"},async args=>{
+    sent.push(args);return {...args,sent:true,messageId:"om_progress"};
+  });
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toMatchObject({replyToMessageId:"om_business",replyInThread:false});
+  await guard.finish(async()=>{throw Error("must not compensate");});
 });
 
 test("pure mention fallback uses only business target; unknown send never triggers compensation",async()=>{
@@ -199,7 +207,19 @@ test("pure mention fallback uses only business target; unknown send never trigge
   await expect(unknown.call("mori_im_send_message",{...target,replyToMessageId:"om_wake"},async args=>{
     expect(args.replyToMessageId).toBe("om_business");throw Error("timeout");
   })).rejects.toThrow("timeout");
-  await expect(unknown.call("mori_im_send_message",{...target,replyToMessageId:"om_business"},async()=>{throw Error("not invoked");})).rejects.toThrow("待核对");
+  expect(unknown.hasUncertainAttempt).toBeTrue();
+  // Unknown delivery forbids automated compensation. The original durable
+  // Outbox intent is not retried (tested at the Host transport boundary).
+  // A separate explicit action is not prohibited just because another send
+  // to the same original message is uncertain.
+  await expect(unknown.finish(async()=>{throw Error("not replayed");})).rejects.toThrow("有效发送回执");
+  let independentProgress=0;
+  await unknown.call("mori_im_send_message",{...target,replyToMessageId:"om_wake",progressOnly:true,text:"独立进展（不冒称原结果送达）"},async args=>{
+    expect(args.replyToMessageId).toBe("om_business");
+    independentProgress++;return {...args,sent:true,messageId:"om_new_progress"};
+  });
+  expect(independentProgress).toBe(1);
+  expect(unknown.hasUncertainAttempt).toBeTrue();
   await expect(unknown.finish(async()=>{throw Error("not replayed");})).rejects.toThrow("有效发送回执");
   const independent=FeishuReplyDelivery.forMessage({...meta,platformMessageId:"om_independent",topicResultReply:true})!;
   let separate=0;
