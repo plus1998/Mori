@@ -34,6 +34,17 @@ export async function runTrayPrimaryScenario(app:ElectronApplication,main:Page,r
   for(let n=0;n<60&&!tray;n++){await new Promise(r=>setTimeout(r,100));tray=app.windows().find(p=>p.url().includes("mori=tray"));}
   if(!tray)throw Error("Real menu-bar BrowserWindow did not open");
   await tray.waitForFunction(()=>!!window.eco?.moriTraySnapshot);
+  // Actual macOS popovers hide when some other native window steals focus.
+  // Focus only the already opened, isolated tray BrowserWindow before the
+  // interaction; never call show() or bypass the controller's tray click.
+  const focusTray=async()=>{
+    await app.evaluate(({BrowserWindow})=>{
+      const win=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes("mori=tray"));
+      if(win?.isVisible())win.focus();
+    });
+    await expect.poll(()=>app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().some(w=>w.webContents.getURL().includes("mori=tray")&&w.isVisible()&&w.isFocused())),{timeout:10000}).toBe(true);
+  };
+  await focusTray();
   await expect(tray.locator(".mori-tray")).toBeVisible();
   await expect(tray.locator("html")).toHaveAttribute("data-theme",process.argv.includes("--dark")?"dark":"light");
   const work=tray.getByRole("tab",{name:/Shell 群消息验收/});
@@ -80,6 +91,7 @@ export async function runTrayPrimaryScenario(app:ElectronApplication,main:Page,r
   await tray.getByRole("button",{name:"旧任务回投",exact:true}).click();
   await tray.getByRole("button",{name:"收起",exact:true}).click();
   await clickTray();
+  await focusTray();
   await tray.getByRole("button",{name:"展开查看消息",exact:true}).click();
   await expect(tray.locator(".work-group-feed")).toBeVisible();
   await expect(tray.getByText("LEGACY TASK RESULT MUST NOT FILL PRIMARY",{exact:true})).toHaveCount(0);
