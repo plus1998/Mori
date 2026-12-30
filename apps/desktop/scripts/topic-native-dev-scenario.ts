@@ -369,10 +369,12 @@ export async function runNativeTopicScenario(
     "both native completions",
     30_000,
   );
-  await expect(panel.locator('article[data-stage="review"]')).toHaveCount(2, { timeout: 22_000 });
-  await expect(panel.locator('article[data-stage="done"]')).toHaveCount(0);
-  await page.screenshot({ path: path.join(root, "native-awaiting-review.png") });
-  await send("按刚才的目标验收已提交的结果。");
+  // No extra artificial user command. The existing worker result callbacks
+  // deliberately omit review; the durable internal wake must supply exact evidence
+  // to Main's real native MCP turn and itself produce the two business decisions.
+  const reviews=await awaitFact((f)=>f.filter(x=>x.kind==="internal_review_accepted").length>=2,
+    "automatic scoped Main business review",50000);
+  expect(reviews.filter(x=>x.kind==="internal_review_accepted").map(x=>[x.worker,x.value]).sort()).toEqual([["Claude","1"],["Codex","2"]]);
   await expect(panel.locator('article[data-stage="done"]')).toHaveCount(2, { timeout: 45_000 });
   await expect(panel.locator("article")).toHaveCount(3);
   const labels = await panel.innerText();
@@ -399,7 +401,7 @@ export async function runNativeTopicScenario(
   const inbox = op
     .prepare("SELECT state,COUNT(*) AS count FROM assistant_inbox WHERE platform='desktop' GROUP BY state")
     .all();
-  expect(inbox.map((x) => [x.state, x.count])).toEqual([["consumed", 3]]);
+  expect(inbox.map((x) => [x.state, x.count])).toEqual([["consumed", 2]]);
   const execution = op
     .prepare(`SELECT w.title, e.topic_spec_revision AS revision, e.topic_execution_state AS state,
     CASE WHEN e.topic_spec_revision=w.spec_revision AND NOT EXISTS(SELECT 1 FROM assistant_executions next WHERE next.item_id=e.item_id AND next.topic_supersedes_execution_key=e.execution_key) THEN 1 ELSE 0 END AS current
@@ -427,8 +429,10 @@ export async function runNativeTopicScenario(
   // An accepted work review is independent of the body's asynchronous result delivery.
   // Wait for all three actual consumed receipts rather than reading between durable queue
   // admission and native body completion.
-  await expect.poll(()=>Number(db.prepare("SELECT count(*) AS n FROM session_messages WHERE meta_kind='endpoint.result' AND status='consumed'").get()?.n),
+  await expect.poll(()=>Number(db.prepare("SELECT count(*) AS n FROM session_messages WHERE meta_kind='endpoint.result' AND status='consumed' AND json_extract(endpoint_request,'$.payload.mainReviewActionId') IS NULL").get()?.n),
     {timeout:25000}).toBe(3);
+  await expect.poll(()=>Number(db.prepare("SELECT count(*) AS n FROM session_messages WHERE meta_kind='endpoint.result' AND status='consumed' AND json_extract(endpoint_request,'$.payload.mainReviewActionId') IS NOT NULL").get()?.n),
+    {timeout:25000}).toBe(2);
   const messages = db
     .prepare(
       "SELECT meta_kind,status,COUNT(*) AS count FROM session_messages GROUP BY meta_kind,status ORDER BY meta_kind,status",
@@ -442,7 +446,7 @@ export async function runNativeTopicScenario(
   expect(count("start", "accepted", "consumed")).toBe(3);
   expect(count("append", "consumed")).toBe(1);
   expect(count("cancel", "stopped")).toBe(1);
-  expect(count("result", "consumed")).toBe(3);
+  expect(count("result", "consumed")).toBe(5);
   await fs.writeFile(
     path.join(root, "native-reconciliation.json"),
     JSON.stringify(
@@ -452,6 +456,6 @@ export async function runNativeTopicScenario(
     ),
   );
   console.log(
-    "PASS real composer → desktop IPC → assistant inbox + scoped MCP → shared bus → 3 native fixture turns, one revised/consumed, one real native interrupt, two independently reviewed; confirmed terminal UI: stopped.",
+    "PASS real composer → desktop IPC → assistant inbox + scoped MCP → shared bus → 3 native fixture turns, one revised/consumed, one real native interrupt, two independently and automatically reviewed without extra user input; confirmed terminal UI: stopped.",
   );
 }

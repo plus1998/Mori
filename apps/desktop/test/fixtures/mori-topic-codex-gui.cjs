@@ -281,22 +281,35 @@ async function run(turn, text) {
     finish(turn, "已为 Codex 调研补充 CLI Dot 要求，其他两项不变。");
     return;
   }
-  if (text.includes("按刚才的目标验收已提交的结果") && tools) {
-    const all = await catalog(),
-      chosen = all.find((x) => x.topic.title === "命令行工具调研");
-    if (!chosen) throw Error("Missing original topic for review");
-    await call("mori_topic_select", { topicId: chosen.topic.id, actionKey: "choose-for-review" });
-    for (const i of chosen.items.filter((x) => x.businessState === "awaiting_review")) {
-      await call("mori_topic_review", {
-        topicId: chosen.topic.id,
-        itemId: i.id,
-        expectedSpecRevision: i.specRevision,
-        decision: "accepted",
-        evidence: i.title + "的本地样本已按目标核对。",
-        actionKey: "accept-" + i.id,
-      });
+  if (text.includes("[本体内部验收]") && tools) {
+    const line = text.split("\n").find((part) => part.startsWith('{"topicId":'));
+    if (!line) throw Error("Missing exact internal review input");
+    const snapshot = JSON.parse(line);
+    if (snapshot.evidenceTruncated || !snapshot.executions?.length || snapshot.executions.some((e) => e.state !== "succeeded" && e.state !== "cancelled"))
+      throw Error("Review did not receive complete actual terminal evidence");
+    // The project-origin scenario deliberately leaves a model decision absent,
+    // so real native completion remains reviewing (never auto-accepted).
+    if (snapshot.title === "核对提示") {
+      log("internal_review_deferred", {text:snapshot.title,thread,turn:turn.id});
+      finish(turn,"原项目实际回执已保存，仍由助理核对。");
+      return;
     }
-    finish(turn, "已按最新目标验收提交的结果。");
+    const worker = ["Codex", "Claude"].find((name) => snapshot.title === title(name));
+    const revision = worker === "Codex" ? 2 : 1;
+    if (!worker || snapshot.specRevision !== revision ||
+        !snapshot.executions.some((e) => e.state === "succeeded" && e.specRevision === revision &&
+          JSON.parse(e.receipt).result?.includes(worker + " 调研样本已核对")))
+      throw Error("Internal review missing the exact current worker result");
+    const reviewed=await call("mori_topic_review", {
+      topicId: snapshot.topicId,
+      itemId: snapshot.itemId,
+      expectedSpecRevision: snapshot.specRevision,
+      decision: "accepted",
+      evidence: worker + "的当前原生调研回执与目标一致。" + (worker === "Codex" ? "已核对补充说明。" : ""),
+      actionKey: "verify-exact-result",
+    });
+    log("internal_review_accepted",{worker,value:String(snapshot.specRevision),thread,turn:turn.id});
+    finish(turn,"已核对原事项的执行证据。");
     return;
   }
   log("other_turn", { text: small(text), available: tools?.enabled_tools?.slice(0, 4) });
