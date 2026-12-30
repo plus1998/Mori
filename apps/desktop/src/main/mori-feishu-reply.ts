@@ -68,10 +68,11 @@ export class FeishuReplyDelivery {
   private completingAttempted = false;
   private delivered = false;
   private completing = false;
+  private businessTextDelivered=false;
   private failure?: string;
   private preDispatchFailure?: string;
 
-  private constructor(private readonly destination: Destination, private readonly work?: WorkReview) {}
+  private constructor(private readonly destination: Destination, private readonly work?: WorkReview, private readonly wakeMessageId?:string) {}
 
   get workPrompt() {
     return this.work?.items.length ? `\n\n${workUpdatePrompt(this.work.items)}` : "";
@@ -90,8 +91,8 @@ export class FeishuReplyDelivery {
     if (!meta.channelId || !meta.chatId || !meta.platformMessageId) throw new Error("缺少原飞书消息的回复地址。");
     return new FeishuReplyDelivery({
       channelId: meta.channelId, chatId: meta.chatId, chatType: meta.chatType,
-      replyToMessageId: meta.platformMessageId, replyInThread: meta.inThread === true,
-    }, work);
+      replyToMessageId: meta.businessReplyTarget?.messageId??meta.platformMessageId, replyInThread: meta.businessReplyTarget?false:meta.inThread === true,
+    }, work, meta.businessReplyTarget?meta.platformMessageId:undefined);
   }
 
   private matches(args: Record<string, unknown>) {
@@ -115,6 +116,18 @@ export class FeishuReplyDelivery {
       name !== "mori_im_send_file"
     ) return invoke(args);
     const progressOnly = name === "mori_im_send_message" && args.progressOnly === true && !this.completing;
+    if(this.wakeMessageId){
+      if(this.uncertainAttempt)throw new Error("原业务结果送达状态待核对，禁止重复发送。");
+      if(name==="mori_im_send_message"&&(this.businessTextDelivered||progressOnly))
+        throw new Error("任务结果只需向原业务消息发送一次最终简明总结，无需额外进度或重复回复。");
+      if((args.channelId&&args.channelId!==this.destination.channelId)||(args.chatId&&args.chatId!==this.destination.chatId)||
+         (args.chatType&&args.chatType!==this.destination.chatType)||args.platformUserId||
+         (args.replyToMessageId&&args.replyToMessageId!==this.wakeMessageId&&args.replyToMessageId!==this.destination.replyToMessageId))
+        throw new Error("任务结果只能发送到已经核实的原业务消息。");
+      // Treat a send addressed to the pure @ as the same business reply.
+      // Preserve attachment/content fields and force only the exact destination.
+      args={...args,...this.destination};
+    }
     // Review fields are local bookkeeping and must never reach an IM adapter.
     const { workUpdates, ...outbound } = args;
     args = outbound;
@@ -136,6 +149,7 @@ export class FeishuReplyDelivery {
       if (receipt?.sent === true && receipt.channelId === this.destination.channelId &&
           typeof receipt.messageId === "string" && receipt.messageId.trim() && this.matches(receipt)) {
         if (!progressOnly) this.delivered = true;
+        if(this.wakeMessageId&&name==="mori_im_send_message"&&!progressOnly)this.businessTextDelivered=true;
         if (updates.length) {
           try {
             this.work!.apply(updates, { ...this.destination, messageId: receipt.messageId });

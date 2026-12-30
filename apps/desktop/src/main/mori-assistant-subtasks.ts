@@ -20,6 +20,7 @@ export interface SubtaskTopicWork {
   sourceKey: string;
 }
 export interface SubtaskOrigin {
+  wakeBusinessReply?: import("../shared/mori-assistant").MoriFeishuBusinessReply;
   topicWork?: SubtaskTopicWork;
   requester?: MoriAssistantRequester;
   source?: MoriAssistantMessageSource;

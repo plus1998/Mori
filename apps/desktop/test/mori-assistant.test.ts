@@ -396,6 +396,21 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      text='我找到了两项名称相同但目标不同的部署：'+same.flatMap(x=>x.items.map(i=>i.objective)).join('；')+'。你指的是哪一个？';complete();
    })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.startsWith('fixture-wake-project:')){
+   (async()=>{
+     const a=JSON.parse(text.slice('fixture-wake-project:'.length).split('\\n')[0]);
+     await callMcp(tasks,'mori_im_acknowledge_messages',{messageIds:a.selected||[a.original]},false,true);
+     await callMcp(tasks,'mori_start_task',{workItemId:a.itemId,actionKey:'wake-project',projectPath:a.project,prompt:'图片弹窗增加超时重试',coreKind:'pi',providerId:'custom',modelId:'custom-model',useWorktree:false},false,true);
+     text='已安排处理。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
+  else if(text.startsWith('以下为已绑定执行会话的事件')&&text.includes('fixture-business-result')){
+   (async()=>{
+     if(!text.includes('一至三句话'))throw Error('missing concise result prompt');
+     await callMcp(tasks,'mori_im_send_message',{channelId:'feishu:test',chatId:'original-group',chatType:'group',replyToMessageId:'om_business_original',text:'图片弹窗超时重试已修复，验证通过。'},false,true);
+     text='已回复原业务消息。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
   else if(text.startsWith('fixture-bash-tracked:')){
    (async()=>{
      const request=JSON.parse(text.slice('fixture-bash-tracked:'.length).split('\\n')[0]);
@@ -5873,6 +5888,87 @@ test("v3 background result wakes original authorized body and only the body send
       expect(String(message.args.text)).not.toMatch(/S-[a-f0-9]{12}|W-\d{3}/i);
     }
     expect(f.operator.topics.getCurrentWorkItem(item.id,auth)?.businessState).toBe("awaiting_review");
+  }finally{await f.close();}
+},35000);
+
+test.each(["new","legacy","recalled","multiple"] as const)("v3 ignored request + pure @ + project result replies once to proven business message (%s)",async(mode)=>{
+  const project=await fs.realpath(await temp());
+  const f=await scopedWorkerFixture({realTaskMessages:true},service=>{service["deps"].desktopProjects=()=>[{path:project,name:"测试项目"}];});
+  try{
+    const channelId="feishu:test",chatId="original-group",senderPlatformId="ou_owner",original="om_business_original",wake="om_pure_wake";
+    const thread=await f.service.resolveOrCreateImSession(channelId+"::"+chatId,chatId,"feishu");
+    const scope=f.operator.topics.resolveScope({platform:"feishu",channelId,chatId,threadKey:"main",chatType:"group",principalId:"owner",authorityVersion:"owner-grant"});
+    const auth={scopeId:scope.id,principalId:"owner",authorityVersion:"owner-grant",contextFingerprint:"verified-group",isOwner:true};
+    const topic=f.operator.topics.createTopic({scopeId:scope.id,title:"图片弹窗",auth});
+    f.operator.topics.bindSession({topicId:topic.id,threadId:thread,auth});
+    const stage=(id:string,text:string,mentionedBot:boolean,sender=senderPlatformId,principal="owner")=>{
+      const row=f.operator.stageInbound({platform:"feishu",channelId,platformEventId:"event-"+id,platformMessageId:id,
+        address:{platform:"feishu",channelId,chatId,chatType:"group",threadKey:id,replyToMessageId:id},
+        senderType:"user",senderPlatformId:sender,mentionedBot,text,attachments:[],occurredAt:new Date().toISOString(),
+        rawMeta:{senderType:"user",messageType:"text",inThread:false}},{
+        platform:"feishu",channelId,targetId:"work_default",sourceId:id,scopeId:scope.id,principalId:principal,authorityVersion:auth.authorityVersion});
+      return row;
+    };
+    const earlier=stage(original,"图片弹窗增加超时重试",false);
+    f.operator.inbox.classifySource(earlier.record.id,"ambient_pending");
+    const claim=f.operator.inbox.claim(earlier.key)!;
+    f.operator.inbox.settle(earlier.key,claim.attemptId!,{state:"consumed",reason:"未触发回复"});
+    const otherUser=stage("om_other_user","来自另一人",false,"ou_other","other");
+    await Bun.sleep(5);
+    const waking=stage(wake,"",true);
+    const independent=stage("om_independent","另一个新需求",true);
+    const {OperatorHost}=await import("../src/main/operator-host");
+    const resolver=Object.create(OperatorHost.prototype) as InstanceType<typeof OperatorHost>;
+    Object.defineProperty(resolver,"store",{value:f.operator});
+    resolver.verifyTopicAuthority=()=>true;
+    f.service.resolveFeishuWakeBusinessReply=(meta,a,id)=>resolver.resolveFeishuWakeBusinessReply(meta,a,id);
+    const meta={platform:"feishu",channelId,chatId,chatType:"group" as const,platformMessageId:wake,mentionedBot:true,
+      senderIsOwner:true,senderPlatformId,requireFeishuReply:true,mentionCandidateIds:[original,otherUser.record.platformMessageId]};
+    expect(resolver.resolveFeishuWakeBusinessReply(meta,auth,original)).toMatchObject({messageId:original,sourceRef:earlier.record.id,inboxKey:earlier.key,contentVersion:1});
+    expect(resolver.resolveFeishuWakeBusinessReply({...meta,platformMessageId:independent.record.platformMessageId},auth,original)).toBeUndefined();
+    expect(resolver.resolveFeishuWakeBusinessReply(meta,auth,otherUser.record.platformMessageId)).toBeUndefined();
+    const item=f.operator.createTopicWorkItem({topicId:topic.id,title:"图片弹窗重试",objective:"修复图片超时",sourceKey:waking.key,actionKey:"item",auth});
+    const outbound:Array<{text:string;replyToMessageId:string}>=[];let ack=0;
+    f.service.onImToolCall=async(name,args,m,a)=>{
+      if(name==="mori_im_acknowledge_messages"){ack++;const ids=mode==="multiple"?[original,otherUser.record.platformMessageId]:[original];
+        expect(args.messageIds).toEqual(ids);return {results:ids.map(messageId=>({messageId,status:"added"}))};}
+      expect(name).toBe("mori_im_send_message");expect(a).toEqual(auth);
+      if(m?.businessReplyTarget){
+        expect(resolver.resolveFeishuWakeBusinessReply(m,auth,m.businessReplyTarget.messageId)).toEqual(m.businessReplyTarget);
+      }
+      const text=String(args.text),replyToMessageId=String(args.replyToMessageId),id="sent-"+(outbound.length+1);
+      outbound.push({text,replyToMessageId});
+      f.operator.recordOutboundMessage({channelId,platformMessageId:id,chatId,chatType:"group",replyToMessageId,msgType:"text",contentPreview:text});
+      return {sent:true,messageId:id,...args};
+    };
+    await f.service.send("fixture-wake-project:"+JSON.stringify({itemId:item.id,project,original,...(mode==="multiple"?{selected:[original,otherUser.record.platformMessageId]}:{})}),"feishu","wake-dispatch",[],
+      {topicId:topic.id,topicAuthority:auth,targetThreadId:thread,sourceKey:waking.key,imMeta:meta});
+    expect(ack).toBe(1);
+    const work=f.service.store.state.taskIds[0]!;
+    const binding=f.service.store.state.topicProjectExecutions![work]!;
+    if(mode==="multiple"){expect(binding.origin.wakeBusinessReply).toBeUndefined();return;}
+    expect(binding.origin.wakeBusinessReply?.messageId).toBe(original);
+    if(mode==="legacy")delete binding.origin.wakeBusinessReply; // existing on-disk execution, reconstruct from exact ACK + dispatch
+    const recall=()=>f.operator.inbox.recall({platform:"feishu",channelId,targetId:"work_default",sourceId:original},chatId,[scope.id]);
+    if(mode==="recalled")expect(recall()).toBe(1);
+    expect(outbound.map(m=>m.replyToMessageId)).toEqual([wake]); // dispatch acknowledgement, not final result
+    const v2=f.conversations.conversationV2(),requestId=v2.latestUserMessageId(work)!;
+    const event={conversationId:work,runId:"project-completed",turnId:"native-project-completed",occurredAt:new Date().toISOString()};
+    v2.appendRuntime({...event,type:"run.started",eventId:randomUUID(),payload:{status:"running"}});
+    v2.bindNativeRunInputs(work,event.runId,[requestId]);
+    v2.appendRuntime({...event,type:"message.created",eventId:randomUUID(),messageId:"project-answer",payload:{role:"assistant",channel:"answer",status:"final",body:"fixture-business-result，图片弹窗修复，测试通过。"}});
+    v2.appendRuntime({...event,type:"run.completed",eventId:randomUUID(),payload:{status:"completed"}});
+    f.conversations.updateThread(work,{status:"completed",message:""});
+    await f.service.taskChanged(work);
+    for(let n=0;n<400&&outbound.length<(mode==="recalled"?1:2);n++){await f.bus.drainEndpoints(f.service.assistantId);await Bun.sleep(10);}
+    await f.service.taskChanged(work);await f.bus.drainEndpoints(f.service.assistantId);await Bun.sleep(150);
+    expect(outbound).toHaveLength(mode==="recalled"?1:2);
+    if(mode!=="recalled"){
+      expect(outbound[1]).toEqual({replyToMessageId:original,text:"图片弹窗超时重试已修复，验证通过。"});
+      expect(recall()).toBe(1);
+    }
+    expect(f.operator.topics.readExecutionFacts(item.id,topic.id,auth).filter(x=>x.state==="succeeded")).toHaveLength(1);
+    expect(()=>resolver.resolveFeishuWakeBusinessReply(meta,auth,original)).toThrow("撤回");
   }finally{await f.close();}
 },35000);
 

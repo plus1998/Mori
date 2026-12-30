@@ -2516,3 +2516,58 @@ test("同事会话支持通过 download_file 按需下载可见附件并拦截�
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("pure @ business result uses actual original-source Outbox receipt and blocks recalled source",async()=>{
+  let adapter!:FakeFeishuAdapter;
+  const host=new OperatorHost({
+    dataDir:"/tmp",dbPath:":memory:",secretCodec:createTestSecretCodec(),desktopProjects:()=>[],broadcastChanged:()=>{},
+    createFeishuAdapter:cfg=>(adapter=new FakeFeishuAdapter(cfg)),resolveTriageModelRoute:testJevRoute,
+    runOwnerOperator:async()=>"",
+    triageFetcher:(async()=>{throw Error("unexpected external classifier");}) as typeof fetch,
+  });
+  try{
+    await host.initialize();
+    const channelId=DEFAULT_FEISHU_CHANNEL_ID,chatId="oc_test_group_1",senderPlatformId="ou_owner_001";
+    await host.saveFeishuChannel({config:{appId:"cli_pure_wake_result",processingMode:"active",groupScopeMode:"allowlist",
+      allowedChatIds:[chatId],groupRequireMention:false,directMessageMode:"owner_only"},appSecret:"fixture"});
+    host.publishPolicy({bundle:{...DEFAULT_OPERATOR_POLICY_BUNDLE,triageModel:{providerId:"prov_jev",modelId:"jev-latest",candidateModelId:"cand_jev"}},requireTriageModel:true});
+    await host.toggleChannel({channelId,enabled:true});
+    host.bindOwnerIdentity({channelId,platformUserId:senderPlatformId});
+    const principal=host.store.findPrincipalByIdentity(channelId,senderPlatformId)!;
+    const message=(id:string,text:string,mentionedBot:boolean):NormalizedInboundMessage=>makeInbound({
+      platformEventId:"evt-"+id,platformMessageId:id,text,mentionedBot,senderType:"user",
+      rawMeta:{senderType:"user",messageType:"text",inThread:false},
+      address:{platform:"feishu",channelId,chatId,chatType:"group",threadKey:id,replyToMessageId:id},
+    });
+    const original=message("om_business","图片弹窗加重试",false);
+    const auth=host.topicAuthority(original,principal);
+    const stage=(m:NormalizedInboundMessage)=>host.store.stageInbound(m,{platform:"feishu",channelId,targetId:"work_default",
+      sourceId:m.platformMessageId,scopeId:auth.scopeId,principalId:principal.id,authorityVersion:auth.authorityVersion});
+    const prior=stage(original);host.store.inbox.classifySource(prior.record.id,"ambient_pending");
+    const claim=host.store.inbox.claim(prior.key)!;host.store.inbox.settle(prior.key,claim.attemptId!,{state:"consumed"});
+    await Bun.sleep(5);
+    const wake=stage(message("om_wake","",true));
+    const meta={platform:"feishu",channelId,chatId,chatType:"group" as const,senderPlatformId,
+      senderIsOwner:true,mentionedBot:true,platformMessageId:wake.record.platformMessageId,
+      requireFeishuReply:true,mentionCandidateIds:[original.platformMessageId]};
+    const proof=host.resolveFeishuWakeBusinessReply(meta,auth,original.platformMessageId)!;
+    expect(proof).toMatchObject({messageId:original.platformMessageId,inboxKey:prior.key,sourceRef:prior.record.id,contentVersion:1});
+    const resultMeta={...meta,topicResultReply:true as const,topicResultReplyId:"result-first",businessReplyTarget:proof};
+    const args={channelId,chatId,chatType:"group",replyToMessageId:original.platformMessageId,replyInThread:false,text:"已修复，测试通过。"};
+    const reply=await host.executeMoriImTool("mori_im_send_message",args,resultMeta,auth);
+    expect(reply).toMatchObject({sent:true,messageId:"om_reply_1",replyToMessageId:original.platformMessageId});
+    expect(adapter.sentTexts).toHaveLength(1);
+    const durable=host.store.listOutboxByStatus(["sent"]).find(r=>r.messageId==="om_reply_1");
+    expect(durable?.payload).toMatchObject({sourceKey:original.platformMessageId,originalReplyRef:prior.key,originalReplyVersion:1,resultIntentKey:"result-first"});
+    // Same logical result reuses its receipt, not another send, even with a new tool call.
+    expect(await host.executeMoriImTool("mori_im_send_message",args,resultMeta,auth)).toMatchObject({messageId:"om_reply_1"});
+    await expect(host.executeMoriImTool("mori_im_send_message",{...args,text:"另一个摘要"},resultMeta,auth)).rejects.toThrow("不重复发送");
+    expect(adapter.sentTexts).toHaveLength(1);
+    // An independent execution may legitimately have identical summary content.
+    expect(await host.executeMoriImTool("mori_im_send_message",args,{...resultMeta,topicResultReplyId:"result-second"},auth)).toMatchObject({messageId:"om_reply_2"});
+    expect(adapter.sentTexts).toHaveLength(2);
+    expect(host.store.inbox.recall({platform:"feishu",channelId,targetId:"work_default",sourceId:original.platformMessageId},chatId,[auth.scopeId])).toBe(1);
+    await expect(host.executeMoriImTool("mori_im_send_message",{...args,text:"禁止重发"},resultMeta,auth)).rejects.toThrow("撤回");
+    expect(adapter.sentTexts).toHaveLength(2);
+  }finally{await host.close();}
+});

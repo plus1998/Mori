@@ -639,7 +639,7 @@ export class OperatorHost {
         if(auth&&!this.verifyTopicAuthority(auth))return false;
         if(typeof record.payload.originalReplyRef==="string"){
           const address=record.payload.address as ChannelAddress|undefined;
-          if(!auth||!address||!this.verifyOriginalReplyReceipt(record.payload.originalReplyRef,auth,address))
+          if(!auth||!address||!this.verifyOriginalReplyReceipt(record.payload.originalReplyRef,auth,address,typeof record.payload.originalReplyVersion==="number"?record.payload.originalReplyVersion:undefined))
             return "原飞书提醒请求人、消息或权限已失效。";
         }
         if(record.payload.scheduledDelivery && typeof record.payload.replySubscriptionId==="string"){
@@ -2539,6 +2539,34 @@ export class OperatorHost {
     throw new Error("当前飞书通道适配器不支持文档拉取接口（fetchFeishuDocument）。");
   }
 
+  /** A pure @ is a wake signal, not an independent business destination.
+   * Selection is proven by the caller's completed exact-turn Get tool receipt;
+   * this verifies the original inbound identities and durable authorization.
+   */
+  resolveFeishuWakeBusinessReply(meta:MoriAssistantImMessageMeta,auth:TopicAuthority,messageId:string):
+    import("../shared/mori-assistant").MoriFeishuBusinessReply|undefined {
+    if(meta.platform!=="feishu"||meta.chatType!=="group"||!meta.mentionedBot||!meta.senderIsOwner||
+       !meta.channelId||!meta.chatId||!meta.platformMessageId||!meta.senderPlatformId||
+       !meta.mentionCandidateIds?.includes(messageId)||messageId===meta.platformMessageId)return;
+    const wake=this.store.findInboundEventByPlatformMessageId(meta.channelId,meta.platformMessageId);
+    if(!wake||wake.chatId!==meta.chatId||wake.senderPlatformId!==meta.senderPlatformId||
+       wake.principalId!==auth.principalId||wake.rawMeta.senderType!=="user"||!wake.mentionedBot||wake.textContent.trim()||wake.attachments.length||
+       wake.rawMeta.parentId||wake.rawMeta.quotedMessageId||wake.rawMeta.inThread||wake.rawMeta.threadId||wake.rawMeta.mentionedOther===true||
+       this.store.topics.getScope(auth.scopeId)?.threadKey!=="main")return;
+    const original=this.store.findInboundEventByPlatformMessageId(meta.channelId,messageId);
+    if(!original)throw new Error("补接的原业务消息已不可核实，不发送结果。");
+    if(original.chatType!=="group"||original.chatId!==wake.chatId||original.senderPlatformId!==wake.senderPlatformId||
+       original.principalId!==wake.principalId||original.rawMeta.senderType!=="user"||original.mentionedBot||original.rawMeta.inThread||original.rawMeta.threadId||
+       original.receivedAt>=wake.receivedAt)return; // distinct user/thread/new request is not equivalent
+    const source=this.store.inbox.getBySourceRef(original.id),trigger=this.store.inbox.getBySourceRef(wake.id);
+    const valid=(r:typeof source)=>r&&r.scopeId===auth.scopeId&&r.principalId===auth.principalId&&
+      r.authorityVersion===auth.authorityVersion&&r.recalledAt===undefined&&!["cancelled","rejected","unknown"].includes(r.state);
+    if(!this.verifyTopicAuthority(auth)||!valid(source)||!valid(trigger)||!source||
+       this.store.inbox.outboundHeld(auth.scopeId,auth.principalId,messageId))
+      throw new Error("补接的原业务消息权限已变化、撤回或暂停发送，不发送结果。");
+    return {messageId,sourceRef:original.id,inboxKey:source.key,contentVersion:source.contentVersion};
+  }
+
   /**
    * Privileged Owner-only IM Bot Tool execution surface for MoriAssistantService.
    * Allows Mori to actively list chats/members/messages, reply with @mentions,
@@ -2546,12 +2574,20 @@ export class OperatorHost {
    */
   async executeMoriImTool(name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta, capturedAuthority?:TopicAuthority): Promise<unknown> {
     if(meta?.ambientReview&&!capturedAuthority)throw new Error("待判断群消息缺少原授权。");
+    if(meta?.businessReplyTarget&&!capturedAuthority)throw new Error("原业务结果缺少原授权，未发送。");
     if(capturedAuthority&&!this.verifyTopicAuthority(capturedAuthority))throw new Error("原请求授权已变化");
     if(meta?.scheduledDelivery&&["mori_im_send_card","mori_im_update_card","mori_im_send_image","mori_im_send_file"].includes(name))
       throw new Error("定时事项请通过一次原址的简明文字回报，不自动复制卡片或附件。");
     if(capturedAuthority && ["mori_im_send_message","mori_im_send_card","mori_im_update_card","mori_im_send_file","mori_im_send_image"].includes(name)){
       if(!meta?.scheduledDelivery&&meta?.platformMessageId&&this.store.inbox.outboundHeld(capturedAuthority.scopeId,capturedAuthority.principalId,meta.platformMessageId))
         throw new Error("原请求人已暂停尚未发送的内容，必须重新确认，不得绕过发送。");
+      if(meta?.businessReplyTarget&&name!=="mori_im_update_card"){
+        const proof=meta.businessReplyTarget;
+        const live=this.resolveFeishuWakeBusinessReply(meta,capturedAuthority,proof.messageId);
+        if(!live||live.sourceRef!==proof.sourceRef||live.inboxKey!==proof.inboxKey||live.contentVersion!==proof.contentVersion||
+           args.replyToMessageId!==proof.messageId||args.platformUserId)
+          throw new Error("原业务回复位置或授权已变化，结果未发送。");
+      }
       if(meta?.ambientReview) {
         // Discretionary reception is not authorization to proactively send
         // elsewhere. Even if Main elects to engage, address only this source.
@@ -2908,7 +2944,8 @@ export class OperatorHost {
       const authority=capturedAuthority??this.authorityFromImMeta(meta);
       if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
       const res=await this.sendViaOutbox(address,"send_message",{text},{replyInThread,
-        ...(mentions.length?{mentions}:{})},meta?.platformMessageId??randomUUID(),authority);
+        ...(mentions.length?{mentions}:{})},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,meta?.businessReplyTarget?.inboxKey,meta?.businessReplyTarget?.contentVersion,
+        meta?.topicResultReply&&args.progressOnly!==true?meta.topicResultReplyId:undefined);
       return {
         sent: true,
         channelId,
@@ -2969,7 +3006,7 @@ export class OperatorHost {
       const authority=capturedAuthority??this.authorityFromImMeta(meta);
       if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
       const res=await this.sendViaOutbox(address,"send_card",{card},{replyInThread,
-        ...(mentions.length?{mentions}:{})},meta?.platformMessageId??randomUUID(),authority);
+        ...(mentions.length?{mentions}:{})},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,meta?.businessReplyTarget?.inboxKey,meta?.businessReplyTarget?.contentVersion);
       return {
         sent: true,
         channelId,
@@ -3025,7 +3062,7 @@ export class OperatorHost {
       };
       const authority=capturedAuthority??this.authorityFromImMeta(meta);
       if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
-      const res=await this.sendViaOutbox(address,"send_image",{image},{replyInThread},meta?.platformMessageId??randomUUID(),authority);
+      const res=await this.sendViaOutbox(address,"send_image",{image},{replyInThread},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,meta?.businessReplyTarget?.inboxKey,meta?.businessReplyTarget?.contentVersion);
       return {
         sent: true,
         channelId,
@@ -3081,7 +3118,7 @@ export class OperatorHost {
       };
       const authority=capturedAuthority??this.authorityFromImMeta(meta);
       if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
-      const res=await this.sendViaOutbox(address,"send_file",{file},{replyInThread},meta?.platformMessageId??randomUUID(),authority);
+      const res=await this.sendViaOutbox(address,"send_file",{file},{replyInThread},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,meta?.businessReplyTarget?.inboxKey,meta?.businessReplyTarget?.contentVersion);
       return {
         sent: true,
         channelId,
@@ -3998,7 +4035,7 @@ export class OperatorHost {
   }
 
   private async sendViaOutbox(address:ChannelAddress,op:"send_message"|"send_card"|"send_image"|"send_file"|"send_direct",data:{text?:string;card?:OutboundCardSpec;image?:{path?:string;url?:string};file?:{path:string;fileName?:string};platformUserId?:string},
-    opts:OutboundSendOptions, sourceKey:string, authority?:TopicAuthority, fixedAction=false,originalReplyRef?:string):Promise<{messageId:string;imageKey?:string;fileKey?:string;fileName?:string}> {
+    opts:OutboundSendOptions, sourceKey:string, authority?:TopicAuthority, fixedAction=false,originalReplyRef?:string,originalReplyVersion?:number,resultIntentKey?:string):Promise<{messageId:string;imageKey?:string;fileKey?:string;fileName?:string}> {
     const local=data.file?.path??data.image?.path;
     let attachmentSha256:string|undefined;
     if(local){
@@ -4008,8 +4045,8 @@ export class OperatorHost {
     if(authority && [sourceKey,address.replyToMessageId].some(id=>typeof id==="string"&&this.store.inbox.outboundHeld(authority.scopeId,authority.principalId,id)))
       throw markFeishuReplyNotDispatched(new Error("原请求人已暂停尚未发送的内容，请重新确认。"));
     const payload={address,...data,opts,sourceKey,...(attachmentSha256?{attachmentSha256}:{}),...(authority?{authority}:{}),
-      ...(originalReplyRef?{originalReplyRef}:{})};
-    const intentKey=createHash("sha256").update(JSON.stringify(fixedAction?[sourceKey,op,address]:[sourceKey,op,address,data,opts])).digest("hex");
+      ...(originalReplyRef?{originalReplyRef}:{}),...(originalReplyVersion!==undefined?{originalReplyVersion}:{}),...(resultIntentKey?{resultIntentKey}:{})};
+    const intentKey=createHash("sha256").update(JSON.stringify(resultIntentKey?[sourceKey,op,address,resultIntentKey]:fixedAction?[sourceKey,op,address]:[sourceKey,op,address,data,opts])).digest("hex");
     const queued=this.store.enqueueOutbox({channelId:address.channelId,opType:op,payload,intentKey});
     const receipt=await this.outboxWorker.deliverIntent(queued.id);
     if(receipt?.status!=="sent"||!receipt.messageId){
@@ -4041,13 +4078,14 @@ export class OperatorHost {
     },principal);
     return this.verifyTopicAuthority(authority)?authority:undefined;
   }
-  private verifyOriginalReplyReceipt(ref:string,auth:TopicAuthority,address:ChannelAddress):boolean {
+  private verifyOriginalReplyReceipt(ref:string,auth:TopicAuthority,address:ChannelAddress,expectedVersion?:number):boolean {
     const receipt=this.store.inbox.get(ref),event=receipt&&this.store.inboundEvent(receipt.sourceRef);
     const principal=event&&this.store.findPrincipalByIdentity(event.channelId,event.senderPlatformId);
     const scope=this.store.topics.getScope(auth.scopeId);
     return Boolean(receipt&&event&&scope&&principal&&receipt.identity.platform==="feishu"&&
       event.rawMeta.senderType==="user"&&receipt.scopeId===auth.scopeId&&receipt.principalId===auth.principalId&&
       receipt.authorityVersion===auth.authorityVersion&&receipt.recalledAt===undefined&&
+      (expectedVersion===undefined||receipt.contentVersion===expectedVersion)&&
       !["rejected","cancelled","unknown"].includes(receipt.state)&&principal.id===auth.principalId&&
       event.channelId===address.channelId&&event.chatId===address.chatId&&event.chatType===address.chatType&&
       event.platformMessageId===address.replyToMessageId&&scope.channelId===address.channelId&&scope.chatId===address.chatId&&

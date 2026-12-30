@@ -117,7 +117,16 @@ export interface MoriScheduledDelivery {
   primarySubscriptionId:string;
   subscriptionIds:string[];
 }
+/** Host-verified older business request selected in this exact pure-mention turn. */
+export interface MoriFeishuBusinessReply {
+  messageId:string; sourceRef:string; inboxKey:string; contentVersion:number;
+}
 export interface MoriAssistantImMessageMeta {
+  /** Internal result wake only; original platformMessageId remains the trigger. */
+  topicResultReply?: true;
+  /** Exact durable SessionBus result wake; distinct work results do not coalesce. */
+  topicResultReplyId?:string;
+  businessReplyTarget?: MoriFeishuBusinessReply;
   /** Trusted host-only occurrence and exact reply subscriptions, never tool args. */
   scheduledDelivery?:MoriScheduledDelivery;
   /** Verified at ingress: direct, standalone text with no quote or attachment. */

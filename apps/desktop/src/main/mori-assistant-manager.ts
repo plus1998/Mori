@@ -961,6 +961,7 @@ export class MoriAssistantManager {
     service.isOperatorActivated = () => operator.getActivation().enabled;
     service.canNotifyFeishu = (channelId) => operator.canSendFeishuNotification(channelId);
     service.onImToolCall = (name, args, meta, auth?:TopicAuthority) => operator.executeMoriImTool(name, args, meta,auth);
+    service.resolveFeishuWakeBusinessReply=(meta,auth,id)=>operator.resolveFeishuWakeBusinessReply(meta,auth,id);
     service.onMemoryToolCall = (caller, name, args) => operator.executeMoriMemoryTool(caller, name, args);
     service.verifyKnowledge = (caller, refs) => operator.knowledge.verifyReferences(caller, refs);
     service.bindKnowledgeCitation = (messageId, ref) => operator.knowledge.bindCitation(messageId, ref);

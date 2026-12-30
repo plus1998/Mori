@@ -169,3 +169,44 @@ test("只在原消息最终回复确认送达后回写验收，进度、无关�
   await send([entry]);
   expect(applied).toEqual([{ updates: [entry], ref: expect.objectContaining({ messageId: "om_sent" }) }]);
 });
+
+test("pure mention result: a real original-business receipt completes without an extra mention reply",async()=>{
+  const business={messageId:"om_business",sourceRef:"iev_business",inboxKey:"business-inbox",contentVersion:1};
+  const guard=FeishuReplyDelivery.forMessage({...meta,inThread:false,platformMessageId:"om_wake",topicResultReply:true,businessReplyTarget:business})!;
+  const sent:unknown[]=[];
+  await expect(guard.call("mori_im_send_message",{...target,replyToMessageId:"om_other",text:"unrelated"},async()=>{throw Error("not invoked");})).rejects.toThrow("原业务消息");
+  await guard.call("mori_im_send_message",{...target,replyToMessageId:"om_business",text:"已经修好，测试通过。"},async args=>{
+    sent.push(args);return {...args,sent:true,messageId:"om_one"};
+  });
+  await guard.finish(async()=>{throw Error("must not reply to @ again");});
+  await expect(guard.call("mori_im_send_message",{...target,replyToMessageId:"om_wake",text:"又一份总结"},async()=>{throw Error("not invoked");})).rejects.toThrow("一次");
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({replyToMessageId:"om_business",replyInThread:false});
+});
+
+test("pure mention fallback uses only business target; unknown send never triggers compensation",async()=>{
+  const business={messageId:"om_business",sourceRef:"iev_business",inboxKey:"business-inbox",contentVersion:1};
+  const setup=()=>FeishuReplyDelivery.forMessage({...meta,inThread:false,platformMessageId:"om_wake",topicResultReply:true,businessReplyTarget:business})!;
+  const fallback=setup();
+  let count=0;
+  await fallback.finish(async prompt=>{
+    const address=JSON.parse(prompt.trim().split("\n").at(-1)!);
+    expect(address.replyToMessageId).toBe("om_business");
+    await fallback.call("mori_im_send_message",{...address,text:"简明结果"},async args=>{count++;return {...args,sent:true,messageId:"om_sent"};});
+  });
+  expect(count).toBe(1);
+  const unknown=setup();
+  await expect(unknown.call("mori_im_send_message",{...target,replyToMessageId:"om_wake"},async args=>{
+    expect(args.replyToMessageId).toBe("om_business");throw Error("timeout");
+  })).rejects.toThrow("timeout");
+  await expect(unknown.call("mori_im_send_message",{...target,replyToMessageId:"om_business"},async()=>{throw Error("not invoked");})).rejects.toThrow("待核对");
+  await expect(unknown.finish(async()=>{throw Error("not replayed");})).rejects.toThrow("有效发送回执");
+  const independent=FeishuReplyDelivery.forMessage({...meta,platformMessageId:"om_independent",topicResultReply:true})!;
+  let separate=0;
+  await independent.finish(async prompt=>{
+    const address=JSON.parse(prompt.trim().split("\n").at(-1)!);
+    expect(address.replyToMessageId).toBe("om_independent");
+    await independent.call("mori_im_send_message",{...address,text:"独立请求"},async args=>{separate++;return {...args,sent:true,messageId:"om_own"};});
+  });
+  expect(separate).toBe(1);
+});

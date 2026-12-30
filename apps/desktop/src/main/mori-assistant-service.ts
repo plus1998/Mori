@@ -863,6 +863,8 @@ export class MoriAssistantService {
   private readonly idleReleaseMs: number;
   /** Privileged Owner IM Bot tool executor (wired to this assistant's OperatorHost). */
   onImToolCall?: (name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta, auth?:TopicAuthority) => Promise<unknown>;
+  resolveFeishuWakeBusinessReply?: (meta:MoriAssistantImMessageMeta,auth:TopicAuthority,messageId:string)=>
+    import("../shared/mori-assistant").MoriFeishuBusinessReply|undefined;
   /** Whether IM tools are currently exposed for this assistant instance. */
   isOperatorActivated?: () => boolean;
   /** Scoped Knowledge library tool executor for this assistant instance. */
@@ -3420,6 +3422,11 @@ export class MoriAssistantService {
               ?"\n本轮是已绑定原话题的执行回投；使用当前授权目录和执行凭据核对原事项，不读取旧原生上下文，不为这份回投创建新事项。"
               :"\n不要把其他话题的原生历史当作当前问题。先依据授权目录选定原事项或建立新事项。";
           }
+          if(source==="task"&&this.activeImMeta?.topicResultReply){
+            modelPrompt+="\n[飞书任务结果回报] 根据真实结果和当前验收结论，只发一条用户能一眼看懂的简明总结，通常一至三句话。先给结果、必要的验证或影响，确需用户决策才问具体问题。不要复制项目日志、长报告或内部信息；详细结果留事项和项目会话。不要另外再发一份摘要。";
+            if(this.activeImMeta.businessReplyTarget)
+              modelPrompt+=" 本次 @ 仅用于唤醒，原业务消息已核实；只回复该原消息，不另回复 @。原业务消息编号："+this.activeImMeta.businessReplyTarget.messageId;
+          }
           if (this.feishuReply) modelPrompt += this.feishuReply.workPrompt;
           const attemptPrompt = continuingAfterProgress
             ? buildQuotaFailoverContinuationPrompt(modelPrompt, this.feishuReply?.isDelivered === true)
@@ -5482,6 +5489,80 @@ export class MoriAssistantService {
     throw new Error("未知话题操作。");
   }
 
+  /** Get selection must come from the exact native assistant turn and be a
+   * verified tool result, not text in project evidence or an arbitrary old IM ID.
+   * Multiple selected requests stay independent and are not collapsed.
+   */
+  private selectedWakeMessage(threadId:string,runId:string,meta:MoriAssistantImMessageMeta,resultFrom?:SessionEndpointCommand):string|undefined {
+    if(!meta.mentionedBot||!meta.mentionCandidateIds?.length||!threadId||!runId)return;
+    const v2=this.deps.conversations.conversationV2();
+    const tools:import("@eco/shared").ConversationToolCall[]=[];
+    try{
+      let cursor:string|undefined;
+      do{
+        const page=v2.toolsPage(threadId,runId,cursor,50);
+        tools.push(...page.tools);cursor=page.nextCursor;
+      }while(cursor&&tools.length<=500);
+      if(cursor)return; // no partial-set inference
+    }catch{return;}
+    // Legacy result origins must prove that this exact turn created the
+    // native execution which is now reporting. New dispatches bind at launch.
+    let dispatchSeq=Infinity;
+    if(resultFrom){
+      const dispatch=tools.filter(t=>t.status==="completed"&&
+        t.name===(resultFrom.from.kind==="project"?"mori_start_task":"mori_start_subtask")&&
+        (t.output as {nativeId?:string}|undefined)?.nativeId===resultFrom.from.id);
+      if(dispatch.length!==1)return;
+      dispatchSeq=dispatch[0]!.createdSeq;
+    }
+    const selected=new Set<string>();
+    for(const t of tools){
+      if(t.name!=="mori_im_acknowledge_messages"||t.status!=="completed"||t.createdSeq>=dispatchSeq)continue;
+      const ids=(t.input as {messageIds?:unknown}|undefined)?.messageIds;
+      const rows=(t.output as {results?:unknown}|undefined)?.results;
+      if(!Array.isArray(ids)||!Array.isArray(rows)||!ids.length||
+         ids.some(id=>typeof id!=="string"||!meta.mentionCandidateIds!.includes(id)||
+           !rows.some(row=>row?.messageId===id&&["added","duplicate","pending_triage"].includes(row?.status))))return;
+      for(const id of ids)selected.add(id);
+    }
+    return selected.size===1?[...selected][0]:undefined;
+  }
+  private bindWakeBusinessReply(origin:SubtaskOrigin,auth:TopicAuthority):void {
+    const meta=origin.imMeta;
+    if(!meta||!this.resolveFeishuWakeBusinessReply)return;
+    const id=meta.businessReplyTarget?.messageId??this.selectedWakeMessage(this.activeThreadId??"",this.runId??"",meta);
+    if(!id)return;
+    const proof=this.resolveFeishuWakeBusinessReply(meta,auth,id);
+    if(proof)origin.wakeBusinessReply=proof;
+  }
+  private resultReplyMeta(original:SubtaskOrigin,c:SessionEndpointCommand,auth:TopicAuthority,resultId:string):MoriAssistantImMessageMeta|undefined{
+    if(!original.imMeta)return;
+    const {businessReplyTarget:stale,...meta}=original.imMeta;
+    if(meta.platform!=="feishu")return meta;
+    // Resolve with the current owner/channel authorization on every wake,
+    // including old persisted executions that predate the explicit binding.
+    const proof=original.wakeBusinessReply;
+    const resolver=this.resolveFeishuWakeBusinessReply;
+    if(proof){
+      const live=resolver?.(meta,auth,proof.messageId);
+      if(!live||live.sourceRef!==proof.sourceRef||live.inboxKey!==proof.inboxKey||live.contentVersion!==proof.contentVersion)
+        throw new Error("补接的原业务消息已无法核实，结果未发送。");
+      return {...meta,topicResultReply:true,topicResultReplyId:resultId,businessReplyTarget:live};
+    }
+    if(resolver&&original.commandId){
+      const marker="scope:"+auth.scopeId+":"+auth.principalId+":"+original.commandId;
+      const decision=this.store.state.topicDecisionThreadBySource?.[marker];
+      const ids=[...new Set([original.threadId,...(decision?[decision]:[])])].flatMap(thread=>{
+        const id=this.selectedWakeMessage(thread,"mori-run-"+original.commandId,meta,c);
+        return id?[id]:[];
+      });
+      if(new Set(ids).size===1){
+        const live=resolver(meta,auth,ids[0]!);
+        if(live)return {...meta,topicResultReply:true,topicResultReplyId:resultId,businessReplyTarget:live};
+      }
+    }
+    return {...meta,topicResultReply:true,topicResultReplyId:resultId};
+  }
   private replyAddress(auth:TopicAuthority,origin?:SubtaskOrigin):TopicReplyAddress {
     const scope=this.topicStore!.getScope(auth.scopeId)!;
     const feishu=origin?.feishu??this.getActiveOriginContext().feishu;
@@ -5496,6 +5577,7 @@ export class MoriAssistantService {
     const notification=this.getActiveOriginContext(),requester=this.activeRequester();
     const origin:SubtaskOrigin={threadId:session.threadId,source:this.activeSource,commandId:this.activeCommand,notification,
       ...(requester?{requester}:{}),...(this.activeImMeta?{imMeta:this.activeImMeta}:{}),...(notification.feishu?{feishu:notification.feishu}:{})};
+    this.bindWakeBusinessReply(origin,auth);
     const subscription=this.topicStore!.subscribeReply({topicId:item.topicId,itemId:item.id,requestRef:sourceKey,address:this.replyAddress(auth,origin),auth});
     return {...origin,topicWork:{auth,topicId:item.topicId,itemId:item.id,specRevision:item.specRevision,sourceKey,subscriptionId:subscription.id}};
   }
@@ -6020,9 +6102,12 @@ export class MoriAssistantService {
       if(!this.store.state.sessions.some(s=>s.threadId===session!.threadId))return {state:"not_delivered",detail:"原话题会话不可用。"};
       const targetSession=session;
       const prompt=this.bodyResultPrompt(c);
+      let resultMeta:MoriAssistantImMessageMeta|undefined;
+      try{resultMeta=this.resultReplyMeta(original,c,auth,attempt.busMessageId);}
+      catch(error){return {state:"not_delivered",detail:error instanceof Error?error.message:"原业务回复位置待核对。"};}
       const queue=await this.enqueue(prompt,"task",attempt.busMessageId,targetSession.threadId,undefined,[],
         {topicAuthority:auth,topicId,sourceKey:attempt.busMessageId,requiredTopicSessionId:targetSession.threadId,resultWake:true,
-          preserveDraft:true,...(original.imMeta?{imMeta:original.imMeta}:{})});
+          preserveDraft:true,...(resultMeta?{imMeta:resultMeta}:{})});
       void queue.completion.then(async()=>{
         if(this.closed)return;
         const outcome=this.formatRunReply("mori-run-"+attempt.busMessageId);
@@ -6493,6 +6578,7 @@ export class MoriAssistantService {
           ...(feishu?.mentionPlatformUserId?{mentionPlatformUserId:feishu.mentionPlatformUserId}:{}),
           ...(feishu?.replyInThread?{replyInThread:true}:{})};
         const subscription=this.topicStore.subscribeReply({topicId,itemId:item.id,requestRef:sourceKey,address,auth});
+        this.bindWakeBusinessReply(origin,auth);
         origin.topicWork={auth,topicId,itemId:item.id,specRevision:item.specRevision,subscriptionId:subscription.id,sourceKey};
         return this.sessionBus.dispatchEndpoint({assistantId:this.assistantId,scopeId:auth.scopeId,subjectId:item.id,permissionKey:this.topicPermissionKey(auth),
           sourceKey,actionKey:key,from:{kind:"assistant",id:topicId},to:{kind:"subtask",id:item.id},operation:"start",revision:item.specRevision,body:str("prompt"),
