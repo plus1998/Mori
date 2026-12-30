@@ -126,6 +126,12 @@ export interface MoriAssistantImMessageMeta {
   topicResultReply?: true;
   /** Exact durable SessionBus result wake; distinct work results do not coalesce. */
   topicResultReplyId?:string;
+  /** Host-resolved original Task subscription, never model-supplied. */
+  topicResultSubscriptionId?:string;
+  topicResultSource?:MoriFeishuBusinessReply;
+  /** Distinguish explicit user silence from merely discretionary ingress. */
+  explicitNoFeishuReply?:true;
+  topicResultReplyBlocked?:"suppressed"|"unverified";
   businessReplyTarget?: MoriFeishuBusinessReply;
   /** Trusted host-only occurrence and exact reply subscriptions, never tool args. */
   scheduledDelivery?:MoriScheduledDelivery;

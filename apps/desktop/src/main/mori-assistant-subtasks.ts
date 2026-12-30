@@ -21,6 +21,8 @@ export interface SubtaskTopicWork {
 }
 export interface SubtaskOrigin {
   wakeBusinessReply?: import("../shared/mori-assistant").MoriFeishuBusinessReply;
+  /** Exact ordinary task source identity/content at dispatch, for later reply. */
+  taskResultSource?: import("../shared/mori-assistant").MoriFeishuBusinessReply;
   topicWork?: SubtaskTopicWork;
   requester?: MoriAssistantRequester;
   source?: MoriAssistantMessageSource;

@@ -621,8 +621,8 @@ export class MoriAssistantManager {
                 : isPureMergeForward
                   ? "[主人发送了飞书合并转发消息，但读取失败，请按上方错误原因如实说明]"
                   : "[无文字内容]");
-        const requireFeishuReply = message.platform === "feishu" && !ambientReview &&
-          (isPureMergeForward || !requestsNoFeishuReply(batch.combinedText));
+        const explicitNoFeishuReply=message.platform==="feishu"&&!isPureMergeForward&&requestsNoFeishuReply(batch.combinedText);
+        const requireFeishuReply = message.platform === "feishu" && !ambientReview && !explicitNoFeishuReply;
         const prompt = [
           `通道上下文：${JSON.stringify({ ...imContext, requireFeishuReply })}`,
           ...(message.platform==="feishu"&&message.address.chatType==="group"?["在群中接手任务后只发一条简短确认，说明已安排的工作及必要信息，详细执行过程留在事项和项目中；不要另外重复一份确认。"]:[]),
@@ -676,6 +676,7 @@ export class MoriAssistantManager {
           }),
           ...(mentionCandidateIds.length ? { mentionCandidateIds } : {}),
           requireFeishuReply,
+          ...(explicitNoFeishuReply?{explicitNoFeishuReply:true as const}:{}),
           ...(ambientReview?{ambientReview:true as const}:{}),
           mentionedBot: message.mentionedBot,
           gateOutcome: triageRun.gateOutcome,
@@ -964,6 +965,7 @@ export class MoriAssistantManager {
     service.canNotifyFeishu = (channelId) => operator.canSendFeishuNotification(channelId);
     service.onImToolCall = (name, args, meta, auth?:TopicAuthority) => operator.executeMoriImTool(name, args, meta,auth);
     service.resolveFeishuWakeBusinessReply=(meta,auth,id)=>operator.resolveFeishuWakeBusinessReply(meta,auth,id);
+    service.resolveFeishuTaskResultSource=(meta,auth,id)=>operator.resolveFeishuTaskResultSource(meta,auth,id);
     service.onMemoryToolCall = (caller, name, args) => operator.executeMoriMemoryTool(caller, name, args);
     service.verifyKnowledge = (caller, refs) => operator.knowledge.verifyReferences(caller, refs);
     service.bindKnowledgeCitation = (messageId, ref) => operator.knowledge.bindCitation(messageId, ref);

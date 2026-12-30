@@ -68,7 +68,6 @@ export class FeishuReplyDelivery {
   private completingAttempted = false;
   private delivered = false;
   private completing = false;
-  private businessTextDelivered=false;
   private wakeReplyDeferred=false;
   private failure?: string;
   private preDispatchFailure?: string;
@@ -96,7 +95,7 @@ export class FeishuReplyDelivery {
     const receipt=value as Record<string,unknown>;
     if(receipt.replyToMessageId!==this.destination.replyToMessageId)return false;
     if(receipt.state==="sent"&&receipt.sent===true&&receipt.channelId===this.destination.channelId&&receipt.chatId===this.destination.chatId&&typeof receipt.messageId==="string"&&receipt.messageId.trim()){
-      this.delivered=true;this.businessTextDelivered=true;this.wakeReplyDeferred=false;return true;
+      this.delivered=true;this.wakeReplyDeferred=false;return true;
     }
     if((receipt.state==="pending"||receipt.state==="unknown")&&receipt.sent===false){
       // No fictitious delivery: a distinct original turn/transport owns this
@@ -150,10 +149,10 @@ export class FeishuReplyDelivery {
       name !== "mori_im_send_file"
     ) return invoke(args);
     const progressOnly = name === "mori_im_send_message" && args.progressOnly === true && !this.completing;
-    if(this.wakeMessageId){
-      if(this.uncertainAttempt&&this.taskResult)throw new Error("原业务结果送达状态待核对，禁止重复发送。");
-      if(this.taskResult&&name==="mori_im_send_message"&&(this.businessTextDelivered||progressOnly))
-        throw new Error("任务结果只需向原业务消息发送一次最终简明总结，无需额外进度或重复回复。");
+    if(this.wakeMessageId||this.taskResult){
+      // The durable Outbox fences the same logical action/result even when
+      // delivery is uncertain. Another factual reply or independent Agent
+      // action is not a blanket source-message prohibition.
       if((args.channelId&&args.channelId!==this.destination.channelId)||(args.chatId&&args.chatId!==this.destination.chatId)||
          (args.chatType&&args.chatType!==this.destination.chatType)||args.platformUserId||
          (args.replyToMessageId&&args.replyToMessageId!==this.wakeMessageId&&args.replyToMessageId!==this.destination.replyToMessageId))
@@ -183,7 +182,6 @@ export class FeishuReplyDelivery {
       if (receipt?.sent === true && receipt.channelId === this.destination.channelId &&
           typeof receipt.messageId === "string" && receipt.messageId.trim() && this.matches(receipt)) {
         if (!progressOnly||(this.wakeMessageId&&!this.taskResult)) this.delivered = true;
-        if(this.wakeMessageId&&name==="mori_im_send_message"&&!progressOnly)this.businessTextDelivered=true;
         if (updates.length) {
           try {
             this.work!.apply(updates, { ...this.destination, messageId: receipt.messageId });

@@ -2570,6 +2570,32 @@ export class OperatorHost {
     return {messageId,sourceRef:original.id,inboxKey:source.key,contentVersion:source.contentVersion};
   }
 
+  /** An accepted Task has a durable subscription independently of whether the
+   * initial group message called for immediate acknowledgement. Verify the
+   * actual original inbound receipt; do not infer the reply from ambient text. */
+  resolveFeishuTaskResultSource(meta:MoriAssistantImMessageMeta,auth:TopicAuthority,subscriptionId:string):
+    {source:import("../shared/mori-assistant").MoriFeishuBusinessReply;noReply:boolean}|undefined {
+    if(meta.platform!=="feishu"||!meta.senderIsOwner||!meta.channelId||!meta.chatId||!meta.platformMessageId||
+       !meta.senderPlatformId||!this.verifyTopicAuthority(auth))return;
+    let sub:ReturnType<OperatorStore["topics"]["getReplySubscription"]>;
+    try{sub=this.store.topics.getReplySubscription(subscriptionId,auth);}catch{return;}
+    const a=sub.address,scope=this.store.topics.getScope(auth.scopeId);
+    if(a.platform!=="feishu"||a.channelId!==meta.channelId||a.chatId!==meta.chatId||a.replyToMessageId!==meta.platformMessageId||
+       a.threadKey!==scope?.threadKey||Boolean(a.replyInThread)!==Boolean(meta.inThread))return;
+    const original=this.store.findInboundEventByPlatformMessageId(a.channelId,meta.platformMessageId);
+    const inThread=Boolean(original?.rawMeta.inThread||original?.rawMeta.threadId);
+    if(!original||original.chatId!==a.chatId||original.chatType!==meta.chatType||inThread!==Boolean(meta.inThread)||
+       (inThread?original.threadKey:"main")!==a.threadKey||
+       original.principalId!==auth.principalId||original.senderPlatformId!==meta.senderPlatformId||original.rawMeta.senderType!=="user")return;
+    const inbox=this.store.inbox.getBySourceRef(original.id);
+    if(!inbox||inbox.key!==sub.requestRef||inbox.scopeId!==auth.scopeId||inbox.principalId!==auth.principalId||
+       inbox.authorityVersion!==auth.authorityVersion||inbox.recalledAt!==undefined||
+       !["pending","claimed","accepted","consumed"].includes(inbox.state)||
+       [inbox.key,meta.platformMessageId].some(id=>this.store.inbox.outboundHeld(auth.scopeId,auth.principalId,id)))return;
+    return {source:{messageId:original.platformMessageId,sourceRef:original.id,inboxKey:inbox.key,contentVersion:inbox.contentVersion},
+      noReply:meta.explicitNoFeishuReply===true||requestsNoFeishuReply(original.textContent)};
+  }
+
   /** A selected pure mention can be satisfied by the other turn's exact
    * business reply, but only if it was actually sent after the mention arrived.
    * A prior completed response may instead be the subject of a real follow-up.
@@ -2617,6 +2643,17 @@ export class OperatorHost {
   async executeMoriImTool(name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta, capturedAuthority?:TopicAuthority): Promise<unknown> {
     if(meta?.ambientReview&&!capturedAuthority)throw new Error("待判断群消息缺少原授权。");
     if(meta?.businessReplyTarget&&!capturedAuthority)throw new Error("原业务结果缺少原授权，未发送。");
+    if(meta?.topicResultReply&&["mori_im_send_message","mori_im_send_card","mori_im_update_card","mori_im_send_file","mori_im_send_image"].includes(name)){
+      if(meta.topicResultReplyBlocked)throw new Error(meta.topicResultReplyBlocked==="suppressed"?"原用户明确要求免回复。":"原任务回复权限或位置待核对，未发送。");
+      if(meta.topicResultSource){
+        const proof=meta.topicResultSource;
+        const live=capturedAuthority&&meta.topicResultSubscriptionId&&this.resolveFeishuTaskResultSource(meta,capturedAuthority,meta.topicResultSubscriptionId);
+        if(!live||live.noReply||live.source.inboxKey!==proof.inboxKey||live.source.sourceRef!==proof.sourceRef||
+           live.source.contentVersion!==proof.contentVersion||args.replyToMessageId!==proof.messageId||
+           args.chatId!==meta.chatId||args.channelId!==meta.channelId||args.platformUserId)
+          throw new Error("原任务回复位置、授权或消息版本已变化，结果未发送。");
+      }
+    }
     if(capturedAuthority&&!this.verifyTopicAuthority(capturedAuthority))throw new Error("原请求授权已变化");
     if(meta?.scheduledDelivery&&["mori_im_send_card","mori_im_update_card","mori_im_send_image","mori_im_send_file"].includes(name))
       throw new Error("定时事项请通过一次原址的简明文字回报，不自动复制卡片或附件。");
@@ -2989,7 +3026,8 @@ export class OperatorHost {
       // not veto a new explicit model action. Exact transport intents remain
       // idempotent in the durable Outbox, including unknown delivery states.
       const res=await this.sendViaOutbox(address,"send_message",{text},{replyInThread,
-        ...(mentions.length?{mentions}:{})},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,meta?.businessReplyTarget?.inboxKey,meta?.businessReplyTarget?.contentVersion,
+        ...(mentions.length?{mentions}:{})},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,
+        (meta?.businessReplyTarget??meta?.topicResultSource)?.inboxKey,(meta?.businessReplyTarget??meta?.topicResultSource)?.contentVersion,
         meta?.topicResultReply&&args.progressOnly!==true?meta.topicResultReplyId:undefined);
       return {
         sent: true,
@@ -3051,7 +3089,7 @@ export class OperatorHost {
       const authority=capturedAuthority??this.authorityFromImMeta(meta);
       if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
       const res=await this.sendViaOutbox(address,"send_card",{card},{replyInThread,
-        ...(mentions.length?{mentions}:{})},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,meta?.businessReplyTarget?.inboxKey,meta?.businessReplyTarget?.contentVersion);
+        ...(mentions.length?{mentions}:{})},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,(meta?.businessReplyTarget??meta?.topicResultSource)?.inboxKey,(meta?.businessReplyTarget??meta?.topicResultSource)?.contentVersion);
       return {
         sent: true,
         channelId,
@@ -3107,7 +3145,7 @@ export class OperatorHost {
       };
       const authority=capturedAuthority??this.authorityFromImMeta(meta);
       if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
-      const res=await this.sendViaOutbox(address,"send_image",{image},{replyInThread},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,meta?.businessReplyTarget?.inboxKey,meta?.businessReplyTarget?.contentVersion);
+      const res=await this.sendViaOutbox(address,"send_image",{image},{replyInThread},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,(meta?.businessReplyTarget??meta?.topicResultSource)?.inboxKey,(meta?.businessReplyTarget??meta?.topicResultSource)?.contentVersion);
       return {
         sent: true,
         channelId,
@@ -3163,7 +3201,7 @@ export class OperatorHost {
       };
       const authority=capturedAuthority??this.authorityFromImMeta(meta);
       if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
-      const res=await this.sendViaOutbox(address,"send_file",{file},{replyInThread},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,meta?.businessReplyTarget?.inboxKey,meta?.businessReplyTarget?.contentVersion);
+      const res=await this.sendViaOutbox(address,"send_file",{file},{replyInThread},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,(meta?.businessReplyTarget??meta?.topicResultSource)?.inboxKey,(meta?.businessReplyTarget??meta?.topicResultSource)?.contentVersion);
       return {
         sent: true,
         channelId,

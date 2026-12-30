@@ -865,6 +865,8 @@ export class MoriAssistantService {
   onImToolCall?: (name: string, args: Record<string, unknown>, meta?: MoriAssistantImMessageMeta, auth?:TopicAuthority) => Promise<unknown>;
   resolveFeishuWakeBusinessReply?: (meta:MoriAssistantImMessageMeta,auth:TopicAuthority,messageId:string)=>
     import("../shared/mori-assistant").MoriFeishuBusinessReply|undefined;
+  resolveFeishuTaskResultSource?: (meta:MoriAssistantImMessageMeta,auth:TopicAuthority,subscriptionId:string)=>
+    {source:import("../shared/mori-assistant").MoriFeishuBusinessReply;noReply:boolean}|undefined;
   /** Whether IM tools are currently exposed for this assistant instance. */
   isOperatorActivated?: () => boolean;
   /** Scoped Knowledge library tool executor for this assistant instance. */
@@ -3422,7 +3424,11 @@ export class MoriAssistantService {
               ?"\n本轮是已绑定原话题的执行回投；使用当前授权目录和执行凭据核对原事项，不读取旧原生上下文，不为这份回投创建新事项。"
               :"\n不要把其他话题的原生历史当作当前问题。先依据授权目录选定原事项或建立新事项。";
           }
-          if(source==="task"&&this.activeImMeta?.topicResultReply){
+          if(source==="task"&&this.activeImMeta?.topicResultReplyBlocked){
+            modelPrompt+=this.activeImMeta.topicResultReplyBlocked==="suppressed"?
+              "\n原用户明确要求免回复；仅记录真实结果和验收，不主动发送群消息。":
+              "\n原任务回复位置或权限尚未核实；保留真实验收，禁止自行改派或发送。";
+          }else if(source==="task"&&this.activeImMeta?.topicResultReply){
             modelPrompt+="\n[飞书任务结果回报] 根据真实结果和当前验收结论，只发一条用户能一眼看懂的简明总结，通常一至三句话。先给结果、必要的验证或影响，确需用户决策才问具体问题。不要复制项目日志、长报告或内部信息；详细结果留事项和项目会话。不要另外再发一份摘要。";
             if(this.activeImMeta.businessReplyTarget)
               modelPrompt+=" 本次 @ 仅用于唤醒，原业务消息已核实；只回复该原消息，不另回复 @。原业务消息编号："+this.activeImMeta.businessReplyTarget.messageId;
@@ -5535,10 +5541,18 @@ export class MoriAssistantService {
     const proof=this.resolveFeishuWakeBusinessReply(meta,auth,id);
     if(proof)origin.wakeBusinessReply=proof;
   }
+  private bindTaskResultSource(origin:SubtaskOrigin,auth:TopicAuthority):void{
+    const meta=origin.imMeta,w=origin.topicWork;
+    if(!meta||!w||origin.wakeBusinessReply)return;
+    const proof=this.resolveFeishuTaskResultSource?.(meta,auth,w.subscriptionId);
+    if(proof)origin.taskResultSource=proof.source;
+  }
   private resultReplyMeta(original:SubtaskOrigin,c:SessionEndpointCommand,auth:TopicAuthority,resultId:string):MoriAssistantImMessageMeta|undefined{
     if(!original.imMeta)return;
     const {businessReplyTarget:stale,...meta}=original.imMeta;
     if(meta.platform!=="feishu")return meta;
+    const base={...meta,topicResultReply:true as const,topicResultReplyId:resultId};
+    if(meta.explicitNoFeishuReply)return {...base,requireFeishuReply:false,topicResultReplyBlocked:"suppressed"};
     // Resolve with the current owner/channel authorization on every wake,
     // including old persisted executions that predate the explicit binding.
     const proof=original.wakeBusinessReply;
@@ -5562,7 +5576,30 @@ export class MoriAssistantService {
         if(live)return {...meta,topicResultReply:true,topicResultReplyId:resultId,businessReplyTarget:live};
       }
     }
-    return {...meta,topicResultReply:true,topicResultReplyId:resultId};
+    const w=original.topicWork;
+    if(w&&this.resolveFeishuTaskResultSource){
+      let sub;
+      try{sub=this.topicStore!.getReplySubscription(w.subscriptionId,auth);}
+      catch{return {...base,requireFeishuReply:false,topicResultReplyBlocked:"unverified"};}
+      // Moving an authorized item within the scope retains its original
+      // subscription; only the immutable item/source and current Topic matter.
+      if(sub.itemId!==w.itemId||sub.requestRef!==w.sourceKey||this.topicStore!.getCurrentWorkItem(w.itemId,auth)?.topicId!==c.to.id)
+        return {...base,requireFeishuReply:false,topicResultReplyBlocked:"unverified"};
+      const proof=this.resolveFeishuTaskResultSource(meta,auth,sub.id);
+      if(!proof)return {...base,requireFeishuReply:false,topicResultReplyBlocked:"unverified"};
+      if(proof.noReply)return {...base,requireFeishuReply:false,topicResultReplyBlocked:"suppressed"};
+      const captured=original.taskResultSource;
+      if(captured?(captured.messageId!==proof.source.messageId||captured.sourceRef!==proof.source.sourceRef||
+          captured.inboxKey!==proof.source.inboxKey||captured.contentVersion!==proof.source.contentVersion):proof.source.contentVersion!==1)
+        return {...base,requireFeishuReply:false,topicResultReplyBlocked:"unverified"};
+      // A real accepted asynchronous Task is not a mere ambient-message
+      // acknowledgement. Give the Agent its original result-delivery tool and
+      // existing one-shot reply completion path even if ingress was quiet.
+      return {...base,requireFeishuReply:true,topicResultSubscriptionId:sub.id,topicResultSource:proof.source};
+    }
+    // Compatibility for explicitly routed host sessions without the resolver.
+    // Never infer a new obligatory send from an unverified false ingress flag.
+    return base;
   }
   private replyAddress(auth:TopicAuthority,origin?:SubtaskOrigin):TopicReplyAddress {
     const scope=this.topicStore!.getScope(auth.scopeId)!;
@@ -5580,7 +5617,9 @@ export class MoriAssistantService {
       ...(requester?{requester}:{}),...(this.activeImMeta?{imMeta:this.activeImMeta}:{}),...(notification.feishu?{feishu:notification.feishu}:{})};
     this.bindWakeBusinessReply(origin,auth);
     const subscription=this.topicStore!.subscribeReply({topicId:item.topicId,itemId:item.id,requestRef:sourceKey,address:this.replyAddress(auth,origin),auth});
-    return {...origin,topicWork:{auth,topicId:item.topicId,itemId:item.id,specRevision:item.specRevision,sourceKey,subscriptionId:subscription.id}};
+    origin.topicWork={auth,topicId:item.topicId,itemId:item.id,specRevision:item.specRevision,sourceKey,subscriptionId:subscription.id};
+    this.bindTaskResultSource(origin,auth);
+    return origin;
   }
   private projectBinding(c:SessionEndpointCommand) {
     const auth=c.payload?.auth as TopicAuthority,topicId=String(c.payload?.topicId);
@@ -6581,6 +6620,7 @@ export class MoriAssistantService {
         const subscription=this.topicStore.subscribeReply({topicId,itemId:item.id,requestRef:sourceKey,address,auth});
         this.bindWakeBusinessReply(origin,auth);
         origin.topicWork={auth,topicId,itemId:item.id,specRevision:item.specRevision,subscriptionId:subscription.id,sourceKey};
+        this.bindTaskResultSource(origin,auth);
         return this.sessionBus.dispatchEndpoint({assistantId:this.assistantId,scopeId:auth.scopeId,subjectId:item.id,permissionKey:this.topicPermissionKey(auth),
           sourceKey,actionKey:key,from:{kind:"assistant",id:topicId},to:{kind:"subtask",id:item.id},operation:"start",revision:item.specRevision,body:str("prompt"),
           payload:{auth,topicId,origin,binding,title:str("title")}});
@@ -6810,6 +6850,8 @@ export class MoriAssistantService {
     const knowledgeRefs = worker ? worker.knowledgeRefs : this.knowledgeRefs;
     const wechatAuthorized = origin ? origin.wechatAuthorized === true : this.wechatAuthorizedForActiveTurn();
     const reply = worker ? FeishuReplyDelivery.forMessage(imMeta) : this.feishuReply;
+    if(!worker&&imMeta?.topicResultReplyBlocked&&["mori_im_send_message","mori_im_send_card","mori_im_update_card","mori_im_send_file","mori_im_send_image"].includes(name))
+      throw Error(imMeta.topicResultReplyBlocked==="suppressed"?"原用户明确要求免回复。":"原任务回复权限或位置待核对，未发送。");
     reply?.checkTool(name);
     const feishuSource = this.workTracking && source === "feishu" && imMeta?.senderIsOwner &&
       sourceThreadId && notification.feishu
@@ -8450,13 +8492,24 @@ export class MoriAssistantService {
       if(directBinding){
         if(receipt?.state==="unknown")directBinding.unresolved.set(directAction(),"unknown");
         else if(receipt?.state==="not_delivered"||receipt?.isError===true||
-           typeof receipt?.exitCode==="number"&&receipt.exitCode!==0)directBinding.unresolved.set(directAction(),"failed");
-        else{directBinding.unresolved.delete(directAction());this.lane.directGuardDenied=false;}
+           name!=="mori_run_project_bash"&&typeof receipt?.exitCode==="number"&&receipt.exitCode!==0)directBinding.unresolved.set(directAction(),"failed");
+        else if(name==="mori_run_project_bash"&&typeof receipt?.exitCode==="number"&&receipt.exitCode!==0){
+          // Scoped Bash returns unknown above unless the managed native
+          // process terminal is confirmed. Nonzero is a real procedure result
+          // (e.g. a failed query or unavailable command), not a business
+          // verdict. Keep it in V2 evidence for the Agent's own review.
+          // Never erase an earlier uncertain effect or unexecuted guard.
+          if(directBinding.unresolved.get(directAction())!=="unknown")directBinding.unresolved.delete(directAction());
+        }else{directBinding.unresolved.delete(directAction());this.lane.directGuardDenied=false;}
       }
       recovery.safe=readOnly||durable&&!(receipt?.state==="unknown"||receipt?.state==="not_delivered");
       return result;
     } catch (error) {
-      if(directBinding)directBinding.unresolved.set(directAction(),directBodyToolClass(name,args)==="observe"?"failed":"unknown");
+      // A failed observational probe remains a real failed tool event, not a
+      // permanent verdict on the whole task. The Agent can use other actual
+      // evidence. Do not weaken authorization at the tool boundary; uncertain
+      // substantive effects still require reconciliation before completion.
+      if(directBinding&&directBodyToolClass(name,args)!=="observe")directBinding.unresolved.set(directAction(),"unknown");
       append("tool.failed", { output: { error: error instanceof Error ? error.message : String(error) } });
       recovery.safe=readOnly;
       throw error;

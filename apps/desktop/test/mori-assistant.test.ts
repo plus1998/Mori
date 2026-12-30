@@ -411,6 +411,18 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      text='已安排处理。';complete();
    })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.startsWith('以下为已绑定执行会话的事件')&&text.includes('fixture-task-result-without-send')){
+   (async()=>{
+     const catalog=await callMcp(tasks,'mori_topic_catalog',{},false,true);
+     const entry=catalog.find(e=>e.items.some(i=>i.title==='fixture-task-result-without-send'));
+     const item=entry.items.find(i=>i.title==='fixture-task-result-without-send');
+     await callMcp(tasks,'mori_topic_review',{topicId:entry.topic.id,itemId:item.id,expectedRevision:item.revision,expectedSpecRevision:item.specRevision,
+       decision:'accepted',evidence:'已核对实际任务结果，符合原要求',actionKey:'actual-result-review'},false,true);
+     // Deliberately reproduce the real Agent behaviour: business acceptance
+     // + a final local answer but no original Feishu send in this first round.
+     text='任务已经实际完成并验收，等待后续安排。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
   else if(text.startsWith('以下为已绑定执行会话的事件')&&text.includes('fixture-business-result')){
    (async()=>{
      if(!text.includes('一至三句话'))throw Error('missing concise result prompt');
@@ -517,6 +529,19 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
        while(!require('node:fs').existsSync(${JSON.stringify(path.join(root,"direct-guard-release"))}))await new Promise(r=>setTimeout(r,5));
        await denied('mori_run_project_bash',{command:'printf BAD > guard-proof.txt',actionKey:'revoked-write'});
        text='授权已变化，未执行。';complete();return;
+     }
+     if(mode==='fixture-direct-read-failure'){
+       const missing=await invoke('mori_run_project_bash',{command:'grep -q DOES_NOT_EXIST guard-proof-missing.txt',actionKey:'missing-probe'});
+       if(missing.exitCode===0||missing.state==='unknown')throw Error('expected definite nonzero read result');
+     }
+     if(mode==='fixture-direct-unknown-effect'){
+       const uncertain=await invoke('mori_run_project_bash',{command:'printf X > guard-unknown.txt; sleep 0.2 &',actionKey:'unknown-effect'});
+       if(uncertain.state!=='unknown')throw Error('expected uncertain process scope');
+       let blocked=false;
+       try{await invoke('mori_topic_complete_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,evidence:'cannot pretend the effect is confirmed',actionKey:'false-complete'});}
+       catch(error){blocked=String(error).includes('待核对');}
+       if(!blocked)throw Error('unknown effect completion must be refused');
+       text='原外部效果待核对，不宣称完成。';complete();return;
      }
      await invoke('mori_run_project_bash',{command:mode==='fixture-direct-followup'?'printf B >> guard-proof.txt':'printf A >> guard-proof.txt',actionKey:'real-write'});
      await invoke('mori_run_project_bash',{command:'cat guard-proof.txt',actionKey:'actual-readback'});
@@ -7575,3 +7600,88 @@ test("v3 parallel work item keeps an earlier approval and addresses exact branch
  }finally{await f.close()}
  }
 },90000);
+
+test("v3 Agent may finish a genuine direct investigation after a definite nonzero read probe",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    await f.send("fixture-direct-read-failure","read-probe-concluded");
+    const entry=f.operator.topics.catalog(f.auth.scopeId,f.auth)[0]!,item=entry.items[0]!;
+    expect(item.businessState).toBe("accepted");
+    expect(f.operator.topics.readExecutionFacts(item.id,entry.topic.id,f.auth)).toMatchObject([{state:"succeeded"}]);
+    const runId="mori-run-read-probe-concluded",tools=f.conversations.conversationV2().toolsPage(f.threadId,runId).tools;
+    const calls=tools.filter(t=>t.name==="mori_run_project_bash");
+    expect(calls[0]?.status).toBe("completed");
+    expect((calls[0]?.output as {exitCode?:number}).exitCode).toBeGreaterThan(0);
+    expect(calls.slice(1).every(t=>(t.output as {exitCode?:number}).exitCode===0)).toBeTrue();
+    expect(tools.find(t=>t.name==="mori_topic_complete_direct")?.status).toBe("completed");
+    expect(tools.find(t=>t.name==="mori_topic_review")?.status).toBe("completed");
+    expect(await fs.readFile(path.join(f.service.workspacePath,"guard-proof.txt"),"utf8")).toBe("A");
+  }finally{await f.close();}
+},20000);
+
+test("v3 Agent cannot convert unknown native write effect into business completion",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    await f.send("fixture-direct-unknown-effect","unknown-effect-check");
+    const entry=f.operator.topics.catalog(f.auth.scopeId,f.auth)[0]!,item=entry.items[0]!;
+    expect(item.businessState).not.toBe("accepted");
+    expect(f.operator.topics.readExecutionFacts(item.id,entry.topic.id,f.auth)).toMatchObject([{state:"unknown"}]);
+    const tools=f.conversations.conversationV2().toolsPage(f.threadId,"mori-run-unknown-effect-check").tools;
+    const shell=tools.find(t=>t.name==="mori_run_project_bash")!;
+    expect(shell.output).toMatchObject({state:"unknown"});
+    expect(tools.find(t=>t.name==="mori_topic_complete_direct")?.status).toBe("failed");
+    expect(f.bus.executionResources.canAcquire("mori-project:"+await fs.realpath(f.service.workspacePath))).toBeFalse();
+    await Bun.sleep(300);
+  }finally{await f.close();}
+},20000);
+
+test.each(["reply","explicit-silence"] as const)("v3 ordinary nonmention accepted Task with real source subscription has truthful result delivery (%s)",async(mode)=>{
+  const f=await scopedWorkerFixture();
+  try{
+    const channelId="feishu:test",chatId="ordinary-result-group",senderPlatformId="ou_owner",om="om_original_task";
+    const thread=await f.service.resolveOrCreateImSession(channelId+"::"+chatId,chatId,"feishu");
+    const scope=f.operator.topics.resolveScope({platform:"feishu",channelId,chatId,threadKey:"main",chatType:"group",principalId:"owner",authorityVersion:"owner-grant"});
+    const auth={scopeId:scope.id,principalId:"owner",authorityVersion:"owner-grant",contextFingerprint:"verified-group",isOwner:true};
+    const topic=f.operator.topics.createTopic({scopeId:scope.id,title:"普通业务",auth});
+    f.operator.topics.bindSession({topicId:topic.id,threadId:thread,auth});
+    const source=f.operator.stageInbound({platform:"feishu",channelId,platformEventId:"evt-original",platformMessageId:om,
+      address:{platform:"feishu",channelId,chatId,chatType:"group",threadKey:om,replyToMessageId:om},
+      senderType:"user",senderPlatformId,mentionedBot:false,text:mode==="explicit-silence"?"处理测试任务，不需要回复。":"处理测试任务",attachments:[],
+      occurredAt:new Date().toISOString(),rawMeta:{senderType:"user",messageType:"text",inThread:false}},
+      {platform:"feishu",channelId,targetId:"work_default",sourceId:om,scopeId:scope.id,principalId:"owner",authorityVersion:auth.authorityVersion});
+    f.service.inbox=f.operator.inbox;
+    const claim=f.operator.inbox.claim(source.key)!;
+    f.operator.inbox.settle(source.key,claim.attemptId!,{state:"consumed"});
+    if(mode==="reply")f.operator.recordOutboundMessage({channelId,platformMessageId:"prior-real-progress",chatId,chatType:"group",replyToMessageId:om,msgType:"text",contentPreview:"已启动"});
+    const {OperatorHost}=await import("../src/main/operator-host");
+    const host=Object.create(OperatorHost.prototype) as InstanceType<typeof OperatorHost>;
+    Object.defineProperty(host,"store",{value:f.operator});host.verifyTopicAuthority=()=>true;
+    f.service.resolveFeishuTaskResultSource=(m,a,id)=>host.resolveFeishuTaskResultSource(m,a,id);
+    const item=f.operator.createTopicWorkItem({topicId:topic.id,title:"fixture-task-result-without-send",objective:"交付真实结果",sourceKey:source.key,actionKey:"item",auth});
+    const sent:Array<{args:Record<string,unknown>;id:string}>=[];
+    f.service.onImToolCall=async(name,args,meta,a)=>{
+      expect(name).toBe("mori_im_send_message");expect(a).toEqual(auth);
+      expect(meta?.topicResultSource).toMatchObject({inboxKey:source.key,sourceRef:source.record.id,messageId:om,contentVersion:1});
+      expect(args).toMatchObject({channelId,chatId,replyToMessageId:om,replyInThread:false});
+      sent.push({args,id:meta!.topicResultReplyId!});return {sent:true,messageId:"actual-final-once",...args};
+    };
+    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_subtask",args:{workItemId:item.id,key:"native-task",title:item.title,prompt:"真实测试任务"}}),
+      "feishu","original-assignment",[],{topicId:topic.id,topicAuthority:auth,targetThreadId:thread,sourceKey:source.key,
+        imMeta:{channelId,chatId,chatType:"group",platform:"feishu",senderPlatformId,senderIsOwner:true,platformMessageId:om,mentionedBot:false,ambientReview:true,requireFeishuReply:false}});
+    const result=()=>f.db.prepare("SELECT bus_message_id,endpoint_state FROM session_messages WHERE meta_kind='endpoint.result' AND json_extract(endpoint_request,'$.subjectId')=?").all(item.id);
+    for(let n=0;n<700&&result()[0]?.endpoint_state!=="consumed";n++)await Bun.sleep(10);
+    expect(result()).toHaveLength(1);expect(result()[0]?.endpoint_state).toBe("consumed");
+    expect(f.operator.topics.getCurrentWorkItem(item.id,auth)?.businessState).toBe("accepted");
+    expect(sent).toHaveLength(mode==="reply"?1:0);
+    const id=String(result()[0]?.bus_message_id),run="mori-run-"+id;
+    const tools=f.conversations.conversationV2().toolsPage(thread,run).tools;
+    expect(tools.find(t=>t.name==="mori_topic_review")?.status).toBe("completed");
+    if(mode==="reply"){
+      expect(sent[0]?.id).toBe(id);
+      expect(tools.find(t=>t.name==="mori_im_send_message")?.status).toBe("completed");
+      expect(f.service.store.state.imMessageMetaByMessage?.["mori-user-"+id]?.requireFeishuReply).toBeTrue();
+    }else expect(f.service.store.state.imMessageMetaByMessage?.["mori-user-"+id]?.topicResultReplyBlocked).toBe("suppressed");
+    await f.bus.drainEndpoints(f.service.assistantId);
+    expect(sent).toHaveLength(mode==="reply"?1:0);
+  }finally{await f.close();}
+},30000);
