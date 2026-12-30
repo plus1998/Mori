@@ -2629,10 +2629,18 @@ test("pure @ wake after B reuses the other Main turn's actual Outbox receipt; in
     const tracker=FeishuReplyDelivery.forMessage(wakeMeta)!;
     expect(tracker.bindWakeBusinessReply(proof,ack.wakeReplyCoverage)).toBe(true);
     expect(tracker.isDelivered).toBe(true);
-    // Model tries the old redundant @ confirmation anyway; actual transport is not called again.
-    expect(await tracker.call("mori_im_send_message",args("om_ping","已经派单，没有重复执行。"),input=>host.executeMoriImTool("mori_im_send_message",input,{...wakeMeta,businessReplyTarget:proof},auth))).toMatchObject({sent:true,messageId:"om_reply_1",alreadyReplied:true});
+    // A real earlier reply covers the empty wake: no synthetic second send.
     await tracker.finish(async()=>{throw Error("must not compensate");});
     expect(adapter.sentTexts).toHaveLength(1);
+    // Already-replied is a fact, not a per-source business veto. Main can
+    // decide a new dispatch or a distinct, authorized progress response.
+    expect(()=>tracker.checkTool("mori_start_task")).not.toThrow();
+    expect(()=>tracker.checkTool("mori_start_subtask")).not.toThrow();
+    const extra=args("om_ping","新增进展：已确认队列拆分方案可行。");
+    const invoke=(input:Record<string,unknown>)=>host.executeMoriImTool("mori_im_send_message",input,{...wakeMeta,businessReplyTarget:proof},auth);
+    expect(await tracker.call("mori_im_send_message",extra,invoke)).toMatchObject({sent:true,messageId:"om_reply_2"});
+    expect(await tracker.call("mori_im_send_message",extra,invoke)).toMatchObject({sent:true,messageId:"om_reply_2"});
+    expect(adapter.sentTexts).toHaveLength(2);
     // The earlier actual reply predates a later genuine nudge, and text in a
     // new @ is independent: neither is collapsed into B.
     await Bun.sleep(5);stage("om_later","",true);stage("om_new","顺便查一下其他项目",true);
@@ -2640,27 +2648,34 @@ test("pure @ wake after B reuses the other Main turn's actual Outbox receipt; in
     expect(host.resolveFeishuWakeBusinessReply(meta("om_new",true,["om_B"]),auth,"om_B")).toBeUndefined();
     await host.executeMoriImTool("mori_im_send_message",args("om_later","当前正在执行。"),laterMeta,auth);
     await host.executeMoriImTool("mori_im_send_message",args("om_new","收到另一项独立请求。"),meta("om_new",true),auth);
-    expect(adapter.sentTexts.map(x=>x.address.replyToMessageId)).toEqual(["om_B","om_later","om_new"]);
+    expect(adapter.sentTexts.map(x=>x.address.replyToMessageId)).toEqual(["om_B","om_B","om_later","om_new"]);
     // Exact outbox unknown is not a fake successful delivery and must not be reissued.
     const uncertain=stage("om_uncertain","未确认的原业务",false);await Bun.sleep(5);stage("om_unknown_ping","",true);
     const unknownMeta=meta("om_unknown_ping",true,["om_uncertain"]),unknownProof=host.resolveFeishuWakeBusinessReply(unknownMeta,auth,"om_uncertain")!;
-    const pending=host.store.enqueueOutbox({channelId,opType:"send_message",intentKey:"prior-unknown",payload:{address:{platform:"feishu",channelId,chatId,chatType:"group",threadKey:"reply:om_uncertain",replyToMessageId:"om_uncertain"},text:"发送状态未知",sourceKey:"om_uncertain",authority:auth,opts:{replyInThread:false}}});
-    host.store.claimOutbox(pending.id);
-    // An in-flight intent is sufficient to keep the wake deferred; host may
-    // later persist UNKNOWN without allowing a second send.
+    const send=adapter.sendText.bind(adapter);let uncertainAttempts=0;
+    adapter.sendText=async()=>{uncertainAttempts++;throw Error("synthetic transport uncertainty");};
+    const unknownInvoke=(input:Record<string,unknown>)=>host.executeMoriImTool("mori_im_send_message",input,{...unknownMeta,businessReplyTarget:unknownProof},auth);
+    await expect(unknownInvoke(args("om_uncertain","发送状态未知"))).rejects.toThrow("尚无平台送达回执");
+    const originalIntent=host.store.wakeBusinessOutbox(channelId,chatId,"om_uncertain")[0]!;
+    expect(originalIntent.status).toBe("pending"); // Feishu stable-UUID retry window
+    // Simulate that this exact persisted intent exhausted its safe retry window.
+    host.store.updateOutboxStatus(originalIntent.id,"unknown",{lastError:"synthetic transport uncertainty"});
+    adapter.sendText=send;
     const pendingAck=await host.executeMoriImTool("mori_im_acknowledge_messages",{messageIds:["om_uncertain"]},unknownMeta,auth) as {results:unknown[];wakeReplyCoverage:unknown};
     expect(pendingAck.results).toEqual([{messageId:"om_uncertain",status:"reply_pending"}]);
     const deferred=FeishuReplyDelivery.forMessage(unknownMeta)!;
     deferred.bindWakeBusinessReply(unknownProof,pendingAck.wakeReplyCoverage);
     expect(deferred.isDelivered).toBe(false);
-    expect(()=>deferred.checkTool("mori_start_task")).toThrow("不重复派发");
-    host.store.updateOutboxStatus(pending.id,"unknown",{lastError:"synthetic transport uncertainty"});
-    expect(await deferred.call("mori_im_send_message",args("om_unknown_ping","不应另发"),input=>host.executeMoriImTool("mori_im_send_message",input,{...unknownMeta,businessReplyTarget:unknownProof},auth))).toMatchObject({state:"unknown",sent:false});
     expect(deferred.hasUncertainAttempt).toBe(true);
+    expect(()=>deferred.checkTool("mori_start_task")).not.toThrow();
     await deferred.finish(async()=>{throw Error("must not send again");});
-    expect(adapter.sentTexts).toHaveLength(3);
+    await expect(deferred.call("mori_im_send_message",args("om_unknown_ping","发送状态未知"),unknownInvoke)).rejects.toThrow("待核对");
+    expect(uncertainAttempts).toBe(1);
+    // New text/action is distinct from replay of the uncertain original.
+    expect(await deferred.call("mori_im_send_message",args("om_unknown_ping","独立核对完成，新结果已确认。"),unknownInvoke)).toMatchObject({sent:true});
+    expect(adapter.sentTexts).toHaveLength(5);
     expect(host.store.inbox.recall({platform:"feishu",channelId,targetId:"work_default",sourceId:"om_B"},chatId,[auth.scopeId])).toBe(1);
     await expect(host.executeMoriImTool("mori_im_acknowledge_messages",{messageIds:["om_B"]},wakeMeta,auth)).rejects.toThrow("撤回");
-    expect(adapter.sentTexts).toHaveLength(3);
+    expect(adapter.sentTexts).toHaveLength(5);
   }finally{await host.close();}
 });

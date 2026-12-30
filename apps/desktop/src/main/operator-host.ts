@@ -2985,10 +2985,9 @@ export class OperatorHost {
       };
       const authority=capturedAuthority??this.authorityFromImMeta(meta);
       if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
-      if(meta?.businessReplyTarget&&!meta.topicResultReply&&authority){
-        const coverage=this.wakeBusinessCoverage(meta,authority,meta.businessReplyTarget);
-        if(coverage)return coverage;
-      }
+      // The Get receipt satisfies an empty wake's reply obligation, but does
+      // not veto a new explicit model action. Exact transport intents remain
+      // idempotent in the durable Outbox, including unknown delivery states.
       const res=await this.sendViaOutbox(address,"send_message",{text},{replyInThread,
         ...(mentions.length?{mentions}:{})},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,meta?.businessReplyTarget?.inboxKey,meta?.businessReplyTarget?.contentVersion,
         meta?.topicResultReply&&args.progressOnly!==true?meta.topicResultReplyId:undefined);

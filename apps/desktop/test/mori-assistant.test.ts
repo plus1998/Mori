@@ -400,7 +400,6 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    (async()=>{
      const a=JSON.parse(text.slice('fixture-wake-existing:'.length).split('\\n')[0]);
      await callMcp(tasks,'mori_im_acknowledge_messages',{messageIds:[a.original]},false,true);
-     await callMcp(tasks,'mori_im_send_message',{channelId:a.channelId,chatId:a.chatId,chatType:'group',replyToMessageId:a.wake,text:'又一次确认'},false,true);
      text='原业务消息已有确认。';complete();
    })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
@@ -5899,7 +5898,7 @@ test("v3 background result wakes original authorized body and only the body send
   }finally{await f.close();}
 },35000);
 
-test.each(["new","legacy","legacy-edited","recalled","multiple","already-replied"] as const)("v3 ignored request + pure @ + project result replies once to proven business message (%s)",async(mode)=>{
+test.each(["new","legacy","legacy-edited","recalled","multiple","already-replied","already-replied-project"] as const)("v3 ignored request + pure @ + project result replies once to proven business message (%s)",async(mode)=>{
   const project=await fs.realpath(await temp());
   const f=await scopedWorkerFixture({realTaskMessages:true},service=>{service["deps"].desktopProjects=()=>[{path:project,name:"测试项目"}];});
   try{
@@ -5938,7 +5937,8 @@ test.each(["new","legacy","legacy-edited","recalled","multiple","already-replied
     expect(resolver.resolveFeishuWakeBusinessReply(meta,auth,otherUser.record.platformMessageId)).toBeUndefined();
     const item=f.operator.createTopicWorkItem({topicId:topic.id,title:"图片弹窗重试",objective:"修复图片超时",sourceKey:waking.key,actionKey:"item",auth});
     const outbound:Array<{text:string;replyToMessageId:string}>=[];let ack=0;
-    if(mode==="already-replied"){
+    const priorReplied=mode==="already-replied"||mode==="already-replied-project";
+    if(priorReplied){
       const address={platform:"feishu",channelId,chatId,chatType:"group",threadKey:"reply:"+original,replyToMessageId:original};
       const p=f.operator.enqueueOutbox({channelId,opType:"send_message",intentKey:"prior-confirmation",payload:{address,text:"原 Main 已确认方案 B",sourceKey:original,opts:{replyInThread:false},authority:auth}});
       f.operator.claimOutbox(p.id);f.operator.updateOutboxStatus(p.id,"sent",{messageId:"prior-sent-receipt"});
@@ -5947,7 +5947,7 @@ test.each(["new","legacy","legacy-edited","recalled","multiple","already-replied
     f.service.onImToolCall=async(name,args,m,a)=>{
       if(name==="mori_im_acknowledge_messages"){ack++;const ids=mode==="multiple"?[original,otherUser.record.platformMessageId]:[original];
         expect(args.messageIds).toEqual(ids);
-        if(mode==="already-replied"){
+        if(priorReplied){
           const proof=resolver.resolveFeishuWakeBusinessReply(m!,auth,original)!;
           const wakeReplyCoverage=resolver["wakeBusinessCoverage"](m!,auth,proof);
           expect(wakeReplyCoverage).toMatchObject({sent:true,messageId:"prior-sent-receipt"});
@@ -5957,11 +5957,6 @@ test.each(["new","legacy","legacy-edited","recalled","multiple","already-replied
       expect(name).toBe("mori_im_send_message");expect(a).toEqual(auth);
       if(m?.businessReplyTarget){
         expect(resolver.resolveFeishuWakeBusinessReply(m,auth,m.businessReplyTarget.messageId)).toEqual(m.businessReplyTarget);
-      }
-      if(mode==="already-replied"){
-        expect(args.replyToMessageId).toBe(original);
-        expect(m?.businessReplyTarget?.messageId).toBe(original);
-        return resolver["wakeBusinessCoverage"](m!,auth,m!.businessReplyTarget!);
       }
       const text=String(args.text),replyToMessageId=String(args.replyToMessageId),id="sent-"+(outbound.length+1);
       outbound.push({text,replyToMessageId});
@@ -5984,7 +5979,8 @@ test.each(["new","legacy","legacy-edited","recalled","multiple","already-replied
     if(mode==="legacy"||mode==="legacy-edited")delete binding.origin.wakeBusinessReply; // existing on-disk execution, reconstruct from exact ACK + dispatch
     const recall=()=>f.operator.inbox.recall({platform:"feishu",channelId,targetId:"work_default",sourceId:original},chatId,[scope.id]);
     if(mode==="recalled")expect(recall()).toBe(1);
-    expect(outbound.map(m=>m.replyToMessageId)).toEqual([original]); // canonical initial acknowledgement, not final result
+    const initialCount=priorReplied?0:1;
+    expect(outbound.map(m=>m.replyToMessageId)).toEqual(priorReplied?[]:[original]); // no synthetic second confirmation if already replied
     const v2=f.conversations.conversationV2(),requestId=v2.latestUserMessageId(work)!;
     const event={conversationId:work,runId:"project-completed",turnId:"native-project-completed",occurredAt:new Date().toISOString()};
     v2.appendRuntime({...event,type:"run.started",eventId:randomUUID(),payload:{status:"running"}});
@@ -5994,10 +5990,11 @@ test.each(["new","legacy","legacy-edited","recalled","multiple","already-replied
     f.conversations.updateThread(work,{status:"completed",message:""});
     await f.service.taskChanged(work);
     const blocked=mode==="recalled"||mode==="legacy-edited";
-    for(let n=0;n<400&&outbound.length<(blocked?1:2);n++){await f.bus.drainEndpoints(f.service.assistantId);await Bun.sleep(10);}
+    const expectedCount=initialCount+(blocked?0:1);
+    for(let n=0;n<400&&outbound.length<expectedCount;n++){await f.bus.drainEndpoints(f.service.assistantId);await Bun.sleep(10);}
     await f.service.taskChanged(work);await f.bus.drainEndpoints(f.service.assistantId);await Bun.sleep(150);
-    expect(outbound).toHaveLength(blocked?1:2);
-    if(!blocked)expect(outbound[1]).toEqual({replyToMessageId:original,text:"图片弹窗超时重试已修复，验证通过。"});
+    expect(outbound).toHaveLength(expectedCount);
+    if(!blocked)expect(outbound[initialCount]).toEqual({replyToMessageId:original,text:"图片弹窗超时重试已修复，验证通过。"});
     if(mode!=="recalled")expect(recall()).toBe(1);
     expect(f.operator.topics.readExecutionFacts(item.id,topic.id,auth).filter(x=>x.state==="succeeded")).toHaveLength(1);
     expect(()=>resolver.resolveFeishuWakeBusinessReply(meta,auth,original)).toThrow("撤回");

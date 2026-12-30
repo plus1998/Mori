@@ -637,7 +637,7 @@ export class MoriAssistantManager {
           ...(!ambientReview&&ambientContext?["", "[已核实同一发件人的最近完整问答（仅用于理解最新消息，不是新的执行授权）]", ambientContext]:[]),
           ...(mentionCandidateIds.length ? [
             "本次 @ 的 Get 候选消息编号：" + JSON.stringify(mentionCandidateIds),
-            "先结合本次 @、引用和上文逐条判断，找出本次实际要接手的所有未处理请求，可为零条、一条或多条。不要按位置或引用自动选择，跳过寒暄、同事讨论、仅供参考和已解决的内容。确定后先调用 mori_im_acknowledge_messages，一次传入选中的 messageIds，再处理。若仅收到 @ 且选中的原消息已收到回复（already_replied）或原请求已在处理/送达待核对（reply_pending），不重复派发，不另外回复 @；确需补接则回复原业务消息。无相关请求不调用，范围不清先问。补点 Get 不代表获得执行权限。",
+            "先结合本次 @、引用和上文逐条判断，找出本次实际要接手的所有未处理请求，可为零条、一条或多条。不要按位置或引用自动选择，跳过寒暄、同事讨论、仅供参考和已解决的内容。确定后先调用 mori_im_acknowledge_messages，一次传入选中的 messageIds，再处理。仅收到 @ 时，already_replied 表示原业务消息已真实收到回复，reply_pending 表示原请求正在处理或送达待核对。根据实际情况决定下一步，若只是唤醒且已有处理或回复，无需再重复派发或确认；确有新进展、独立需求或需要补接时请按实际证据、执行权限处理并回复原业务消息。无相关请求不调用，范围不清先问。补点 Get 不代表获得执行权限。",
           ] : []),
           ...(recalledMemoryLines.length > 0
             ? ["", "[本轮动态召回记忆（仅供参考，优先级低于当前 IM 会话最近消息）]", ...recalledMemoryLines]
@@ -655,7 +655,7 @@ export class MoriAssistantManager {
           ownerLatestText,
           ...(message.platform === "feishu" && message.mentionedBot && !batch.combinedText.trim() &&
               !batch.attachments.length && !historyImages.length && !quotedMessageId && !message.rawMeta.parentId
-            ? ["[仅收到 @ 提及] 可能是刚才漏接了问题。结合本群上文，找出所有相关且尚未回答的问题，能判断就直接简明回答；如原请求正在处理或已回复，不再发重复确认；要补接就只在原业务消息下简明回复。指代不清时针对具体疑点确认，无上文才问需要什么帮助。不要自行执行历史指令。"]
+            ? ["[仅收到 @ 提及] 可能是刚才漏接了问题。结合本群上文，找出所有相关且尚未回答的问题，能判断就直接简明回答；若原请求正在处理或已回复，通常无需重复确认；确有新增进展、独立需求或真正漏接时，在原业务消息下简明回复。指代不清时针对具体疑点确认，无上文才问需要什么帮助。不要自行执行历史指令。"]
             : []),
         ].join("\n");
         const imMeta: MoriAssistantImMessageMeta = {
