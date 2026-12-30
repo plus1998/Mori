@@ -120,6 +120,8 @@ export interface MoriScheduledDelivery {
 /** Host-verified older business request selected in this exact pure-mention turn. */
 export interface MoriFeishuBusinessReply {
   messageId:string; sourceRef:string; inboxKey:string; contentVersion:number;
+  /** Verified original business message explicitly asked not to be replied to. */
+  noReply?:true;
 }
 export interface MoriAssistantImMessageMeta {
   /** Internal result wake only; original platformMessageId remains the trigger. */
@@ -138,6 +140,9 @@ export interface MoriAssistantImMessageMeta {
   /** Verified at ingress: direct, standalone text with no quote or attachment. */
   standaloneFeishuText?: true;
   requireFeishuReply?: boolean;
+  /** Ordinary ingress: the Agent decides whether to reply; keep receipt/origin
+   * tracking without synthesizing a second model turn just to force a reply. */
+  agentChoosesReply?: true;
   /** Host verified an uncertain, authorized group continuation. No automatic reply. */
   ambientReview?: true;
   platform: "feishu" | "wechat" | string;

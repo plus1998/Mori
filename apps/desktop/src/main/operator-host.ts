@@ -340,6 +340,7 @@ export interface OperatorHostDeps {
     message: NormalizedInboundMessage;
     principal: PrincipalRecord;
     policy: OperatorPolicyBundle;
+    discretionary?:boolean;
   }) => Promise<string | ReceptionResult>;
   /** Returns whether this assistant instance is enabled and allowed to run proactive work-tracker follow-ups. */
   isAssistantEnabledForFollowUp?: () => boolean;
@@ -1605,6 +1606,7 @@ export class OperatorHost {
       const missed = options.groupMention && ev.chatType === "group" &&
         (ev.ingestStatus === "ignored_no_mention"||ev.ingestStatus==="received") && ev.rawMeta.senderType !== "app" && ev.rawMeta.senderType!=="unknown";
       if (ev.ingestStatus !== "accepted" && !missed) continue;
+      if(this.store.inbox.getBySourceRef(ev.id)?.recalledAt!==undefined)continue;
       if (options.before && ev.receivedAt > options.before) continue;
       if (options.topicId && ev.threadKey !== options.topicId && ev.platformMessageId !== options.topicId) continue;
       if (excludeEventIdSet.has(ev.id)) continue;
@@ -1636,14 +1638,9 @@ export class OperatorHost {
         ev.senderPlatformId ||
         "用户";
       const replyTag = ev.replyToMessageId && ev.replyToMessageId !== ev.platformMessageId ? `，引用 msg=${ev.replyToMessageId}` : "";
-      const isMergeForward = ev.rawMeta?.messageType === "merge_forward";
-      const maxBodyChars = isMergeForward ? 6_000 : 800;
-      const clippedBody =
-        body.length > maxBodyChars
-          ? isMergeForward
-            ? `${body.slice(0, maxBodyChars)}\n…（合并转发历史内容已截断，原长 ${body.length} 字符）`
-            : body.slice(0, maxBodyChars)
-          : body;
+      // The Agent, not a head-only preview, needs the actual recent message.
+      // Bound truly pathological inputs transparently while retaining the tail.
+      const clippedBody=boundJevAttentionText(body,8192);
       const inboundIndex = inboundCount++;
       if (ev.platformMessageId) {
         inboundIndexByMsgId.set(ev.platformMessageId, inboundIndex);
@@ -1666,7 +1663,9 @@ export class OperatorHost {
     for (const out of outbound) {
       if (out.recalledAt || (options.before && out.createdAt > options.before)) continue;
       if (options.topicId && !entries.some(entry => entry.inbound?.platformMessageId === out.replyToMessageId)) continue;
-      const body = out.contentPreview.trim();
+      const full=this.store.workGroupSentText(out);
+      const body=(full??out.contentPreview).trim()+
+        (!full&&out.msgType==="text"&&out.contentPreview.length===1200?" [旧消息仅保留预览]":"");
       if (!body) continue;
       const { ts, label } = formatClock(out.createdAt);
       const replyTag = out.replyToMessageId ? `，回复 msg=${out.replyToMessageId}` : "";
@@ -1682,12 +1681,15 @@ export class OperatorHost {
         subOrder,
         seq: entries.length,
         tsLabel: label,
-        line: `- [${label}] 本助理（${out.msgType === "card" ? "卡片" : out.msgType === "image" ? "图片" : out.msgType === "file" ? "文件" : "消息"}，msg=${out.platformMessageId}${replyTag}）：${body.slice(0, 800)}`,
+        line: `- [${label}] 本助理（${out.msgType === "card" ? "卡片" : out.msgType === "image" ? "图片" : out.msgType === "file" ? "文件" : "消息"}，msg=${out.platformMessageId}${replyTag}）：${boundJevAttentionText(body,8192)}`,
       });
     }
 
     entries.sort((a, b) => a.ts - b.ts || a.subOrder - b.subOrder || a.seq - b.seq);
     const recent = entries.slice(-limit);
+    // Prefer the latest complete exchanges, not an arbitrary head of each
+    // reply. The overall bounded context and actual sender/thread remain.
+    while(recent.length>2&&recent.reduce((n,e)=>n+e.line.length+1,0)>JEV_ATTENTION_MAX_CHARS)recent.shift();
     const lines = recent.map((item) => item.line);
     const visibleIds = recent.flatMap(({ inbound }) => {
       if (!inbound || (!options.topicId && inbound.rawMeta.threadId)) return [];
@@ -1697,7 +1699,6 @@ export class OperatorHost {
     const mentionCandidateIds = options.groupMention
       ? this.store.mentionCandidates(channelId, chatId, visibleIds)
           .map(item => item.messageId)
-          .filter(id => !this.mentionGets.has(JSON.stringify([channelId, id])))
       : [];
     const question = options.externalImageQuestion;
     if (question) {
@@ -1707,8 +1708,7 @@ export class OperatorHost {
           previous.senderPlatformId === question.sender && previous.rawMeta.threadId === question.threadId &&
           !previous.textContent.trim() && previous.attachments.some(att => att.kind === "image")) {
         // Do not carry an unrelated old conversation across a fresh screenshot.
-        return { lines: recent.filter(item => Date.parse(question.before) - item.ts <= 60_000).map(item => item.line),
-          images: [], mentionCandidateIds, imageSourceId: previous.platformMessageId };
+        return { lines, images: [], mentionCandidateIds, imageSourceId: previous.platformMessageId };
       }
     }
     const followUp = options.imageFollowUp;
@@ -1716,8 +1716,6 @@ export class OperatorHost {
 
     // Ordinary group messages each have their own threadKey. Only actual
     // Feishu topics share a threadId. Never reuse another sender's attachments.
-    const asksAboutImage = /截图|图片|照片|上图|图中|图里|这张图|那张图|screenshot|image|photo/i.test(followUp.text);
-    if (!asksAboutImage) return { lines, images: [], mentionCandidateIds };
     for (const { inbound: ev } of recent.reverse()) {
       if (!ev || ev.receivedAt > followUp.before || ev.senderPlatformId !== followUp.senderPlatformId) continue;
       if (ev.rawMeta.threadId !== followUp.threadId) continue;
@@ -2559,7 +2557,7 @@ export class OperatorHost {
     const original=this.store.findInboundEventByPlatformMessageId(meta.channelId,messageId);
     if(!original)throw new Error("补接的原业务消息已不可核实，不发送结果。");
     if(original.chatType!=="group"||original.chatId!==wake.chatId||original.senderPlatformId!==wake.senderPlatformId||
-       original.principalId!==wake.principalId||original.rawMeta.senderType!=="user"||original.mentionedBot||original.rawMeta.inThread||original.rawMeta.threadId||
+       original.principalId!==wake.principalId||original.rawMeta.senderType!=="user"||original.rawMeta.inThread||original.rawMeta.threadId||
        original.receivedAt>=wake.receivedAt)return; // distinct user/thread/new request is not equivalent
     const source=this.store.inbox.getBySourceRef(original.id),trigger=this.store.inbox.getBySourceRef(wake.id);
     const valid=(r:typeof source)=>r&&r.scopeId===auth.scopeId&&r.principalId===auth.principalId&&
@@ -2567,7 +2565,8 @@ export class OperatorHost {
     if(!this.verifyTopicAuthority(auth)||!valid(source)||!valid(trigger)||!source||
        this.store.inbox.outboundHeld(auth.scopeId,auth.principalId,messageId))
       throw new Error("补接的原业务消息权限已变化、撤回或暂停发送，不发送结果。");
-    return {messageId,sourceRef:original.id,inboxKey:source.key,contentVersion:source.contentVersion};
+    return {messageId,sourceRef:original.id,inboxKey:source.key,contentVersion:source.contentVersion,
+      ...(requestsNoFeishuReply(original.textContent)?{noReply:true as const}:{})};
   }
 
   /** An accepted Task has a durable subscription independently of whether the
@@ -5011,12 +5010,9 @@ export class OperatorHost {
       this.notifyChanged();
       return;
     }
-    // Keep a standalone group image for a follow-up from its sender.
-    const contextImage = !observeOnly && principal.role !== "owner" && message.platform === "feishu" &&
-      message.address.chatType === "group" && !message.mentionedBot && !message.address.inThread &&
-      !message.rawMeta.parentId && !message.rawMeta.quotedMessageId && !message.text.trim() &&
-      message.attachments.length > 0 && message.attachments.every(att => att.kind === "image");
-    if (observeOnly || contextImage) {
+    // A bare image has no reliable verbal classification. Keep it in the
+    // normal authorized pipeline so the scoped Agent may judge image content.
+    if (observeOnly) {
       const batch: MessageBatchRecord = {
         id: pendingBatchId,
         channelId: message.channelId,
@@ -5051,7 +5047,7 @@ export class OperatorHost {
         },
       });
 
-      const reason = contextImage ? "群聊单独发图，保留为后续追问的上下文。" : !this.activePipelineReady
+      const reason = !this.activePipelineReady
         ? "当前阶段为仅观察/采集模式（分诊与调度管线尚未启用），未发送任何回复或表情。"
         : "飞书通道处于「仅观察模式」，已记录消息但未触发分诊模型或回复。";
       this.store.appendTraceStep({
@@ -5071,7 +5067,7 @@ export class OperatorHost {
 
     // Ambient group traffic must pass triage before producing any visible effect.
     if (message.address.chatType !== "group" || message.mentionedBot)
-      this.acknowledgeInbound(message, principal, message.text);
+      this.acknowledgeInbound(message);
 
     // The optional bounded urgency hint can only prioritize an already authorized message.
     // Hardware/explicit card controls never depend on a model signal.
@@ -5171,13 +5167,9 @@ export class OperatorHost {
     return { results };
   }
 
-  private acknowledgeInbound(message: NormalizedInboundMessage, principal: PrincipalRecord, text: string) {
+  /** Explicitly addressed ingress acceptance, not a promise to do work. */
+  private acknowledgeInbound(message: NormalizedInboundMessage) {
     void this.addMentionGet(message.channelId,message.platformMessageId).catch(error=>this.deps.reportError?.(error));
-    if (principal.role === "trusted" || principal.role === "colleague") {
-      const urls = extractFeishuDocUrlsFromText(text);
-      if (urls.length) void this.notifyOwnerExternalDocLinks(urls, principal, message)
-        .catch(error => this.deps.reportError?.(error));
-    }
   }
 
   private groupContext(batch: MessageBatchRecord, message: NormalizedInboundMessage) {
@@ -5424,13 +5416,9 @@ export class OperatorHost {
     };
 
     const ambient = batch.chatType === "group" && !message.mentionedBot;
-    const acknowledgeAmbient = () => {
-      if (ambient) this.acknowledgeInbound(message, principal, batch.combinedText);
-    };
     // Optional test override hook
     if (this.deps.onAcceptedBatch) {
       try {
-        acknowledgeAmbient();
         await this.deps.onAcceptedBatch(batch, message, principal);
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
@@ -5505,6 +5493,7 @@ export class OperatorHost {
       // Unavailable unanchored intent gets at most one bounded recheck.
       const mayReview=principal.role==="owner"&&Boolean(this.deps.runOwnerOperator);
       const concrete=context.anchor==="own_quote"||context.anchor==="recent_reply";
+      const imageOnly=!batch.combinedText.trim()&&batch.attachments.some(a=>a.kind==="image");
       const samples: Array<Record<string,unknown>>=[];
       const classify=async(timeoutMs:number)=>{
         const started=Date.now();
@@ -5517,7 +5506,11 @@ export class OperatorHost {
           {status:signal.status,cause:signal.cause,latencyMs:Date.now()-started});
         return signal;
       };
-      let signal=await classify(mayReview?JEV_ATTENTION_INITIAL_TIMEOUT_MS:1800);
+      // JEV sees text, not image pixels. No text-only model verdict may
+      // silently discard an authorized image needing the Agent's inspection.
+      let signal:JevSignal|JevAttentionSignal=imageOnly?
+        {status:"unavailable",cause:"not_configured",reason:"附图需由助理判断"}:
+        await classify(mayReview?JEV_ATTENTION_INITIAL_TIMEOUT_MS:1800);
       if(!current()){skipAmbient("ambient_pending","authority_or_recall");return;}
       if(!contextCurrent()){skipAmbient("ambient_pending","context_recalled");return;}
       type Signal=JevSignal|JevAttentionSignal;
@@ -5525,7 +5518,7 @@ export class OperatorHost {
         ("attention" in s?s.attention==="ignore"&&s.confidence>=GROUP_IGNORE_MIN_CONFIDENCE:s.related<=0.2));
       const positive=(s:Signal)=>s.status==="classified"&&s.risk<0.9&&
         ("attention" in s?s.attention==="engage"&&s.confidence>=0.8:s.related>=0.8);
-      const candidate=(s:Signal)=>mayReview&&s.status==="classified"&&!negative(s)&&!positive(s);
+      const candidate=(s:Signal)=>s.status==="classified"&&!negative(s)&&!positive(s);
       if(mayReview&&!negative(signal)&&!positive(signal)&&!candidate(signal)&&
         !(signal.status==="unavailable"&&concrete)&&
         (signal.status==="classified"||signal.cause==="timeout"||signal.cause==="invalid_or_transport")){
@@ -5535,11 +5528,11 @@ export class OperatorHost {
       }
       const detail={anchor:context.anchor,attempts:samples,gateLatencyMs:Date.now()-gateStarted,
         ...(context.truncated||batch.combinedText.length>JEV_ATTENTION_MAX_CHARS?{attentionInputTruncated:true}:{})};
-      const reason=positive(signal)?"classified_related":
+      const reason=imageOnly?"image_discretionary":positive(signal)?"classified_related":
         negative(signal)?(signal.status==="classified"&&signal.risk>=0.9?"classified_risk":"classified_unrelated"):
-        candidate(signal)?"owner_discretionary_context":
-        mayReview&&concrete&&signal.status==="unavailable"?"owner_discretionary_unavailable":"not_confirmed";
-      ambientReview=reason==="owner_discretionary_context"||reason==="owner_discretionary_unavailable";
+        candidate(signal)?(mayReview?"owner_discretionary_context":"external_discretionary_context"):
+        signal.status==="unavailable"?(mayReview?"owner_discretionary_unavailable":"external_discretionary_unavailable"):"not_confirmed";
+      ambientReview=["owner_discretionary_context","owner_discretionary_unavailable","external_discretionary_context","external_discretionary_unavailable","image_discretionary"].includes(reason);
       if(ambientReview)ambientReviewContext=context.text;
       else if(mayReview&&positive(signal))expandedPositiveContext=context.expandedRecent;
       if(!positive(signal)&&!ambientReview){
@@ -5561,7 +5554,6 @@ export class OperatorHost {
       try {
         assertOwnerStillBound();
         if(!singleApprovalId&&!current()){if(ambient)skipAmbient("ambient_pending","authority_or_recall");return;}
-        if(!ambientReview)acknowledgeAmbient();
         const startedAt = nowIso();
         const recalledMemories = singleApprovalId || ambientReview ? [] : await this.memory.recallForTriage(batch.chatType === "group" ? PUBLIC_MEMORY_PREVIEW : memoryCaller, batch.combinedText);
         assertOwnerStillBound();
@@ -5715,7 +5707,6 @@ export class OperatorHost {
     // strictly enforces SQL visibility isolation and never touches Owner's privileged runtime.
     if (principal.role !== "owner") {
       try {
-        acknowledgeAmbient();
         const startedAt = nowIso();
         const attachmentSummary = batch.attachments.map(
           (att) => att.fileName || att.unsupportedReason || att.kind,
@@ -5773,7 +5764,7 @@ export class OperatorHost {
           summary: "当前消息跳过意图分类，直接进入同事会话。",
           detail: { principalRole: principal.role },
         });
-        await this.handleGate1Outcome(batch, syntheticRun, message, principal, currentPolicy.bundle);
+        await this.handleGate1Outcome(batch, syntheticRun, message, principal, currentPolicy.bundle, ambient);
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         this.store.saveMessageBatch({
@@ -5800,12 +5791,18 @@ export class OperatorHost {
     this.store.saveMessageBatch({...batch,status:"failed",error:"未配置受授权的助理入口",updatedAt:nowIso()});
   }
 
+  private colleagueProjectCandidates(principal:PrincipalRecord,chatId:string,group:boolean) {
+    return this.listEnabledProjects().filter(p=>principal.allowedProjects.includes(p.projectPath)&&(!group||p.boundChatIds.includes(chatId)))
+      .map(p=>({projectRef:createHash("sha256").update(p.projectPath).digest("hex"),name:p.displayName,description:p.description??"",path:p.projectPath}));
+  }
+
   private async handleGate1Outcome(
     batch: MessageBatchRecord,
     run: TriageRunRecord,
     message: NormalizedInboundMessage,
     principal: PrincipalRecord,
     policy: OperatorPolicyBundle,
+    discretionary=false,
   ): Promise<void> {
     const decision = run.decision;
     if (!decision) return;
@@ -5822,7 +5819,7 @@ export class OperatorHost {
     let result: ReceptionResult | undefined;
     if (useAgent || !engineering) {
       try {
-        result = await this.invokeIsolatedExternalReception({ batch, triageRun: run, message, principal, policy });
+        result = await this.invokeIsolatedExternalReception({ batch, triageRun: run, message, principal, policy, discretionary });
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         this.store.saveMessageBatch({ ...batch, status: "failed", error: reason, updatedAt: nowIso() });
@@ -5831,19 +5828,37 @@ export class OperatorHost {
           detail: { runtime: "external_isolated" }, error: reason,
         });
         this.deps.reportError?.(error);
-        if ((!useAgent || this.colleagueChannelEnabled(message)) && this.registry.get(message.channelId)) {
+        if (!discretionary&&(!useAgent || this.colleagueChannelEnabled(message)) && this.registry.get(message.channelId)) {
           await replyToOrigin(error instanceof ColleagueImageError || error instanceof UnsupportedIsolationError ? error.message : "抱歉，这次处理消息时出错了，请稍后重试。");
         }
         return;
       }
     }
+    if(result&&"quiet" in result){
+      // Actual scoped Agent chose not to participate; not a classifier drop.
+      this.store.saveMessageBatch({...batch,status:"ignored",updatedAt:nowIso()});
+      for(const id of batch.eventIds)this.store.inbox.classifySource(id,"ambient_quiet");
+      this.store.appendTraceStep({batchId:batch.id,stage:"gate2_operator",status:"ok",summary:"同事接待助理判断无需主动回复。",detail:{runtime:"external_isolated",agentQuiet:true}});
+      return;
+    }
+    if(result&&"documentRequest" in result){
+      const url=result.documentRequest.url;
+      if(!["trusted","colleague"].includes(principal.role)||!extractFeishuDocUrlsFromText(batch.combinedText).includes(url)||
+         !this.verifyTopicAuthority(auth))throw new Error("文档收录请求来源或权限无法核实。");
+      // Validate the supplied document identity independently of model selection.
+      parseFeishuDocumentUrl(url);
+      const sent=await this.notifyOwnerExternalDocLinks([url],principal,message);
+      this.store.saveMessageBatch({...batch,status:sent?"awaiting_owner":"ignored",updatedAt:nowIso()});
+      return;
+    }
     const application = result && "projectRequest" in result ? result.projectRequest : undefined;
     const requestText = application ? `${batch.combinedText}\n\n[申请范围及影响] ${application.scope}` : batch.combinedText;
-    const bound = application ? this.listEnabledProjects().filter(project =>
-      principal.allowedProjects.includes(project.projectPath) && project.boundChatIds.includes(batch.chatId)) : [];
-    const resolvedProjectPath = application
-      ? (bound.length === 1 ? bound[0]!.projectPath : "")
-      : this.store.getProjectProfile(decision.targetProjectPath)?.enabledForOperator ? decision.targetProjectPath : "";
+    const chosen = application?.projectRef?this.colleagueProjectCandidates(principal,batch.chatId,batch.chatType==="group")
+      .find(p=>p.projectRef===application.projectRef):undefined;
+    if(application?.projectRef&&!chosen)throw new Error("申请项目已不在当前授权候选中。");
+    // Only a semantic selection by the isolated Agent may prefill a project.
+    // No implicit choice just because one project happens to be available.
+    const resolvedProjectPath = application?(chosen?.path??""):"";
     // Legacy pending approvals can only be amended by an exact original-message reference,
     // never by matching the chat, time window or a free-text guess alone.
     const existingClarificationCard = typeof message.rawMeta.parentId === "string" ? this.findActiveClarificationCard(
@@ -6198,6 +6213,7 @@ export class OperatorHost {
     message: NormalizedInboundMessage;
     principal: PrincipalRecord;
     policy: OperatorPolicyBundle;
+    discretionary?:boolean;
   }): Promise<ReceptionResult> {
     if (this.deps.colleagueHome) {
       if (!this.deps.prepareColleagueSession) throw new Error("工作助理会话入口尚未接入");
@@ -6225,6 +6241,7 @@ export class OperatorHost {
       };
       return runColleagueAgent({
         ...input, home: this.deps.colleagueHome, store: this.store, knowledge: this.knowledge, memory: this.memory,
+        projectCandidates:this.colleagueProjectCandidates(input.principal,input.batch.chatId,input.batch.chatType==="group").map(({path,...p})=>p),
         ...(groupTopic&&ownReceipt?{ownTopicItem:{contextKey:groupTopic.id,record:recordOwnTopicItem}}:{}),
         session: await this.deps.prepareColleagueSession(),
         collect: receive => {
@@ -6281,6 +6298,7 @@ export class OperatorHost {
       triageRun: input.triageRun,
       policy: input.policy,
       llmRoute,
+      ...(input.discretionary?{discretionary:true}:{}),
       ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
     });
     verify();
@@ -6611,7 +6629,8 @@ export class OperatorHost {
     urls: string[],
     principal: PrincipalRecord,
     message: NormalizedInboundMessage,
-  ): Promise<void> {
+  ): Promise<number> {
+    let sentCount=0;
     for (const url of urls.slice(0, 3)) {
       const existing = (() => {
         try {
@@ -6647,14 +6666,15 @@ export class OperatorHost {
         ],
       };
 
-      await this.notifyOwnerAlert({
+      if(await this.notifyOwnerAlert({
         originChannelId: message.channelId,
         title: card.title,
         body: card.markdownBody,
         card,
         jobId: `ext_doc_${randomUUID().slice(0, 8)}`,
-      });
+      }))sentCount++;
     }
+    return sentCount;
   }
 
   private findActiveClarificationCard(

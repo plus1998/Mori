@@ -23,6 +23,8 @@ test("explicit silence, non-owner traffic and unrelated turns do not trigger del
   expect(requestsNoFeishuReply("No reply needed.")).toBe(true);
   expect(requestsNoFeishuReply("")).toBe(false);
   expect(requestsNoFeishuReply("怎么又不回复我")).toBe(false);
+  expect(requestsNoFeishuReply("请分析这句话：「不用回复」，是什么意思？")).toBe(false);
+  expect(requestsNoFeishuReply('看看这段例子 "无需回复" 的语义')).toBe(false);
   expect(FeishuReplyDelivery.forMessage({ ...meta, requireFeishuReply: false })).toBeUndefined();
   expect(FeishuReplyDelivery.forMessage({ ...meta, senderIsOwner: false })).toBeUndefined();
   expect(FeishuReplyDelivery.forMessage()).toBeUndefined();
@@ -229,4 +231,23 @@ test("pure mention fallback uses only business target; unknown send never trigge
     await independent.call("mori_im_send_message",{...address,text:"独立请求"},async args=>{separate++;return {...args,sent:true,messageId:"om_own"};});
   });
   expect(separate).toBe(1);
+});
+
+
+test("ordinary Agent silence ends without forced reply; actual chosen send still records uncertainty",async()=>{
+  const ordinary={...meta,requireFeishuReply:false,agentChoosesReply:true as const};
+  const silent=FeishuReplyDelivery.forMessage(ordinary)!;
+  expect(silent).toBeDefined();
+  await silent.finish(async()=>{throw Error("no forced business reply");});
+  expect(silent.isDelivered).toBe(false);
+  expect(FeishuReplyDelivery.forMessage({...ordinary,explicitNoFeishuReply:true})).toBeUndefined();
+  const decided=FeishuReplyDelivery.forMessage(ordinary)!;
+  await expect(decided.call("mori_im_send_message",{...target,text:"Agent明确决定发送"},async()=>{throw Error("unknown transport");})).rejects.toThrow("unknown transport");
+  await expect(decided.finish(async()=>{throw Error("cannot retry uncertain send");})).rejects.toThrow("有效发送回执");
+  const result=FeishuReplyDelivery.forMessage({...ordinary,requireFeishuReply:true,topicResultReply:true})!;
+  let recovered=0;await result.finish(async prompt=>{
+    const address=JSON.parse(prompt.trim().split("\n").at(-1)!);
+    await result.call("mori_im_send_message",{...address,text:"原事项真实结果"},async args=>{recovered++;return {...args,sent:true,messageId:"confirmed"};});
+  });
+  expect(recovered).toBe(1);
 });

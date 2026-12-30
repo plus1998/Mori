@@ -293,21 +293,30 @@ describe("OperatorHost", () => {
         return { bytes };
       };
       const sendPhoto = async (id: string, senderPlatformId: string) => {
+        // The isolated Agent now sees bare images and may choose silence.
+        const prior=response; response="NO_REPLY";
         await host.handleInboundMessage(makeInbound({
           platformEventId: id, senderPlatformId, text: "", mentionedBot: false,
           attachments: [{ kind: "image", platformFileKey: "photo" }],
         }));
+        const batchId=host.store.findInboundEventByPlatformMessageId(channelId,"om_"+id)!.batchId!;
+        for(let i=0;i<100;i++){
+          const trace=host.store.listTraceSteps(batchId).find(step=>step.stage==="gate2_operator");
+          if(trace){expect(trace.detail.agentQuiet).toBe(true);break;}
+          await Bun.sleep(5);
+        }
+        response=prior;
       };
       await sendPhoto("screen", "ou_li");
       expect(adapter.sentTexts).toHaveLength(1);
       response = "图中发通知的是产出系统机器人。";
       expect((await receive("who", "这谁", false)).status).toBe("replied");
-      expect(downloads).toEqual(["om_screen/photo"]);
+      expect(downloads).toEqual(["om_screen/photo","om_screen/photo"]);
       expect(request).toContain(bytes.toString("base64"));
       expect(request).toContain("这谁");
       await sendPhoto("other", "ou_other");
       await receive("who2", "这谁", false);
-      expect(downloads).toHaveLength(1);
+      expect(downloads).toEqual(["om_screen/photo","om_screen/photo","om_other/photo"]);
       expect(request).not.toContain(bytes.toString("base64"));
       await sendPhoto("missing", "ou_li");
       (adapter as IMChannelAdapter).downloadInboundImage = async () => { throw new Error("private error"); };
@@ -418,7 +427,7 @@ describe("OperatorHost", () => {
       await receive("help", "助理，帮我分析一下", false);
       expect(owner.at(-1)).toBe("助理，帮我分析一下");
       expect(searches.filter((text) => text === "助理，帮我分析一下")).toHaveLength(1);
-      expect(adapter.reactions.map((r) => r.messageId)).toEqual(["om_ping", "om_follow", "om_help"]);
+      expect(adapter.reactions.map((r) => r.messageId)).toEqual(["om_ping","om_follow"]);
 
       const instance = {
         kind: "work", id: host.assistantId, operator: host,
@@ -438,13 +447,13 @@ describe("OperatorHost", () => {
       const batch = await receive("proposal", proposal, false);
       expect(owner.at(-1)).toBe(proposal);
       // Low-confidence IGNORE is a discretionary Main turn, not a forced Get/reply.
-      expect(adapter.reactions.at(-1)?.messageId).toBe("om_help");
+      expect(adapter.reactions.at(-1)?.messageId).toBe("om_follow");
       expect(batch.triageRunId).toBeUndefined();
       expect(host.store.inbox.getBySourceRef(batch.eventIds[0]!)?.classification).toBe("ambient_pending");
       confidence = 0.65;
       await receive("chatter", "早上好", false);
       expect(label("chatter")).toBe("无需处理");
-      expect(adapter.reactions.at(-1)?.messageId).toBe("om_help");
+      expect(adapter.reactions.at(-1)?.messageId).toBe("om_follow");
 
       // Only the Agent's selection should receive historical Get reactions, even on a bare mention.
       await host.setActivation({ enabled: true, enabledPlatforms: ["feishu"] });
@@ -455,7 +464,7 @@ describe("OperatorHost", () => {
       const { mentionCandidateIds } = host.buildRecentChatContext({ channelId, chatId, groupMention: true });
       expect(mentionCandidateIds).toContain("om_missed");
       expect(mentionCandidateIds).toContain("om_chatter");
-      expect(mentionCandidateIds).not.toContain("om_help");
+      expect(mentionCandidateIds).toContain("om_help");
       const meta = {
         platform: "feishu", channelId, chatId, chatType: "group" as const, mentionedBot: true,
         platformMessageId: "om_nudge", senderIsOwner: true, senderPlatformId: "ou_owner_001", mentionCandidateIds,
@@ -464,7 +473,7 @@ describe("OperatorHost", () => {
       const args = { messageIds: ["om_missed"] };
       await expect(host.executeMoriImTool(tool, args)).rejects.toThrow("主人");
       await expect(host.executeMoriImTool(tool, args, { ...meta, chatId: "other" })).rejects.toThrow("不符合");
-      await expect(host.executeMoriImTool(tool, { messageIds: ["om_missed", "om_help"] }, meta)).rejects.toThrow("候选");
+      await expect(host.executeMoriImTool(tool, { messageIds: ["om_missed", "om_not_visible"] }, meta)).rejects.toThrow("候选");
       expect(adapter.reactions.at(-1)?.messageId).toBe("om_nudge");
       await host.executeMoriImTool(tool, args, meta);
       expect(adapter.reactions.at(-1)).toEqual({messageId:"om_missed",emoji:"get"});
@@ -868,7 +877,7 @@ describe("OperatorHost", () => {
       runOwnerOperator:async({batch,message,principal,ambientReview,ambientContext})=>{
         runs.push({source:message.platformMessageId,review:ambientReview===true,context:ambientContext??""});
         if(batch.combinedText==="optional failure")throw Error("synthetic model failure");
-        if(batch.combinedText==="optional quiet")return ""; // successful Main decision not to engage
+        if(batch.combinedText==="optional quiet"||batch.combinedText==="circuit"||batch.combinedText.startsWith("lost-"))return ""; // successful Main decision not to engage
         const auth=host.topicAuthority(message,principal);
         const meta={platform:"feishu" as const,channelId,chatId:message.address.chatId,chatType:"group" as const,
           senderPlatformId:message.senderPlatformId,platformMessageId:message.platformMessageId,senderIsOwner:true,
@@ -1055,8 +1064,8 @@ describe("OperatorHost", () => {
         });
         expect(retryBudgets.slice(0,2)).toEqual([10_000,15_000]);
       }finally{retrySpy.mockRestore();}
-      // Fast simulated expiry of both native timers proves the existing
-      // quiet/pending semantics and attempt bound without sleeping 25 seconds.
+      // Fast simulated expiry of both timers proves unavailable does not
+      // silently discard an authorized request, without sleeping 25 seconds.
       const exhaustedBudgets:number[]=[];
       const exhaustionSpy=spyOn(AbortSignal,"timeout").mockImplementation(ms=>{
         exhaustedBudgets.push(ms);return nativeTimeout(ms===10_000||ms===15_000?20:ms);
@@ -1065,12 +1074,12 @@ describe("OperatorHost", () => {
         signals.set("both deadlines expired",["timeout","timeout"]);
         const expired=msg("expired","both deadlines expired",{rawMeta:{parentId:quiet.platformMessageId}});
         const er=await receive(expired);
-        expect(er.batch?.status).toBe("ignored");
+        expect(er.batch?.status).toBe("replied");
         expect(er.receipt?.state).toBe("consumed");
-        expect(er.receipt?.classification).toBe("ambient_pending");
-        expect(runs.some(x=>x.source===expired.platformMessageId)).toBe(false);
+        expect(er.receipt?.classification).toBe("related");
+        expect(runs.filter(x=>x.source===expired.platformMessageId)).toEqual([{source:expired.platformMessageId,review:true,context:""}]);
         expect(host.store.listTraceSteps(er.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
-          reason:"not_confirmed", attempts:[{status:"unavailable",cause:"timeout"},{status:"unavailable",cause:"timeout"}],
+          reason:"owner_discretionary_unavailable", attempts:[{status:"unavailable",cause:"timeout"},{status:"unavailable",cause:"timeout"}],
         });
         expect(exhaustedBudgets.slice(0,2)).toEqual([10_000,15_000]);
         expect(seen.filter(x=>x.message==="both deadlines expired")).toHaveLength(2);
@@ -1091,8 +1100,10 @@ describe("OperatorHost", () => {
       const cir=await receive(msg("circuit","circuit",{rawMeta:{parentId:quiet.platformMessageId}}));
       expect(cir.receipt?.classification).toBe("ambient_pending");
       expect(seen).toHaveLength(n);
+      expect(runs.filter(x=>x.source===cir.row?.platformMessageId)).toHaveLength(1);
+      expect(cir.batch?.status).toBe("ignored"); // actual Agent quiet, not a lost ingress
       expect(host.store.listTraceSteps(cir.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
-        reason:"not_confirmed",attempts:[{status:"unavailable",cause:"circuit_open"}]});
+        reason:"owner_discretionary_unavailable",attempts:[{status:"unavailable",cause:"circuit_open"}]});
       // True @-only policy cannot be bypassed by context / circuit fallback.
       await host.saveFeishuChannel({config:{...cfg,groupRequireMention:true}});
       const strict=await receive(msg("strict","继续看看"));
@@ -2256,7 +2267,7 @@ test("同事 Pi 会话只加载受限工具，重启后恢复同一发言人的�
     await ask("first", "ou_li", "帮我查一下");
     expect(receivedPath).toBe("/v1/chat/completions");
     expect(requests[0]!.tools.map((t) => t.function.name).sort()).toEqual(
-      ["download_file", "read_image", "request_change", "request_investigation", "search_chat", "search_knowledge", "search_memory"]);
+      ["download_file", "read_image", "request_change","request_document_ingest", "request_investigation", "search_chat", "search_knowledge", "search_memory"]);
     await host.close();
     host = await start();
     await ask("next", "ou_li", "继续");
@@ -2280,7 +2291,9 @@ test("同事 Pi 会话只加载受限工具，重启后恢复同一发言人的�
     await host.handleInboundMessage(makeInbound({ platformEventId: "photo", senderPlatformId: "ou_li",
       mentionedBot: false, text: "", attachments: [{ kind: "image", platformFileKey: "img" }] }));
     await ask("who", "ou_li", "发通知的哪位");
-    expect(JSON.stringify(requests.at(-1)!.messages.at(-1))).toContain(bytes.toString("base64"));
+    // The image is now an actual earlier Agent turn, so resumed native
+    // history (not only the last user message) carries the visual evidence.
+    expect(JSON.stringify(requests.at(-1)!.messages)).toContain(bytes.toString("base64"));
     invoke = { name: "request_investigation", arguments: JSON.stringify({ scope: "只读检查异常通知来源" }) };
     await ask("project", "ou_li", "请核对代码");
     const card = host.store.listRequestCards()[0]!;
@@ -2751,3 +2764,72 @@ test("ordinary accepted Task result retains actual original source and independe
     expect(adapter.sentTexts).toHaveLength(4);
   }finally{await host.close();}
 },20000);
+
+
+test("Agent chooses exact authorized project and document intent; a sole candidate or URL never auto-selects",async()=>{
+  const {createHash}=await import("node:crypto");
+  const channelId=DEFAULT_FEISHU_CHANNEL_ID,project="/work/authorized-project";
+  let adapter!:FakeFeishuAdapter;
+  const cards:Array<{title?:string;body?:string}>=[];
+  const projectRef=createHash("sha256").update(project).digest("hex");
+  const url="https://fixture.feishu.cn/docx/MockDocumentABC123";
+  const host=new OperatorHost({dataDir:"/tmp",dbPath:":memory:",secretCodec:createTestSecretCodec(),desktopProjects:()=>[{path:project,name:"Authorized Project"}],
+    imOnlyApprovals:true,
+    createFeishuAdapter:cfg=>(adapter=new FakeFeishuAdapter(cfg)),
+    runOwnerOperator:async()=>"",
+    runExternalReception:async({batch,discretionary})=>{
+      switch(batch.combinedText){
+        case "同事无关闲聊":expect(discretionary).toBeTrue();return {quiet:true};
+        case "uncertain project":return {projectRequest:{mode:"readonly",scope:"核查实际来源"}};
+        case "explicit project":return {projectRequest:{mode:"readonly",scope:"核查已确认项目",projectRef}};
+        case "forged project":return {projectRequest:{mode:"readonly",scope:"测试越权",projectRef:"nonexistent"}};
+        case "请收录 "+url:return {documentRequest:{url}};
+        case "无真实链接":return {documentRequest:{url}};
+        default:return {reply:"已看到资料。"};
+      }
+    },
+  });
+  try{
+    await host.initialize();
+    await host.saveFeishuChannel({config:{appId:"cli_semantic",processingMode:"active",groupScopeMode:"allowlist",allowedChatIds:["oc_test_group_1"],groupRequireMention:false},appSecret:"fixture"});
+    host.publishPolicy({bundle:{...DEFAULT_OPERATOR_POLICY_BUNDLE,flowControl:{...DEFAULT_OPERATOR_POLICY_BUNDLE.flowControl,debounceWindowMs:0,nonOwnerRpmLimit:60}}});
+    await host.toggleChannel({channelId,enabled:true});
+    host.bindOwnerIdentity({channelId,platformUserId:"ou_owner_001"});
+    host.saveProjectProfile({projectPath:project,displayName:"Authorized Project",boundChatIds:["oc_test_group_1"],enabledForOperator:true});
+    const principal=host.store.resolveOrCreatePrincipalForInbound(channelId,"feishu","ou_li");
+    host.store.updatePrincipal({id:principal.id,role:"colleague",allowedProjects:[project]});
+    (adapter as IMChannelAdapter).sendDirectToUser=async(_id,payload)=>{
+      cards.push({title:payload.card?.title,body:payload.card?.markdownBody??payload.text});return {messageId:"doc-approval-"+cards.length};
+    };
+    const receive=async(id:string,text:string,mentionedBot=true)=>{
+      await host.handleInboundMessage(makeInbound({platformEventId:id,text,senderPlatformId:"ou_li",mentionedBot}));
+      for(let i=0;i<200;i++){
+        const event=host.store.findInboundEventByPlatformMessageId(channelId,"om_"+id);
+        const batch=event?.batchId&&host.store.getMessageBatch(event.batchId);
+        if(batch&&["ignored","replied","awaiting_owner","failed"].includes(batch.status))return batch;
+        await Bun.sleep(5);
+      }
+      throw Error("synthetic reception not settled");
+    };
+    const initialReplies=adapter.sentTexts.length;
+    const quiet=await receive("external_quiet","同事无关闲聊",false);
+    expect(quiet.status).toBe("ignored");
+    expect(adapter.sentTexts).toHaveLength(initialReplies);
+    expect(host.store.listTraceSteps(quiet.id).some(s=>s.stage==="gate2_operator"&&s.detail.agentQuiet===true)).toBeTrue();
+    expect((await receive("single","uncertain project")).status).toBe("awaiting_owner");
+    expect(host.store.listRequestCards().find(c=>c.rawMessage.includes("核查实际来源"))?.projectPath).toBe("");
+    expect((await receive("selected","explicit project")).status).toBe("awaiting_owner");
+    expect(host.store.listRequestCards().find(c=>c.rawMessage.includes("核查已确认项目"))?.projectPath).toBe(project);
+    const before=host.store.listRequestCards().length;
+    expect((await receive("forged","forged project")).status).toBe("failed");
+    expect(host.store.listRequestCards()).toHaveLength(before);
+    const beforeDocs=cards.length;
+    expect((await receive("shared","这个链接供参考 "+url)).status).toBe("replied");
+    expect(cards).toHaveLength(beforeDocs);
+    expect((await receive("doc","请收录 "+url)).status).toBe("awaiting_owner");
+    expect(cards).toHaveLength(beforeDocs+1);
+    expect(cards.at(-1)?.title).toContain("收录确认");
+    expect((await receive("doc_forged","无真实链接")).status).toBe("failed");
+    expect(cards).toHaveLength(beforeDocs+1);
+  }finally{await host.close();}
+});

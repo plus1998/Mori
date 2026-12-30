@@ -2239,9 +2239,10 @@ export class OperatorStore {
       LEFT JOIN triage_runs t ON t.id=b.triage_run_id
       WHERE e.channel_id=? AND e.chat_id=? AND e.chat_type='group'
         AND e.platform_message_id IN (SELECT value FROM json_each(?))
-        AND e.mentioned_bot=0 AND json_extract(e.raw_meta_json, '$.senderType') IS NOT 'app'
-        AND (e.ingest_status IN ('ignored_no_mention','received') OR (e.ingest_status='accepted' AND
-          (b.status IN ('debouncing','queued','triaging') OR (b.status='ignored' AND (t.gate_outcome='drop_ignore' OR EXISTS (SELECT 1 FROM assistant_inbox ixb WHERE ixb.source_ref=e.id AND ixb.classification IN ('ambient_quiet','ambient_pending')))))))
+        AND json_extract(e.raw_meta_json, '$.senderType') IS NOT 'app'
+        AND json_extract(e.raw_meta_json, '$.senderType') IS NOT 'unknown'
+        AND e.ingest_status IN ('ignored_no_mention','received','accepted')
+        AND NOT EXISTS (SELECT 1 FROM assistant_inbox ixb WHERE ixb.source_ref=e.id AND ixb.recalled_at IS NOT NULL)
       ORDER BY e.received_at ASC
     `).all(channelId, chatId, JSON.stringify(ids)) as unknown as { messageId: string; pendingBatchId: string | null }[];
   }
@@ -2282,11 +2283,12 @@ export class OperatorStore {
             (? = 1 AND ingest_status = 'ignored_no_mention' AND json_extract(raw_meta_json, '$.senderType') IS NOT 'app'))
           AND COALESCE(json_extract(raw_meta_json, '$.threadId'), '') = ?
           AND (chat_type = 'group' OR sender_platform_id = ?)
+          AND NOT EXISTS (SELECT 1 FROM assistant_inbox ixb WHERE ixb.source_ref=im_inbound_events.id AND ixb.recalled_at IS NOT NULL)
       )
       SELECT platform_message_id AS id, sender_platform_id AS sender, received_at AS time,
         json_extract(raw_meta_json, '$.parentId') AS parent,
         (SELECT display_name FROM principals WHERE id = visible.principal_id) AS name,
-        substr(text_content,1,1200) AS body, attachments_json AS attachments
+        text_content AS body, attachments_json AS attachments
         FROM visible WHERE instr(lower(text_content), lower(?)) > 0
       UNION ALL
       SELECT o.platform_message_id, 'assistant', o.created_at, o.reply_to_message_id, '助理', substr(o.content_preview,1,1200), '[]'
@@ -2306,8 +2308,15 @@ export class OperatorStore {
           ...(att.fileName ? { fileName: att.fileName } : {}),
           ...(att.unsupportedReason ? { unsupportedReason: att.unsupportedReason } : {}),
         }));
+      const sent=row.sender==="assistant"&&scope.chatType==="group"
+        ?this.db.prepare("SELECT * FROM im_outbound_messages WHERE channel_id=? AND chat_id=? AND platform_message_id=? AND recalled_at IS NULL LIMIT 2")
+           .all(scope.channelId,scope.chatId,String(row.id)) as unknown as OutboundMessageRow[]:undefined;
+      const full=sent?.length===1?this.workGroupSentText(this.mapOutboundMessageRow(sent[0]!)):undefined;
+      const raw=full??String(row.body);
+      const marker="\n…[超长历史保留首尾]…\n", max=8192;
+      const body=raw.length<=max?raw:raw.slice(0,Math.floor((max-marker.length)/3))+marker+raw.slice(-Math.ceil((max-marker.length)*2/3));
       return {
-        id: String(row.id), sender: String(row.sender), name: row.name, parent: row.parent, time: String(row.time), body: String(row.body),
+        id: String(row.id), sender: String(row.sender), name: row.name, parent: row.parent, time: String(row.time), body,
         image: attachments.some(a => a.kind === "image"),
         ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
       };

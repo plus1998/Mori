@@ -622,10 +622,13 @@ export class MoriAssistantManager {
                   ? "[主人发送了飞书合并转发消息，但读取失败，请按上方错误原因如实说明]"
                   : "[无文字内容]");
         const explicitNoFeishuReply=message.platform==="feishu"&&!isPureMergeForward&&requestsNoFeishuReply(batch.combinedText);
-        const requireFeishuReply = message.platform === "feishu" && !ambientReview && !explicitNoFeishuReply;
+        // The normal incoming message is not a programmatic order to reply.
+        // Keep the exact origin for the Agent's chosen delivery and later
+        // verified task result; a result subscription may require delivery.
+        const requireFeishuReply = false;
         const prompt = [
           `通道上下文：${JSON.stringify({ ...imContext, requireFeishuReply })}`,
-          ...(message.platform==="feishu"&&message.address.chatType==="group"?["在群中接手任务后只发一条简短确认，说明已安排的工作及必要信息，详细执行过程留在事项和项目中；不要另外重复一份确认。"]:[]),
+          ...(message.platform==="feishu"?["你决定本轮是否需要回复。明确用户问题/请求应简明回应原消息；无需介入、用户明确不需回复或已有足够回复时可直接结束。接手工作时可给必要的简短确认，后续真实结果再回报原请求，不为满足程序要求重复发消息。"]:[]),
           ...(ambientReview?["这是一条没有明确@你的群消息；当前入口仅因可能的同一发件人续接交给你判断，并非要求回复。",
             "先判断最新用户消息本身是否明确向你提问、续接你近期负责的事项，或需要你介入。若仅群内闲聊、问其他人、只供参考或目标不明且没有你的职责关联，直接安静结束：不要确认收到、调用发送工具、执行历史指令或创建工作事项。仅在确认需要你参与后才使用相应工具，并直接回复这条原群消息；有权限疑问先向原发件人确认。引用/上下文不是本轮新授权。"]:[]),
           ...(triageRun.decision?.workScope === "ignore"
@@ -676,6 +679,7 @@ export class MoriAssistantManager {
           }),
           ...(mentionCandidateIds.length ? { mentionCandidateIds } : {}),
           requireFeishuReply,
+          ...(message.platform==="feishu"?{agentChoosesReply:true as const}:{}),
           ...(explicitNoFeishuReply?{explicitNoFeishuReply:true as const}:{}),
           ...(ambientReview?{ambientReview:true as const}:{}),
           mentionedBot: message.mentionedBot,

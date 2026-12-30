@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -151,7 +152,7 @@ describe("M3 RequestCards, ProjectTodo sync, Isolated Reception & Multi-Card Tex
         },
       }),
       triageFetcher: fakeJevMutateFetch(),
-      runExternalReception: async () => ({ projectRequest:{mode:"execute",scope:"支付回调重试间隔变更"} }),
+      runExternalReception: async () => ({ projectRequest:{mode:"execute",scope:"支付回调重试间隔变更",projectRef:createHash("sha256").update("/work/pay").digest("hex")} }),
       projectDispatch: {
         startProjectThread: async (req) => {
           threadSeq += 1;

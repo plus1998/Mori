@@ -5561,7 +5561,8 @@ export class MoriAssistantService {
       const live=resolver?.(meta,auth,proof.messageId);
       if(!live||live.sourceRef!==proof.sourceRef||live.inboxKey!==proof.inboxKey||live.contentVersion!==proof.contentVersion)
         throw new Error("补接的原业务消息已无法核实，结果未发送。");
-      return {...meta,topicResultReply:true,topicResultReplyId:resultId,businessReplyTarget:live};
+      if(live.noReply)return {...base,requireFeishuReply:false,topicResultReplyBlocked:"suppressed"};
+      return {...base,requireFeishuReply:true,businessReplyTarget:live};
     }
     if(resolver&&original.commandId){
       const marker="scope:"+auth.scopeId+":"+auth.principalId+":"+original.commandId;
@@ -5573,7 +5574,8 @@ export class MoriAssistantService {
       if(new Set(ids).size===1){
         const live=resolver(meta,auth,ids[0]!);
         if(live&&live.contentVersion!==1)throw new Error("旧任务的原业务消息版本已改变，无法核实执行时的原回复位置，结果待核对。");
-        if(live)return {...meta,topicResultReply:true,topicResultReplyId:resultId,businessReplyTarget:live};
+        if(live?.noReply)return {...base,requireFeishuReply:false,topicResultReplyBlocked:"suppressed"};
+        if(live)return {...base,requireFeishuReply:true,businessReplyTarget:live};
       }
     }
     const w=original.topicWork;

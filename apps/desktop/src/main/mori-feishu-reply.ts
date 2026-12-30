@@ -43,7 +43,10 @@ export function formatFeishuFollowUpFailureNotice(title: string, error: unknown)
 
 // Only inspect the owner's actual message, never quotes, recalled history or tool output.
 export function requestsNoFeishuReply(text: string): boolean {
-  const instruction = text.trim();
+  // Literal examples/quoted or pasted material are not the owner's new
+  // delivery instruction. Only recognize standalone direct no-reply clauses.
+  const instruction=text.replace(/```[\s\S]*?```/g," ").replace(/`[^`]*`/g," ")
+    .replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\r\n]*"/g," ").trim();
   return /(?:^|[，,。！!；;\s])(?:请)?(?:不用|不需要|无需|不要|别)(?:再)?(?:在|给|往|向|通过|去)?(?:飞书群?|群|原群|本群|这里)?(?:里|中|内)?(?:回(?:复)?|发(?:送)?消息|通知)(?:我|消息)?(?:了)?(?:$|[，,。！!；;\s])/u.test(instruction)
     || /只(?:需|要)?在桌面(?:端)?(?:回复|回答|显示)/u.test(instruction)
     || /^(?:no (?:reply|response) (?:needed|required)|(?:please )?do not reply)[.!]?$/i.test(instruction);
@@ -72,7 +75,7 @@ export class FeishuReplyDelivery {
   private failure?: string;
   private preDispatchFailure?: string;
 
-  private constructor(private destination: Destination, private readonly work?: WorkReview, private wakeMessageId?:string,private readonly taskResult=false) {}
+  private constructor(private destination: Destination, private readonly work?: WorkReview, private wakeMessageId?:string,private readonly taskResult=false,private readonly requiresCompletion=true) {}
 
   /** The native Get tool selected an exact, host-verified business message.
    * The selection alone never constitutes a send receipt. */
@@ -120,12 +123,14 @@ export class FeishuReplyDelivery {
   }
 
   static forMessage(meta?: MoriAssistantImMessageMeta, work?: WorkReview) {
-    if (!meta?.requireFeishuReply || meta.platform !== "feishu" || !meta.senderIsOwner) return;
+    if ((!meta?.requireFeishuReply && !meta?.agentChoosesReply) || meta.platform !== "feishu" || !meta.senderIsOwner ||
+        meta.explicitNoFeishuReply || meta.topicResultReplyBlocked) return;
     if (!meta.channelId || !meta.chatId || !meta.platformMessageId) throw new Error("缺少原飞书消息的回复地址。");
     return new FeishuReplyDelivery({
       channelId: meta.channelId, chatId: meta.chatId, chatType: meta.chatType,
       replyToMessageId: meta.businessReplyTarget?.messageId??meta.platformMessageId, replyInThread: meta.businessReplyTarget?false:meta.inThread === true,
-    }, work, meta.businessReplyTarget?meta.platformMessageId:undefined, meta.topicResultReply===true);
+    }, work, meta.businessReplyTarget?meta.platformMessageId:undefined, meta.topicResultReply===true,
+      meta.requireFeishuReply===true && (meta.topicResultReply===true || !meta.agentChoosesReply));
   }
 
   private matches(args: Record<string, unknown>) {
@@ -208,6 +213,10 @@ export class FeishuReplyDelivery {
 
   async finish(ask: (prompt: string) => Promise<void>) {
     if (this.delivered||this.wakeReplyDeferred) return;
+    // No send was chosen by the ordinary Agent: silence is an actual outcome.
+    // Only explicit result subscriptions or an observed, failed send intent
+    // justify the old narrowly fenced final delivery recovery.
+    if(!this.requiresCompletion&&!this.preDispatchFailure&&!this.uncertainAttempt)return;
     // Never retry a send whose delivery is uncertain, or copy a desktop answer to a group.
     // Pre-dispatch failures (such as image upload permission errors) never reached the message send API,
     // so allow a single text-only follow-up reply to explain the result to the original Feishu chat.

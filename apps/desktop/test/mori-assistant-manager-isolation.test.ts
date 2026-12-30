@@ -727,11 +727,11 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
     const channelId = operator.defaultFeishuChannelId;
     const owner=await configureVerifiedTestOwner(operator,"oc_chat");
     const run = operator["deps"].runOwnerOperator!;
-    const received: Array<{ prompt: string; required?: boolean; candidates?: string[]; ambientReview?:true }> = [];
+    const received: Array<{ prompt: string; required?: boolean; chooses?:true; noReply?:true; candidates?: string[]; ambientReview?:true }> = [];
     service.send = async (prompt, source, _id, _images, options) => {
       expect(source).toBe("feishu");
       expect(options?.imMeta?.senderIsOwner).toBe(true);
-      received.push({ prompt: String(prompt), required: options?.imMeta?.requireFeishuReply, ambientReview:options?.imMeta?.ambientReview, candidates: options?.imMeta?.mentionCandidateIds });
+      received.push({ prompt: String(prompt), required: options?.imMeta?.requireFeishuReply,chooses:options?.imMeta?.agentChoosesReply,noReply:options?.imMeta?.explicitNoFeishuReply, ambientReview:options?.imMeta?.ambientReview, candidates: options?.imMeta?.mentionCandidateIds });
     };
     service.getRunAnswerText = () => "ok";
     const receive = (text: string, rawMeta = {}, ambientReview=false) => run({
@@ -759,7 +759,9 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
     await receive("仅记录，不用在飞书回复");
     await receive("卡了吗");
     await receive("也检查这一项",{},true);
-    expect(received.map(entry => entry.required)).toEqual([true, true, false, true,false]);
+    expect(received.map(entry => entry.required)).toEqual([false,false,false,false,false]);
+    expect(received.every(entry=>entry.chooses)).toBe(true);
+    expect(received.map(entry=>entry.noReply)).toEqual([undefined,undefined,true,undefined,undefined]);
     expect(received[4]?.ambientReview).toBe(true);
     expect(received[4]?.prompt).toContain("直接安静结束");
     expect(received[4]?.prompt).toContain("同一请求人的已验证上下文");
@@ -767,13 +769,14 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
     expect(received[4]?.candidates).toBeUndefined();
     expect(received[2]?.prompt).not.toContain("progressOnly=true");
     expect(received[2]?.prompt).toContain('"requireFeishuReply":false');
-    expect(received[3]?.prompt).toContain('"requireFeishuReply":true');
+    expect(received[3]?.prompt).toContain('"requireFeishuReply":false');
+    expect(received[3]?.prompt).toContain("你决定本轮是否需要回复");
     expect(received[3]?.prompt).toContain('"platformMessageId":"om_ping"');
     expect(received[3]?.prompt).not.toContain("progressOnly=true");
     expect(received[3]?.prompt).not.toContain("回复要求");
     expect(received[0]?.prompt).toContain("仅收到 @ 提及");
     expect(received[0]?.prompt).toContain("mori_im_acknowledge_messages");
-    expect(received[0]?.candidates?.sort()).toEqual(["om_more", "om_prev"]);
+    expect(received[0]?.candidates?.sort()).toEqual(["om_more", "om_prev","om_recent"]);
     expect(received[0]?.prompt).toContain("活动页访问超时");
     expect(received[0]?.prompt).toContain("域名昨天刚切换");
     expect(received[0]?.prompt).not.toContain("不应出现的消息");
@@ -832,7 +835,7 @@ test("positive JEV short answer retains the entire latest verified question in M
     await Bun.sleep(5);
     expect((await receive(msg("om_B_short","B",false))).status).toBe("replied");
     expect(jevInputs.at(-1)?.context).toContain(longQuestion);
-    expect(mainPrompts.at(-1)).toMatchObject({required:true,messageId:"om_B_short"});
+    expect(mainPrompts.at(-1)).toMatchObject({required:false,messageId:"om_B_short"});
     expect(mainPrompts.at(-1)?.ambientReview).toBeUndefined();
     expect(mainPrompts.at(-1)?.prompt).toContain(longQuestion);
     expect(mainPrompts.at(-1)?.prompt).toContain("不是新的执行授权");
@@ -899,14 +902,15 @@ test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件�
     message.text = "我们的业务你记住了吗";
     input.batch.combinedText = message.text;
     await run(input);
-    expect(downloads).toHaveLength(1);
-    expect(sent[1]?.prompt).not.toContain("先前的消息");
+    // The latest same-sender evidence is available without the old image keyword.
+    expect(downloads).toEqual([[channelId,"om_photo","img_photo"],[channelId,"om_photo","img_photo"]]);
+    expect(sent[1]?.prompt).toContain("先前的消息（msg=om_photo）");
     expect(sent[1]?.attachments).toEqual([]);
-    expect(sent[1]?.context).toEqual([]);
+    expect(fs.readFileSync(sent[1]!.context[0]!)).toEqual(png);
 
     input.batch.attachments = [{ kind: "image", platformFileKey: "img_new" }];
     await run(input);
-    expect(downloads.slice(1)).toEqual([[channelId, "om_question", "img_new"]]);
+    expect(downloads.slice(2)).toEqual([[channelId, "om_question", "img_new"]]);
     expect(sent[2]?.prompt).not.toContain("先前的消息");
     expect(sent[2]?.attachments).toHaveLength(1);
     expect(fs.readFileSync(sent[2]!.attachments[0]!)).toEqual(png);
