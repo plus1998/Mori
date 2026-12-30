@@ -146,7 +146,7 @@ test("assistant navigation has only the four live tabs and defaults to real acti
   const tabList=dock.match(/const SIDEBAR_TABS:[\s\S]*?= \[([\s\S]*?)\];/)![1]!;
   expect([...tabList.matchAll(/id: "([^"]+)"/g)].map(x=>x[1])).toEqual(["topics","followups","web","customize"]);
   expect(mori).toContain('navigation?.assistantId === activeAssistantId ? navigation.tab : "topics"');
-  expect(mori).toContain('setNavigation({ assistantId: nextId, tab: "topics" })');
+  expect(mori).toMatch(/setNavigation\(\{\s*assistantId:\s*nextId,\s*tab:\s*"topics"\s*\}\)/);
   expect(mori).toContain('setNavigation({ assistantId: activeAssistantId, tab: "topics" })');
   expect(mori).not.toContain('sidebarTab === "groups"');
   expect(mori).not.toContain('sidebarTab === "approvals"');
