@@ -23,14 +23,14 @@ const shares=[{...shareBase,state:"ready"},{...shareBase,candidateId:"share-clos
   {...shareBase,candidateId:"share-missing",itemName:"等待别人批准",state:"awaiting_target"},
   {...shareBase,candidateId:"share-unknown",itemName:"待核对分享",state:"unknown"}] as TopicShareCandidate[];
 const view:TopicSidebarView={unassigned:[],topics:[{id:"topic-visible",title:"项目事项",updatedAt:now,open:true,
-  sessions:[{threadId:"native-local",title:"原对话",kind:"conversation",state:"current"}],
+  sessions:[],detailContext:{threadId:"native-local",platform:"desktop",state:"current"},
   items:[{id:"i-decision",title:"真实待决策事项",stage:"decision",attention:{kind:"decision",prompt:"请选择行程日期"}},{id:"i-review",title:"助理验收中的内部结果",stage:"review"},
     {id:"i-owner-review",title:"需要本人确认设计稿",stage:"user_review",attention:{kind:"review",prompt:"请确认设计稿的文字布局"}},
     {id:"i-stale",title:"旧状态无实际问题",stage:"decision"},{id:"i-blocked",title:"内部阻塞",stage:"blocked"},{id:"i-changes",title:"内部需修订",stage:"changes"},
     {id:"i-unknown",title:"原执行待核对",stage:"reconcile"},{id:"i-done",title:"旧事项验收完毕",stage:"done"},
     {id:"i-run",title:"仍在正常执行",stage:"running"}]},
   {id:"topic-archived",title:"已归档话题",updatedAt:now,open:false,sessions:[],items:[{id:"i-old",title:"归档旧决策",stage:"decision"}]},
-  {id:"external",title:"原飞书话题",updatedAt:now,open:true,sessions:[{threadId:"native-im",title:"原群",kind:"conversation",platform:"feishu",state:"current"}],
+  {id:"external",title:"原飞书话题",updatedAt:now,open:true,sessions:[],detailContext:{platform:"feishu",state:"current"},
     items:[{id:"i-external",title:"原群待处理",stage:"decision",attention:{kind:"decision",prompt:"需本人在原群批准"}}]}]};
 describe("Mori Activity pending",()=>{
   test("actual unresolved approvals and decisions first; hidden completed records and unknown are not approvals",()=>{

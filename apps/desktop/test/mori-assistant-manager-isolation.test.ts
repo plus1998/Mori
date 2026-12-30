@@ -1482,7 +1482,10 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
     await expect(Promise.resolve(open(owner,PERSONAL_ASSISTANT_ID,legacy,"project"))).rejects.toThrow("不可打开");
     expect(new Set(current.topics.map(t=>t.title))).toEqual(new Set(["项目资料","另一项工作"]));
     const group=current.topics.find(t=>t.id===a.topic.id)!;
-    expect(group.sessions.map(s=>[s.threadId,s.state])).toEqual([[second,"current"],[a.first,"retired"]]);
+    expect(group.sessions).toEqual([]);
+    expect(group.detailContext).toMatchObject({threadId:second,platform:"desktop",state:"current"});
+    expect(current.unassigned.some(s=>s.threadId===a.first&&s.state==="retired")).toBe(true);
+    await expect(Promise.resolve(history(owner,PERSONAL_ASSISTANT_ID,second,"conversation"))).rejects.toThrow("不可查看");
     expect(group.items).toEqual([{id:item.id,title:"核对资料",stage:"running"}]);
     expect(JSON.stringify(current)).not.toContain(im);
     await expect(Promise.resolve(read({},PERSONAL_ASSISTANT_ID))).rejects.toThrow("主窗口");
@@ -1520,7 +1523,8 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
       const pairedAuth=service["desktopAuthority"](pairedThread,"wechat")!;
       const pairedTopic=store.createTopic({scopeId:pairedAuth.scopeId,title:"微信本人活动",auth:pairedAuth});
       store.bindSession({topicId:pairedTopic.id,threadId:pairedThread,auth:pairedAuth});
-      expect((await view()).topics.find(t=>t.id===pairedTopic.id)?.sessions[0]).toMatchObject({threadId:pairedThread,platform:"wechat"});
+      expect((await view()).topics.find(t=>t.id===pairedTopic.id)).toMatchObject({sessions:[],detailContext:{platform:"wechat"}});
+      expect((await view()).unassigned.find(s=>s.threadId===pairedThread)).toMatchObject({threadId:pairedThread,platform:"wechat"});
       const pairedHistory=await history(owner,PERSONAL_ASSISTANT_ID,pairedThread,"conversation") as import("../src/shared/assistant-topic-activity").TopicSidebarHistory;
       expect(pairedHistory.session).toMatchObject({threadId:pairedThread,platform:"wechat"});
       expect(service.store.state.currentThreadId).toBe(selectionBefore);
@@ -1553,7 +1557,8 @@ test("owner Topic sidebar lists real permitted topics across desktop sessions, o
     const mine=await makeExternal(ownerPrincipal,"paired-owner","飞书本人活动"),other=await makeExternal(otherPrincipal,"same-group-member","同群同事私有活动");
     const workView=async()=>await read(owner,work.id) as import("../src/shared/assistant-topic-activity").TopicSidebarView;
     expect((await workView()).topics.map(t=>t.title)).toEqual(["飞书本人活动"]);
-    expect((await workView()).topics[0]?.sessions[0]).toMatchObject({threadId:mine.thread,platform:"feishu"});
+    expect((await workView()).topics[0]).toMatchObject({sessions:[],detailContext:{platform:"feishu"}});
+    expect((await workView()).unassigned.find(s=>s.threadId===mine.thread)).toMatchObject({threadId:mine.thread,platform:"feishu"});
     const workSelected=w.service.store.state.currentThreadId;
     const v2=w.service["deps"].conversations.conversationV2();
     for(const who of ["owner","other"]){
@@ -2034,7 +2039,8 @@ test("migration keeps task-only legacy records in read-only history instead of t
     const view=service.desktopTopicSidebar();
     const old=view.topics.find(t=>t.title==="旧任务回投")!;
     expect(old).toMatchObject({historyOnly:true,unfinished:false,items:[],open:false});
-    expect(old.sessions).toMatchObject([{threadId:"old-task",kind:"conversation",state:"interrupted"}]);
+    expect(old.sessions).toEqual([]);
+    expect(view.unassigned.find(s=>s.threadId==="old-task")).toMatchObject({threadId:"old-task",kind:"conversation",state:"interrupted"});
     expect(JSON.stringify(view)).not.toContain("混合外部会话");
     const history=await handlers.get(M.readTopicSidebarHistory)!(owner,assistant.id,"old-task","conversation") as import("../src/shared/assistant-topic-activity").TopicSidebarHistory;
     expect(history.messages.map(m=>[m.role,m.body,m.source])).toEqual([["assistant","历史助理答复-old-task","历史任务回报"]]);

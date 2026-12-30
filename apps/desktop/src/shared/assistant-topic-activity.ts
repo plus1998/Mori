@@ -42,6 +42,21 @@ export interface TopicActivityCommand {
   text?: string;
   targetTopicId?: string;
   decisionToken?: string;
+  /** Opaque CAS guards identifying one real execution or the exact stoppable set. */
+  branchToken?: string;
+  stopAllToken?: string;
+}
+export interface TopicActivityBranch {
+  token: string;
+  title: string;
+  stage: TopicActivityStage;
+  actions: TopicActivityControl[];
+  decision?: TopicActivityRuntimeFacts["decision"];
+  progress?: string;
+  result?: string;
+  files?: string[];
+  inputStatus?: TopicActivityRuntimeFacts["inputStatus"];
+  previousVersion?: boolean;
 }
 export interface TopicActivityRuntimeFacts {
   actions: TopicActivityControl[];
@@ -57,6 +72,8 @@ export interface TopicActivityRuntimeFacts {
   files?: string[];
   inputStatus?: "submitted" | "accepted" | "consumed" | "unknown" | "rejected";
   stopPending?: boolean;
+  branches?: TopicActivityBranch[];
+  stopAllToken?: string;
 }
 export interface TopicActivityItem extends TopicActivityRuntimeFacts {
   id: string;
@@ -119,6 +136,9 @@ export interface TopicSidebarView {
     open: boolean;
     leaseRecovery?: TopicLeaseRecoveryState;
     sessions: TopicSidebarSession[];
+    /** Exact original scope for item detail/authorization, NOT an execution
+     * conversation. The UI never renders this as a linked session. */
+    detailContext?: {platform:"desktop"|"feishu"|"wechat";threadId?:string;state?:"current"|"retired"|"interrupted"};
     items: Array<{ id: string; title: string; stage: TopicActivityStage;attention?:TopicSidebarAttention }>;
   }>;
   unassigned: TopicSidebarSession[];
@@ -173,7 +193,15 @@ export function validateTopicActivityCommand(value: unknown): TopicActivityComma
     (typeof v.decisionToken !== "string" || !v.decisionToken.trim() || v.decisionToken.length > 1024)
   )
     throw new Error("此问题或审批已改变，请查看最新内容。");
+  for(const key of ["branchToken","stopAllToken"])
+    if(v[key]!==undefined&&(typeof v[key]!=="string"||!(/^[a-f0-9]{64}$/).test(v[key] as string)))
+      throw Error("原执行已改变，请重新选择。");
+  if((v.branchToken!==undefined&&!["append","revise","stop","resume","approve","reject","answer"].includes(String(v.action)))||
+    (v.stopAllToken!==undefined&&(v.action!=="stop"||v.branchToken!==undefined)))
+    throw Error("原执行已改变，请重新选择。");
   return {
+    ...(typeof v.branchToken==="string"?{branchToken:v.branchToken}:{}),
+    ...(typeof v.stopAllToken==="string"?{stopAllToken:v.stopAllToken}:{}),
     threadId: v.threadId as string,
     topicId: v.topicId as string,
     itemId: v.itemId as string,

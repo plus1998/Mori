@@ -319,8 +319,9 @@ export function TopicSidebarList({assistantId,view,currentSessionId,sessionBusy,
   const {topics,unassigned}=view;
   type TopicRow=TopicSidebarView["topics"][number];
   const [selectedItem,setSelectedItem]=useState<{topic:TopicRow;item:TopicRow["items"][number]}>();
-  const selectedLocal=selectedItem?.topic.sessions.find(s=>s.kind==="conversation"&&s.state==="current"&&(!s.platform||s.platform==="desktop"));
-  const selectedExternal=selectedItem?.topic.sessions.find(s=>s.kind==="conversation"&&s.state==="current"&&(s.platform==="feishu"||s.platform==="wechat"));
+  const context=selectedItem?.topic.detailContext;
+  const selectedLocal=context?.platform==="desktop"?context:undefined;
+  const selectedExternal=context?.platform==="feishu"||context?.platform==="wechat"?context:undefined;
   const sessionRow=(s:TopicSidebarSession)=>(
     <li key={s.threadId}><button type="button"
       className={"mori-sidebar-session-item"+(s.threadId===currentSessionId?" is-active":"")}
@@ -377,7 +378,7 @@ export function TopicSidebarList({assistantId,view,currentSessionId,sessionBusy,
     {!topics.length&&!unassigned.length?<p className="mori-sidebar-empty">{i18n.t("moriSidebar.noTopics")}</p>:null}
     {selectedItem?<MoriActivityItemDialog assistantId={assistantId} topicId={selectedItem.topic.id} itemId={selectedItem.item.id}
       topicTitle={selectedItem.topic.title} title={selectedItem.item.title} stage={selectedItem.item.stage}
-      {...(selectedLocal?{threadId:selectedLocal.threadId}:selectedExternal?.platform?{platform:selectedExternal.platform}:{})}
+      {...(selectedLocal?.threadId?{threadId:selectedLocal.threadId}:selectedExternal?.platform?{platform:selectedExternal.platform}:{})}
       onClose={()=>setSelectedItem(undefined)}/>:null}
   </div>;
 }

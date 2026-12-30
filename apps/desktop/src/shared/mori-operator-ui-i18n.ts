@@ -1365,6 +1365,14 @@ const copyPairs: readonly (readonly [string, string])[] = [
   ["定时跟进", "Scheduled follow-up"],
   ["请选择未来时间。", "Choose a future time."],
   ["原话题", "Original topic"],
+  ["各项工作进度", "Individual work progress"],
+  ["原目标版本", "Previous objective version"],
+  ["执行完成，待核对", "Execution completed; checking"],
+  ["历史执行", "Past execution"],
+  ["停止全部当前工作", "Stop all current work"],
+  ["停止此项工作", "Stop this work"],
+  ["停止请求不等于已经停止；待核对的工作将保留原记录。", "A stop request is not confirmation. Unverified work retains its record."],
+  ["向当前每个可控制的工作发送停止请求，等待实际终止回执。不取消后续跟进。", "Request a stop for every controllable run and wait for termination evidence. Future follow-ups stay scheduled."],
 ];
 
 export function moriOperatorUiKey(text: string): string {

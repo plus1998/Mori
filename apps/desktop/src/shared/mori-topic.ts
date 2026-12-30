@@ -247,7 +247,8 @@ export interface TopicMainReviewWake {
 /** Recorded by a trusted desktop confirmation, not an externally writable grant. */
 export type DesktopRevisionTarget =
   | { kind: "subtask"; id: string; runId: string }
-  | { kind: "project" | "assistant"; id: string };
+  | { kind: "project"; id: string; attempt?: string }
+  | { kind: "assistant"; id: string };
 export interface DesktopRevisionDelivery {
   threadId: string;
   expectedRevision: number;

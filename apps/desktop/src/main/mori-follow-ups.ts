@@ -23,10 +23,11 @@ interface Target {row:MoriFollowUpRow; auth?:TopicAuthority; source?:AssistantWo
 function collect(service:MoriAssistantService,operator:OperatorHost,pairedWechat?:string):Target[]{
   const result:Target[]=[];
   const view=service.desktopTopicSidebar(pairedWechat),store=operator.store,topics=store.topics;
-  const sessions=[...view.unassigned,...view.topics.flatMap(t=>t.sessions)].filter(s=>s.kind==="conversation");
+  const sessions=service.followUpContextSessions(pairedWechat);
   const auths=sessions.map(s=>service.followUpAuthority(s.threadId,pairedWechat)).filter((a):a is TopicAuthority=>!!a);
   for(const t of view.topics){
-    const session=t.sessions.find(s=>s.kind==="conversation"&&s.state==="current")??t.sessions.find(s=>s.kind==="conversation");
+    const contexts=sessions.filter(s=>topics.topicSessionByThread(s.threadId)?.topicId===t.id);
+    const session=contexts.find(s=>s.state==="current")??contexts[0];
     const auth=(session&&service.followUpAuthority(session.threadId,pairedWechat))??auths.find(a=>topics.canReadTopicContent(t.id,a));
     if(!auth||!topics.canReadTopicContent(t.id,auth))continue;
     const scope=topics.getScope(auth.scopeId);

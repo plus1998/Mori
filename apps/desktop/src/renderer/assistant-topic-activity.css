@@ -47,3 +47,8 @@ fieldset.mori-op-wizard-field:has(.ma-config){min-inline-size:0;border:0;margin:
 .ma-share-approvals{padding:12px;border:1px solid var(--border-subtle);border-radius:10px}.ma-share-approvals h4,.ma-share-approvals p{margin:0}.ma-share-approvals article{display:grid;gap:5px;padding-block:10px;color:var(--text-primary);overflow-wrap:anywhere}.ma-share-approvals article+article{border-top:1px solid var(--border-subtle)}.ma-share-approvals header{display:flex;align-items:center;justify-content:space-between;gap:8px}.ma-share-approvals blockquote{margin:4px 0;border-left:2px solid var(--border-subtle);padding:5px 10px;white-space:pre-wrap;user-select:text}.ma-share-confirm{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 
 .ma-topic header .ma-lease-recovery{margin-top:5px;line-height:1.4;color:var(--text-secondary)}
+.ma-branches{display:flex;flex-direction:column;gap:8px;min-width:0}
+.ma-branch{display:flex;flex-direction:column;gap:5px;min-width:0;border:1px solid var(--border-color,rgba(128,128,128,.22));border-radius:8px;padding:9px}
+.ma-branch-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:6px;overflow-wrap:anywhere}
+.ma-branch-heading small{flex-shrink:0}
+.ma-branch pre{white-space:pre-wrap;overflow-wrap:anywhere}

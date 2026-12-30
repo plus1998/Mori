@@ -403,6 +403,15 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      await callMcp(tasks,'mori_run_project_bash',request.args);
    })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.startsWith('audit-parallel-branches')){
+   (async()=>{
+     const topic=await callMcp(tasks,'mori_topic_select',{title:'并行核对',actionKey:'parallel-topic'},false,true);
+     const item=await callMcp(tasks,'mori_topic_create_item',{topicId:topic.id,title:'两分支同事项',objective:'并行测试两分支',actionKey:'parallel-item'},false,true);
+     await callMcp(tasks,'mori_start_subtask',{key:'early-approval',title:'较早需要审批',prompt:'computer-click',workItemId:item.id},false,true);
+     await callMcp(tasks,'mori_start_subtask',{key:'later-running',title:'较晚仍执行',prompt:'v3-native-stop',workItemId:item.id},false,true);
+     text='两个分支已安排。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
   else if(text.includes('[本体内部验收]')){
    (async()=>{
      const raw=text.split('\\n').find(line=>line.startsWith('{"topicId":'));
@@ -7338,3 +7347,70 @@ test("v3 private internal review surfaces genuine explicit owner decision in the
    expect(await fs.readFile(path.join(f.service.workspacePath,"guard-proof.txt"),"utf8")).toBe("A");
  }finally{await f.close()}
 },20000);
+
+test("v3 parallel work item keeps an earlier approval and addresses exact branches; stop-all uses each actual native receipt",async()=>{
+ for(const mode of ["approve","stop_all","unknown"] as const){
+ const f=await scopedWorkerFixture(undefined,async service=>{await service.saveSettings({...service.settings,computerUseEnabled:true});});
+ try{
+   await f.service.send("audit-parallel-branches","desktop","parallel-native-"+mode,[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
+   const group=f.operator.topics.catalog(f.auth.scopeId,f.auth).find(x=>x.topic.title==="并行核对")!;
+   const item=group.items[0]!;
+   const workers=f.service["subtasks"].workersForItem(item.id);
+   expect(workers).toHaveLength(2);
+   const early=workers.find(x=>x.title==="较早需要审批")!,later=workers.find(x=>x.title==="较晚仍执行")!;
+   for(let n=0;n<700&&(early.status!=="question"||later.status!=="running");n++)await Bun.sleep(10);
+   expect(early.status).toBe("question");expect(later.status).toBe("running");
+   const {listTopicActivity,actOnTopicItem,workActivityOwnerAttention}=await import("../src/main/mori-topic-activity");
+   const read=()=>listTopicActivity(f.operator,f.service,f.threadId).topics.find(x=>x.id===group.topic.id)!.items[0]!;
+   const row=read(),a=row.branches!.find(x=>x.title===early.title)!,b=row.branches!.find(x=>x.title===later.title)!;
+   expect(row.stage).toBe("decision");expect(workActivityOwnerAttention(row.stage,row)?.kind).toBe("decision");
+   expect(a.actions).toContain("approve");expect(a.actions).toContain("reject");expect(b.actions).toContain("stop");
+   expect(row.actions).not.toContain("revise");expect(row.stopAllToken).toBeTruthy();
+   const command=(action:string,extra:Record<string,unknown>={})=>{
+     const i=f.operator.topics.getCurrentWorkItem(item.id,f.auth)!;
+     return actOnTopicItem(f.operator,f.service,{threadId:f.threadId,topicId:group.topic.id,itemId:item.id,expectedRevision:i.revision,
+       expectedSpecRevision:i.specRevision,commandId:randomUUID(),action,...extra});
+   };
+   await expect(command("approve",{branchToken:b.token,decisionToken:a.decision!.token})).rejects.toThrow();
+   await expect(command("append",{text:"不可盲选最新"})).rejects.toThrow();
+   await expect(command("revise",{branchToken:b.token,text:"不能令另一审批失效"})).rejects.toThrow();
+   await expect(command("stop",{stopAllToken:"0".repeat(64)})).rejects.toThrow();
+   const {createElement}=await import("react");
+   const {TopicActivityPanel}=await import("../src/renderer/AssistantTopicActivity");
+   const {renderLocalized}=await import("./i18n-test");
+   const html=renderLocalized(createElement(TopicActivityPanel,{view:listTopicActivity(f.operator,f.service,f.threadId),submit:async()=>{},open:true,onToggle:()=>{}}),"zh-CN");
+   expect(html).toContain("较早需要审批");expect(html).toContain("较晚仍执行");expect(html).toContain("仅允许此次操作");
+   expect(html).toContain("停止全部当前工作");expect(html).not.toContain(early.taskId);expect(html).not.toContain(later.runId);
+   if(mode==="approve"){
+     await command("stop",{branchToken:b.token});
+     for(let n=0;n<700&&later.status!=="cancelled";n++)await Bun.sleep(10);
+     expect(later.status).toBe("cancelled");expect(early.status).toBe("question");expect(read().stage).toBe("decision");
+     await command("approve",{branchToken:a.token,decisionToken:a.decision!.token});
+     for(let n=0;n<700&&early.status!=="completed";n++)await Bun.sleep(10);
+     expect(early.status).toBe("completed");
+     expect(f.db.prepare("SELECT COUNT(*) AS n FROM session_messages WHERE meta_kind='endpoint.cancel'").get()).toMatchObject({n:1});
+   }else if(mode==="stop_all"){
+     await command("stop",{stopAllToken:row.stopAllToken});
+     for(let n=0;n<700&&(early.status!=="cancelled"||later.status!=="cancelled");n++)await Bun.sleep(10);
+     expect(early.status).toBe("cancelled");expect(later.status).toBe("cancelled");
+     const readCommands=()=>f.db.prepare("SELECT endpoint_request,endpoint_state FROM session_messages WHERE meta_kind='endpoint.cancel'").all();
+     for(let n=0;n<300&&!readCommands().every(x=>x.endpoint_state==="stopped");n++){await f.bus.drainEndpoints(f.service.assistantId);await Bun.sleep(10);}
+     const commands=readCommands();
+     expect(commands).toHaveLength(2);
+     expect(commands.map(x=>x.endpoint_state)).toEqual(["stopped","stopped"]);
+     expect(read().branches?.every(x=>x.stage==="stopped")).toBe(true);
+   }else {
+     // Simulate a separately persisted unresolved write receipt. It remains visible
+     // and cannot be promoted into a stoppable native target or invalidated by revise.
+     f.operator.topics.registerExecution({executionKey:"missing-actual-receipt",itemId:item.id,topicId:group.topic.id,specRevision:item.specRevision,attempt:"lost-attempt",auth:f.auth,execution:{key:"missing-actual-receipt",status:"queued"}});
+     f.operator.topics.recordExecution({executionKey:"missing-actual-receipt",itemId:item.id,topicId:group.topic.id,specRevision:item.specRevision,attempt:"lost-attempt",auth:f.auth,state:"unknown",receipt:{needsReconciliation:true}});
+     const unknown=read();
+     expect(unknown.stage).toBe("decision");expect(unknown.branches?.some(x=>x.stage==="reconcile"&&!x.actions.length)).toBe(true);
+     await command("stop",{stopAllToken:unknown.stopAllToken});
+     for(let n=0;n<700&&(early.status!=="cancelled"||later.status!=="cancelled");n++)await Bun.sleep(10);
+     expect(read().stage).toBe("reconcile");
+     expect(f.operator.topics.readExecutionFacts(item.id,group.topic.id,f.auth).find(x=>x.executionKey==="missing-actual-receipt")?.state).toBe("unknown");
+   }
+ }finally{await f.close()}
+ }
+},90000);

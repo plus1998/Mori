@@ -7,6 +7,7 @@ import type { PendingActivityApproval,PendingActivityApprovalCommand,PendingActi
 import { SettingsButton,SettingsInput,SettingsSelect,SettingsTextarea } from "./components/SettingsControls";
 import { moriOperatorUiText as ui } from "./mori-ui-copy";
 import { stageText } from "./AssistantTopicActivity";
+import { ActivityExecutionBranches,activityChoices,sameActivityChoice,activityChoiceLabel,activityChoiceKey,multiActivityBranches,type ActivityChoice } from "./ActivityExecutionBranches";
 import {initialPendingActivityRead,PendingActivityReader} from "./mori-pending-activity-reader";
 import "./mori-activity-pending.css";
 
@@ -45,13 +46,14 @@ export function buildActivityPendingRows(snapshot:PendingActivityApprovalSnapsho
   if(snapshot)for(const entry of snapshot.approvals)rows.push({key:entry.kind+":"+entry.ref,kind:"approval",entry,...approvalCopy(entry,snapshot)});
   for(const topic of view?.topics??[]){
     if(!topic.open)continue;
-    const local=topic.sessions.find(s=>s.kind==="conversation"&&s.state==="current"&&(!s.platform||s.platform==="desktop"));
-    const external=topic.sessions.find(s=>s.kind==="conversation"&&s.state==="current"&&(s.platform==="feishu"||s.platform==="wechat"));
+    const context=topic.detailContext;
+    const local=context?.platform==="desktop"&&context.state==="current"&&context.threadId?context:undefined;
+    const external=context?.platform==="feishu"||context?.platform==="wechat"?context:undefined;
     for(const item of topic.items){
       const label=stages[item.stage];
       if(!label||!item.attention||item.attention.kind!==(item.stage==="user_review"?"review":"decision"))continue;
       const target:TopicPending={topicId:topic.id,itemId:item.id,topicTitle:topic.title,title:item.title,stage:item.stage,prompt:natural(item.attention.prompt,"查看需确认内容"),
-        ...(local?{threadId:local.threadId}:external?.platform?{platform:external.platform}:{})};
+        ...(local?.threadId?{threadId:local.threadId}:external?.platform?{platform:external.platform}:{})};
       rows.push({key:"topic:"+topic.id+":"+item.id,kind:"topic",topic:target,title:natural(item.title,"跟进事项"),
         label,hint:natural(item.attention.prompt,"查看需确认内容")+" · "+natural(topic.title,"原话题")+(external&&!local?" · "+(external.platform==="feishu"?"飞书":"微信"):""),
         rank:item.stage==="decision"?1:3});
@@ -205,7 +207,7 @@ const topicActionLabels:Partial<Record<TopicActivityControl,string>>={
 function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:string;row:TopicPending;busy:boolean;onBusyChange:(b:boolean)=>void}){
   const [data,setData]=useState<TopicActivityView>();
   const [error,setError]=useState(""),[notice,setNotice]=useState("");
-  const [selection,setSelection]=useState<{action:TopicActivityControl;revision:number;specRevision:number;token?:string}>();
+  const [selection,setSelection]=useState<ActivityChoice&{revision:number;specRevision:number}>();
   const [text,setText]=useState("");
   const [destination,setDestination]=useState("");
   const serial=useRef(0),inflight=useRef(false),attempt=useRef<{shape:string;commandId:string}|undefined>(undefined);
@@ -238,12 +240,14 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
   const item=data?.topics.find(t=>t.id===row.topicId)?.items.find(i=>i.id===row.itemId);
   const destinations=data?.topics.filter(t=>item?.moveTargets?.includes(t.id))??[];
   const token=(i:TopicActivityItem,a:TopicActivityControl)=>a==="review"?i.ownerReview?.token:a==="waive_review"?i.ownerReviewHold?.token:a==="retry_review"?i.reviewRecovery?.token:["approve","reject","answer"].includes(a)?i.decision?.token:undefined;
-  const gated=(a:TopicActivityControl)=>["approve","reject","answer","review","waive_review","retry_review"].includes(a);
-  const available=(i:TopicActivityItem)=>i.actions.filter(a=>topicActionLabels[a]&&(a!=="move"||destinations.length>0)&&
-    (!gated(a)||!!token(i,a)));
-  const current=Boolean(item&&selection&&available(item).includes(selection.action)&&
-    item.revision===selection.revision&&item.specRevision===selection.specRevision&&
-    (!gated(selection.action)||token(item,selection.action)===selection.token));
+  const available=(i:TopicActivityItem)=>activityChoices(i,a=>token(i,a)).filter(c=>topicActionLabels[c.action]&&(c.action!=="move"||destinations.length>0));
+  const multi=!!item&&multiActivityBranches(item);
+  const choose=(choice:ActivityChoice)=>{
+    if(!item)return;
+    setNotice("");setSelection({...choice,revision:item.revision,specRevision:item.specRevision});setText(choice.action==="revise"?item.objective:"");setDestination("");
+  };
+  const current=Boolean(item&&selection&&available(item).some(c=>sameActivityChoice(c,selection))&&
+    item.revision===selection.revision&&item.specRevision===selection.specRevision);
   const needsText=selection&&["answer","append","revise","recover"].includes(selection.action);
   const submit=async()=>{
     if(!item||!selection||!current||!row.threadId||inflight.current||!window.eco||
@@ -251,7 +255,8 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
     inflight.current=true;onBusyChange(true);setNotice("");setError("");
     const args:Omit<TopicActivityCommand,"commandId">={threadId:row.threadId,topicId:row.topicId,itemId:row.itemId,action:selection.action,
       expectedRevision:selection.revision,expectedSpecRevision:selection.specRevision,
-      ...(selection.token?{decisionToken:selection.token}:{}),...(needsText&&text.trim()?{text:text.trim()}:{}),
+      ...(selection.decisionToken?{decisionToken:selection.decisionToken}:{}),
+      ...(selection.branchToken?{branchToken:selection.branchToken}:{}),...(selection.stopAllToken?{stopAllToken:selection.stopAllToken}:{}),...(needsText&&text.trim()?{text:text.trim()}:{}),
       ...(selection.action==="move"?{targetTopicId:destination}:{})};
     const shape=JSON.stringify(args);
     if(!attempt.current||attempt.current.shape!==shape)attempt.current={shape,commandId:crypto.randomUUID()};
@@ -267,7 +272,7 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
       <div className="mori-pending-context"><small>{ui("原话题")}</small><span>{natural(row.topicTitle)}</span></div>
       <p><strong>{ui(stageText[item.stage]??"事项状态已改变")}</strong></p>
       {item.objective&&<p>{item.objective}</p>}{item.progress&&<p>{item.progress}</p>}
-      {item.decision&&<section className="mori-pending-content"><h4>{item.decision.prompt}</h4>{item.decision.detail&&<pre>{item.decision.detail}</pre>}</section>}
+      {!multi&&item.decision&&<section className="mori-pending-content"><h4>{item.decision.prompt}</h4>{item.decision.detail&&<pre>{item.decision.detail}</pre>}</section>}
       {item.ownerReview&&<section className="mori-pending-content"><h4>{ui("需要你验收的内容")}</h4><p>{item.ownerReview.prompt}</p></section>}
       {item.ownerReviewHold&&!item.ownerReview&&<section className="mori-pending-content"><h4>{ui("人工验收要求仍有效")}</h4><p>{item.ownerReviewHold.prompt}</p><p>{ui("待新的实际结果后再请你验收。")}</p></section>}
       {item.stage==="review"&&<p className="mori-pending-notice">{ui("助理将核对执行结果，无需你处理。")}</p>}
@@ -279,17 +284,17 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
       {item.result&&<section className="mori-pending-content"><h4>{ui("实际结果")}</h4><pre>{item.result}</pre></section>}
       {item.files?.length? <details><summary>{ui("关联文件")} ({item.files.length})</summary>{item.files.map((f,i)=><p key={i}>{f}</p>)}</details>:null}
       {item.timeline.length>0&&<details><summary>{ui("进展记录")} ({item.timeline.length})</summary>{item.timeline.map((x,i)=><p key={i}>{x.summary}</p>)}</details>}
-      {!selection&&<div className="mori-pending-actions">{available(item).map(a=><SettingsButton key={a} type="button" disabled={busy}
-        variant={["approve","answer","review"].includes(a)?"primary":"secondary"}
-        onClick={()=>{setNotice("");setSelection({action:a,revision:item.revision,specRevision:item.specRevision,
-          ...(token(item,a)?{token:token(item,a)!}:{})});setText(a==="revise"?item.objective:"");setDestination("");}}>{ui(topicActionLabels[a]!)}</SettingsButton>)}</div>}
+      <ActivityExecutionBranches item={item} choices={available(item)} labels={topicActionLabels} busy={busy} editing={!!selection} onChoose={choose}/>
+      {!selection&&<div className="mori-pending-actions">{available(item).filter(c=>!multi||!c.branchToken).map(choice=><SettingsButton key={activityChoiceKey(choice)} type="button" disabled={busy}
+        variant={["approve","answer","review"].includes(choice.action)?"primary":"secondary"}
+        onClick={()=>choose(choice)}>{ui(activityChoiceLabel(choice,topicActionLabels,multi))}</SettingsButton>)}</div>}
       {selection&&<div className="mori-pending-confirm">
-        <p>{ui(topicActionLabels[selection.action]!)}</p>
+        <p>{ui(activityChoiceLabel(selection,topicActionLabels,multi))}{multi&&selection.branchToken?" · "+item.branches?.find(b=>b.token===selection.branchToken)?.title:""}</p>
         {needsText&&<SettingsTextarea rows={3} value={text} disabled={!current||busy} onChange={e=>setText(e.target.value)}/>}
         {selection.action==="move"&&<><SettingsSelect value={destination} disabled={!current||busy} onChange={e=>setDestination(e.target.value)}>
           <option value="">{ui("选择同一对话中的话题")}</option>{destinations.map(t=><option key={t.id} value={t.id}>{natural(t.title,"话题")}</option>)}
         </SettingsSelect><small>{ui("只更正事项归属。原执行、历史和回复地址保持不变。")}</small></>}
-        {selection.action==="stop"&&<small>{ui("只停止这次工作，不取消后续跟进。已发生的操作不能由停止撤销。")}</small>}
+        {selection.action==="stop"&&<small>{ui(selection.stopAllToken?"向当前每个可控制的工作发送停止请求，等待实际终止回执。不取消后续跟进。":"只停止这次工作，不取消后续跟进。已发生的操作不能由停止撤销。")}</small>}
         {selection.action==="waive_review"&&<small>{ui("仅撤销本版本的人工验收要求，之后由助理自行核对真实执行结果；此操作不表示已经验收通过。")}</small>}
         {selection.action==="cancel_future"&&<small>{ui("不再触发此事项的后续跟进。正在进行的工作不会因此停止。")}</small>}
         {selection.action==="recover"&&<small>{ui("请核对已经执行的操作；如果仍不确定，先不要恢复。")}</small>}

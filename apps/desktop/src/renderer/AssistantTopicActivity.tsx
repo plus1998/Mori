@@ -22,6 +22,7 @@ import type {
 } from "../shared/assistant-topic-activity";
 import { SettingsButton, SettingsSelect, SettingsTextarea } from "./components/SettingsControls";
 import { moriOperatorUiText as ui } from "./mori-ui-copy";
+import { ActivityExecutionBranches,activityChoices,sameActivityChoice,activityChoiceLabel,activityChoiceKey,multiActivityBranches,type ActivityChoice } from "./ActivityExecutionBranches";
 import "./assistant-topic-activity.css";
 
 export const stageText: Record<TopicActivityStage, string> = {
@@ -93,21 +94,24 @@ function ActivityItem({
   submit: Submit;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [edit, setEdit] = useState<TopicActivityControl>();
+  const [selection, setSelection] = useState<ActivityChoice>();
+  const edit=selection?.action;
+  const setEdit=(action:TopicActivityControl|undefined)=>{if(!action)setSelection(undefined);};
   const [draft, setDraft] = useState("");
   const [dest, setDest] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const inflight = useRef(false);
   const observed = useRef<
-    Pick<TopicActivityCommand, "expectedRevision" | "expectedSpecRevision" | "decisionToken"> | undefined
+    Pick<TopicActivityCommand, "expectedRevision" | "expectedSpecRevision" | "decisionToken" | "branchToken" | "stopAllToken"> | undefined
   >(undefined);
   const attempt = useRef<{ shape: string; id: string } | null>(null);
   const sectionId = useId();
   const needsText = edit === "append" || edit === "revise" || edit === "answer" || edit === "recover";
   const tokenFor=(a:TopicActivityControl)=>a==="review"?item.ownerReview?.token:a==="waive_review"?item.ownerReviewHold?.token:a==="retry_review"?item.reviewRecovery?.token:["approve","reject","answer"].includes(a)?item.decision?.token:undefined;
-  const needsToken=(a:TopicActivityControl)=>["approve","reject","answer","review","waive_review","retry_review"].includes(a);
-  const actions = item.actions.filter((a) => (a !== "move" || destinations.length > 0)&&(!needsToken(a)||!!tokenFor(a)));
+  const multi=multiActivityBranches(item);
+  const actions=activityChoices(item,tokenFor).filter(c=>c.action!=="move"||destinations.length>0);
+  const globalActions=actions.filter(c=>!multi||!c.branchToken);
   // Do not mutate item.stage on click. Even an accepted stop is not a stopped executor.
   const send = async (action: TopicActivityControl, inputs: Inputs) => {
     if (inflight.current) return;
@@ -138,26 +142,23 @@ function ActivityItem({
       setBusy(false);
     }
   };
-  const begin = (action: TopicActivityControl) => {
+  const begin = (choice: ActivityChoice) => {
+    const {action,...guards}=choice;
     setError("");
     observed.current = {
       expectedRevision: item.revision,
       expectedSpecRevision: item.specRevision,
-      ...(tokenFor(action)
-        ? { decisionToken: tokenFor(action)! }
-        : {}),
+      ...guards,
     };
-    setEdit(action);
+    setSelection(choice);
     setDraft(action === "revise" ? item.objective : "");
     setDest("");
   };
   const current =
     !!edit &&
-    actions.includes(edit) &&
+    !!selection && actions.some(c=>sameActivityChoice(c,selection)) &&
     observed.current?.expectedRevision === item.revision &&
-    observed.current.expectedSpecRevision === item.specRevision &&
-    (!needsToken(edit) ||
-      observed.current.decisionToken === tokenFor(edit));
+    observed.current.expectedSpecRevision === item.specRevision;
   const save = () => {
     if (!edit || !current) return;
     void send(edit, {
@@ -179,7 +180,7 @@ function ActivityItem({
               : item.stage === "running"
                 ? Activity
                 : Clock3;
-  const needsDecision = Boolean(item.decision||item.ownerReview||item.reviewRecovery);
+  const needsDecision = Boolean(item.decision||item.ownerReview||item.ownerReviewHold||item.reviewRecovery||item.branches?.some(b=>b.decision&&b.actions.some(a=>["approve","reject","answer"].includes(a))));
   const isOpen = expanded || needsDecision;
   return (
     <article className="ma-task" data-stage={item.stage}>
@@ -200,7 +201,7 @@ function ActivityItem({
           {item.objective && item.objective !== item.title && <p className="ma-text">{item.objective}</p>}
           {item.progress && <p className="ma-text">{item.progress}</p>}
           {item.inputStatus && <small>{ui(deliveryText[item.inputStatus])}</small>}
-          {item.decision && (
+          {!multi&&item.decision && (
             <div className="ma-decision">
               <strong>{item.decision.prompt}</strong>
               {item.decision.detail && <pre>{item.decision.detail}</pre>}
@@ -246,11 +247,12 @@ function ActivityItem({
               </ol>
             </details>
           )}
-          {!edit && actions.length > 0 && (
+          <ActivityExecutionBranches item={item} choices={actions} labels={actionText} busy={busy} editing={!!edit} onChoose={begin}/>
+          {!edit && globalActions.length > 0 && (
             <div className="ma-actions">
-              {actions.map((a) => (
-                <SettingsButton key={a} type="button" disabled={busy} onClick={() => begin(a)}>
-                  {ui(actionText[a])}
+              {globalActions.map((choice) => (
+                <SettingsButton key={activityChoiceKey(choice)} type="button" disabled={busy} onClick={() => begin(choice)}>
+                  {ui(activityChoiceLabel(choice,actionText,multi))}
                 </SettingsButton>
               ))}
             </div>
@@ -258,7 +260,7 @@ function ActivityItem({
           {edit && current && (
             <div className="ma-item-control">
               <label>
-                <strong>{ui(actionText[edit])}</strong>
+                <strong>{ui(activityChoiceLabel(selection!,actionText,multi))}{multi&&selection?.branchToken? " · "+item.branches?.find(b=>b.token===selection.branchToken)?.title:""}</strong>
                 {needsText && (
                   <SettingsTextarea
                     value={draft}
@@ -279,7 +281,7 @@ function ActivityItem({
                 )}
               </label>
               {edit === "stop" && (
-                <small>{ui("只停止这次工作，不取消后续跟进。已发生的操作不能由停止撤销。")}</small>
+                <small>{ui(selection?.stopAllToken?"向当前每个可控制的工作发送停止请求，等待实际终止回执。不取消后续跟进。":"只停止这次工作，不取消后续跟进。已发生的操作不能由停止撤销。")}</small>
               )}
               {edit==="waive_review"&&<small>{ui("仅撤销本版本的人工验收要求，之后由助理自行核对真实执行结果；此操作不表示已经验收通过。")}</small>}
               {edit === "cancel_future" && (

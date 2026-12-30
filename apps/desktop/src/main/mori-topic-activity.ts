@@ -25,6 +25,10 @@ interface ActivityRuntime {
  * business review, not a user's approval. Blocked/unknown/changes are progress
  * until the assistant actually requests an authorized human decision. */
 export function workActivityOwnerAttention(stage:TopicActivityStage,runtime:TopicActivityRuntimeFacts):TopicSidebarAttention|undefined{
+  const decisions=runtime.branches?.filter(b=>b.decision?.token&&b.decision.prompt.trim()&&
+    b.actions.some(a=>["answer","approve","reject"].includes(a)))??[];
+  if(stage==="decision"&&decisions.length)
+    return {kind:"decision",prompt:decisions.length===1?decisions[0]!.decision!.prompt:"多个工作需要你确认，请逐项处理。"};
   if(stage==="decision"&&runtime.decision?.token&&runtime.decision.prompt.trim()&&
     runtime.actions.some(a=>["answer","approve","reject"].includes(a)))
     return {kind:"decision",prompt:runtime.decision.prompt};
@@ -37,16 +41,16 @@ export function workActivityStage(
   runtime: TopicActivityRuntimeFacts,
 ): TopicActivityStage {
   if (item.businessState === "legacy_closed") return "historical";
-  if (runtime.stopPending) return "stopping";
+  if (workActivityOwnerAttention("decision",runtime)) return "decision";
+  if (runtime.stopPending || runtime.branches?.some(b=>b.stage==="stopping")) return "stopping";
   // A missing/unknown receipt cannot be painted as done even if old business
   // metadata says accepted; explicit settled facts remain factual history.
-  if (facts.includes("unknown") || runtime.inputStatus === "unknown") return "reconcile";
+  if (facts.includes("unknown") || runtime.inputStatus === "unknown" || runtime.branches?.some(b=>b.stage==="reconcile")) return "reconcile";
+  if (facts.includes("running") || runtime.branches?.some(b=>b.stage==="running")) return "running";
+  if (facts.includes("queued") || runtime.branches?.some(b=>b.stage==="queued")) return "queued";
   if (item.businessState === "accepted") return "done";
   if (item.businessState === "cancelled") return "stopped";
-  if (workActivityOwnerAttention("decision",runtime)) return "decision";
-  if (facts.some((e) => e === "failed" || e === "blocked" || e === "interrupted")) return "blocked";
-  if (facts.includes("running")) return "running";
-  if (facts.includes("queued")) return "queued";
+  if (facts.some((e) => e === "failed" || e === "blocked" || e === "interrupted") || runtime.branches?.some(b=>b.stage==="blocked"&&b.previousVersion)) return "blocked";
   if (item.businessState === "changes_requested") return "changes";
   if (item.businessState === "awaiting_review" && workActivityOwnerAttention("user_review",runtime)) return "user_review";
   if (item.businessState === "awaiting_review" && runtime.reviewRecovery) return "review_pending";
@@ -119,6 +123,10 @@ function activityItem(
     ...(runtime.ownerReviewHold ? { ownerReviewHold:{...runtime.ownerReviewHold,prompt:natural(runtime.ownerReviewHold.prompt)} } : {}),
     ...(stage==="review_pending"&&runtime.reviewRecovery?{reviewRecovery:runtime.reviewRecovery}:{}),
     ...(runtime.inputStatus ? { inputStatus: runtime.inputStatus } : {}),
+    ...(runtime.branches?{branches:runtime.branches.map(b=>({...b,title:natural(b.title)||"工作",
+      ...(b.progress?{progress:natural(b.progress)}:{}),...(b.result?{result:natural(b.result)}:{}),
+      ...(b.decision?{decision:{...b.decision,prompt:natural(b.decision.prompt),...(b.decision.detail?{detail:natural(b.decision.detail)}:{})}}:{})}))}:{}),
+    ...(runtime.stopAllToken?{stopAllToken:runtime.stopAllToken}:{}),
     ...(detail?.item.nextFollowUpAt ? { nextFollowUpAt: detail.item.nextFollowUpAt } : {}),
     timeline: (detail?.logs ?? [])
       .map((e) => ({ at: e.createdAt, summary: natural(e.summary) }))
@@ -189,7 +197,8 @@ export function listTopicActivity(
         if(allowSidebar){
           if(!editableSidebar||topic.lifecycle!=="open"||row.stage==="historical")row.actions=[];
           else if(row.stage==="done"||item.businessState==="cancelled")row.actions=row.actions.filter(a=>a==="cancel_future");
-          else if(row.stage==="reconcile")row.actions=row.actions.filter(a=>a==="recover"||a==="cancel_future"||a==="waive_review");
+          else if(row.stage==="reconcile")row.actions=row.actions.filter(a=>a==="recover"||a==="cancel_future"||a==="waive_review"||
+            row.branches?.some(b=>b.actions.includes(a)));
           if(row.actions.includes("move")){
             for(const destination of all.filter(e=>candidates.includes(e.topic.id)&&store.topics.canReadTopicContent(e.topic.id,auth)))
               moveNames.set(destination.topic.id,destination.topic.title);
@@ -197,6 +206,11 @@ export function listTopicActivity(
             if(!row.moveTargets.length)row.actions=row.actions.filter(a=>a!=="move");
           }
           if(!row.actions.includes("move"))delete row.moveTargets;
+          if(row.branches)for(const b of row.branches){
+            b.actions=b.actions.filter(a=>row.actions.includes(a));
+            if(!b.actions.some(a=>["approve","reject","answer"].includes(a)))delete b.decision;
+          }
+          if(!row.actions.includes("stop"))delete row.stopAllToken;
           if(!row.actions.length){delete row.decision;delete row.ownerReview;delete row.ownerReviewHold;}
           if(row.reviewRecovery&&!row.actions.includes("retry_review"))delete row.reviewRecovery.token;
         }
@@ -228,10 +242,11 @@ export async function actOnTopicItem(
     actionKey: command.action,
     auth,
   };
+  const prior=command.action==="revise"?store.topics.findActionForSource(auth.scopeId,base.sourceKey,"revise",auth):undefined;
   if(allowSidebar){
     const target=listTopicActivity(store,service,command.threadId,{topicId:command.topicId,itemId:command.itemId})
       .topics.find(t=>t.id===command.topicId)?.items[0];
-    if(!target?.actions.includes(command.action)||
+    if(!target||(!prior&&!target.actions.includes(command.action))||
       (command.action==="move"&&!target.moveTargets?.includes(command.targetTopicId!)))
       throw Error("事项状态已改变，请查看最新进度。");
   }
@@ -264,7 +279,11 @@ export async function actOnTopicItem(
     return;
   }
   const runtime = service.getDesktopWorkItemControls(command.threadId, command.topicId, command.itemId,allowSidebar);
-  if (!runtime.actions.includes(command.action)) throw new Error("事项状态已改变，请查看最新进度。");
+  if (!prior&&!runtime.actions.includes(command.action)) {
+    const item=command.action==="revise"?store.topics.getCurrentWorkItem(command.itemId,auth):undefined;
+    if(item&&item.specRevision!==command.expectedSpecRevision)throw Error("事项目标已更新，请刷新。");
+    throw new Error("事项状态已改变，请查看最新进度。");
+  }
   if(command.action==="review"&&(!runtime.ownerReview||runtime.ownerReview.token!==command.decisionToken))
     throw new Error("没有原用户验收请求或验收内容已改变。");
   if(command.action==="waive_review"&&(!runtime.ownerReviewHold||runtime.ownerReviewHold.token!==command.decisionToken))
@@ -273,7 +292,9 @@ export async function actOnTopicItem(
     throw Error("原验收或事项目标已变化。");
   if (
     ["approve", "reject", "answer"].includes(command.action) &&
-    runtime.decision?.token !== command.decisionToken
+    !(runtime.branches?.some(b=>b.actions.includes(command.action)&&b.decision?.token===command.decisionToken&&
+      (!command.branchToken||b.token===command.branchToken))||
+      !runtime.branches?.length&&runtime.decision?.token===command.decisionToken)
   )
     throw new Error("原问题或审批已失效。");
   await service.controlWorkItem(command,allowSidebar);
@@ -284,11 +305,12 @@ export async function actOnTopicItem(
 export async function reviseBoundProjectGoal(
   store: OperatorStore,
   service: ActivityRuntime & {
-    getDesktopProjectTopicBinding(projectThreadId: string):
+    getDesktopProjectTopicBinding(projectThreadId: string,replayCommandId?:string):
       | {
           threadId: string;
           topicId: string;
           itemId: string;
+          branchToken?: string;
           view: BoundProjectGoal;
         }
       | undefined;
@@ -298,7 +320,7 @@ export async function reviseBoundProjectGoal(
 ) {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw Error("请核对事项内容。");
   const request = input as Record<string, unknown>;
-  const current = service.getDesktopProjectTopicBinding(projectThreadId);
+  const current = service.getDesktopProjectTopicBinding(projectThreadId,typeof request.commandId==="string"?request.commandId:undefined);
   if (!current || current.view.bindingKey !== request.bindingKey) throw Error("事项关联已改变，请重新打开。");
   const { threadId, topicId, itemId } = current;
   await actOnTopicItem(store, service, {
@@ -306,6 +328,7 @@ export async function reviseBoundProjectGoal(
     topicId,
     itemId,
     action: "revise",
+    ...(current.branchToken?{branchToken:current.branchToken}:{}),
     text: request.text,
     expectedRevision: request.expectedRevision,
     expectedSpecRevision: request.expectedSpecRevision,

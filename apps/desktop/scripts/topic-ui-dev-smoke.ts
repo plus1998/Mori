@@ -96,6 +96,7 @@ async function seedCards() {
   for(let i=1;i<=35;i++){
     const suffix=String(i).padStart(2,"0"),id="history-user-"+suffix,run="history-run-"+suffix;
     v2.sendMessage({principalId:"mori-assistant",conversationId:otherHistoryId,clientCommandId:id,messageId:id,turnId:run,text:"历史原请求 "+suffix});
+    state.state.sourceByMessage[id]="desktop";
     const at=new Date().toISOString();
     const event={conversationId:otherHistoryId,runId:run,turnId:run,occurredAt:at};
     v2.appendRuntime({...event,eventId:randomUUID(),type:"run.started",payload:{status:"running"}});
@@ -118,6 +119,7 @@ async function seedCards() {
     }
     await state.save();
   }
+  await state.save();
   convDb.close();
   const settings = state.state.settings;
   const version = createHash("sha256")
@@ -730,8 +732,8 @@ try {
     expect(await pendingComposer!.evaluate(e=>e.isConnected&&document.querySelector(".mori-composer-wrap")===e)).toBe(true);
     await fs.writeFile(path.join(root,"activity-pending-reconciliation.json"),JSON.stringify({reviewAccepted:true,memoryRejected:true,pendingRowsRemoved:true,anchorUnchanged:true,mainFeedAndComposerSameNodes:true},null,2));
     await sidebar.getByRole("button",{name:/周末出行/}).click({timeout:20000});
-    await expect(sidebar.getByText("关联会话",{exact:true})).toBeVisible();
-    await expect(sidebar.getByRole("button",{name:"春季行程计划",exact:true})).toBeVisible();
+    await expect(sidebar.getByText("暂无可打开的关联会话",{exact:true})).toBeVisible();
+    await expect(sidebar.getByRole("button",{name:"春季行程计划",exact:true})).toHaveCount(0);
     await expect(sidebar.getByText("事项进度",{exact:true})).toBeVisible();
     await expect(sidebar.getByText("执行中",{exact:true})).toBeVisible();
     await page.screenshot({path:path.join(root,"topic-sidebar-expanded.png")});

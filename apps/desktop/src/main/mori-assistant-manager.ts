@@ -1795,9 +1795,9 @@ export class MoriAssistantManager {
       const view=inst.service.desktopTopicSidebar(id===PERSONAL_ASSISTANT_ID?this.personalHost?.wechat.currentTopicPairingKey():undefined);
       const topic=view.topics.find(t=>t.id===topicId&&(!write||t.open));
       const row=topic?.items.find(i=>i.id===itemId);
-      const session=topic?.sessions.find(s=>s.threadId===threadId&&s.kind==="conversation"&&(!write||s.state==="current")&&
-        (!s.platform||s.platform==="desktop"));
-      if(!row||!session||!inst.service.getDesktopTopicAuthority(threadId,true,!write))throw Error("原事项授权已改变，请重新打开。");
+      const context=topic?.detailContext;
+      if(!row||context?.platform!=="desktop"||context.threadId!==threadId||(write&&context.state!=="current")||
+        !inst.service.getDesktopTopicAuthority(threadId,true,!write))throw Error("原事项授权已改变，请重新打开。");
       return {inst,threadId,topicId,itemId};
     };
     this.handle(M.sidebarTopicActivity,(id,threadId,topicId,itemId)=>{
