@@ -144,3 +144,23 @@ test("external Git, SDK, provider, runtime, prompt, protocol, and history detail
     expect(expectedIpcErrorKey(message)).toBeUndefined();
   }
 });
+
+
+test("known keyboard and display errors switch languages but opaque driver detail stays unchanged", () => {
+  const messages = [
+    "请先在设置 → 键盘快捷键中设置恢复屏幕亮度的快捷键。",
+    "另一窗口正在录制快捷键。",
+    "该全局快捷键已被其他应用占用，请更换其他组合键。",
+    "恢复屏幕亮度的快捷键已被其他应用占用，请更换其他组合键。",
+    "At least one display must remain enabled.",
+    "Per-display power control is not supported on this platform.",
+    "当前屏幕已处于最低亮度，无需重复调暗。",
+  ];
+  for (const message of messages) {
+    const key = expectedIpcErrorKey(message)!;
+    expect(key).toBeDefined();
+    expect(translateCatalog("en-US", key)).not.toMatch(/[\u3400-\u9fff]/);
+    expect(translateCatalog("zh-CN", key)).toMatch(/[\u3400-\u9fff]/);
+  }
+  expect(expectedIpcErrorKey("Display 0: external backlight error 17")).toBeUndefined();
+});

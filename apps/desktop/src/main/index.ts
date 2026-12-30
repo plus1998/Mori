@@ -3424,7 +3424,7 @@ async function createMainWindow(
         void dialog.showMessageBox(window, {
           type: "error",
           title: mainText("native.screenControlFailed"),
-          message: errorMessage(error),
+          message: errorMessage(localizeExpectedIpcError(error)),
         });
       });
       return;

@@ -5060,6 +5060,17 @@ export const i18nCatalogs = {
       "native.trayOpen": "打开 Mori",
       "native.trayQuit": "退出 Mori",
       "native.screenControlFailed": "屏幕控制失败",
+      "native.error.keyboardRestoreRequired": "请先在设置 → 键盘快捷键中设置恢复屏幕亮度的快捷键。",
+      "native.error.keyboardRestoreConflictCleared": "恢复屏幕亮度的快捷键冲突，已清空，请在键盘快捷键设置中更换。",
+      "native.error.keyboardRecordingBusy": "另一窗口正在录制快捷键。",
+      "native.error.keyboardRestoreBeforeClear": "请先恢复屏幕亮度，再清空恢复屏幕亮度的快捷键。",
+      "native.error.keyboardGlobalConflict": "该全局快捷键已被其他应用占用，请更换其他组合键。",
+      "native.error.keyboardRestoreConflict": "恢复屏幕亮度的快捷键已被其他应用占用，请更换其他组合键。",
+      "native.error.displayUnsupported": "此平台不支持单独控制显示器电源。",
+      "native.error.displayKeepOne": "至少保留一台显示器处于启用状态。",
+      "native.error.displayRestoreFirst": "请重新连接显示器，先完成亮度恢复。",
+      "native.error.displayNoDimming": "没有显示器支持背光控制或软件调暗。",
+      "native.error.displayAlreadyDim": "当前屏幕已处于最低亮度，无需重复调暗。",
       "native.startupFailed": "Mori 启动失败",
       "native.startupLog": "详细日志：{{path}}",
       "native.scheduleReminder": "Mori 定时提醒",
@@ -10396,6 +10407,17 @@ export const i18nCatalogs = {
       "native.trayOpen": "Open Mori",
       "native.trayQuit": "Quit Mori",
       "native.screenControlFailed": "Screen control failed",
+      "native.error.keyboardRestoreRequired": "Set a shortcut to restore screen brightness under Settings → Keyboard shortcuts first.",
+      "native.error.keyboardRestoreConflictCleared": "The screen-brightness restore shortcut conflicted and was cleared. Choose a replacement in Keyboard shortcuts.",
+      "native.error.keyboardRecordingBusy": "Another window is already recording a shortcut.",
+      "native.error.keyboardRestoreBeforeClear": "Restore screen brightness before clearing its restore shortcut.",
+      "native.error.keyboardGlobalConflict": "Another application uses this global shortcut. Choose a different combination.",
+      "native.error.keyboardRestoreConflict": "Another application uses the screen-brightness restore shortcut. Choose a different combination.",
+      "native.error.displayUnsupported": "Per-display power control is not supported on this platform.",
+      "native.error.displayKeepOne": "At least one display must remain enabled.",
+      "native.error.displayRestoreFirst": "Reconnect displays to finish restoring brightness first.",
+      "native.error.displayNoDimming": "No display supports backlight control or software dimming.",
+      "native.error.displayAlreadyDim": "The screen is already at minimum brightness.",
       "native.startupFailed": "Mori failed to start",
       "native.startupLog": "Diagnostic log: {{path}}",
       "native.scheduleReminder": "Mori scheduled reminder",
@@ -10627,6 +10649,17 @@ const INVALID_IMPORT_MESSAGES = new Set([
 ]);
 
 export function expectedIpcErrorKey(message: string): I18nKey | undefined {
+  if (message === "请先在设置 → 键盘快捷键中设置恢复屏幕亮度的快捷键。") return "native.error.keyboardRestoreRequired";
+  if (message === "恢复屏幕亮度的快捷键冲突，已清空，请在键盘快捷键设置中更换。") return "native.error.keyboardRestoreConflictCleared";
+  if (message === "另一窗口正在录制快捷键。") return "native.error.keyboardRecordingBusy";
+  if (message === "请先恢复屏幕亮度，再清空恢复屏幕亮度的快捷键。") return "native.error.keyboardRestoreBeforeClear";
+  if (message === "该全局快捷键已被其他应用占用，请更换其他组合键。") return "native.error.keyboardGlobalConflict";
+  if (message === "恢复屏幕亮度的快捷键已被其他应用占用，请更换其他组合键。") return "native.error.keyboardRestoreConflict";
+  if (message === "Per-display power control is not supported on this platform.") return "native.error.displayUnsupported";
+  if (message === "At least one display must remain enabled.") return "native.error.displayKeepOne";
+  if (message === "Reconnect displays to finish restoring brightness first.") return "native.error.displayRestoreFirst";
+  if (message === "No display supports backlight control or software dimming.") return "native.error.displayNoDimming";
+  if (message === "当前屏幕已处于最低亮度，无需重复调暗。") return "native.error.displayAlreadyDim";
   // Accept the new UI term without breaking persisted/older IPC messages.
   if (message.startsWith("SubAgents 模板") || message.startsWith("内置 SubAgents 模板")) {
     message = message.replace("SubAgents ", "子代理").replace("内置 子代理", "内置子代理");
