@@ -751,6 +751,7 @@ export class MoriAssistantManager {
             authority?:TopicAuthority;
             subscriptionId?:string;
             subscriptionIds?:string[];
+            legacyPersonalReminderId?:string;
             entries: typeof items;
           }
         >();
@@ -761,6 +762,7 @@ export class MoriAssistantManager {
           let ch=entry.item.notifyChannel??"desktop";
           let feishu=ch==="feishu"?entry.item.notifyTarget?.feishu:undefined;
           let authority:TopicAuthority|undefined, subscriptionId:string|undefined,subscriptionIds:string[]|undefined;
+          let legacyPersonalReminderId:string|undefined;
           if(entry.item.topicId){
             const store=operator.store.topics as typeof operator.store.topics & {candidateReplySubscriptions?:(itemId:string)=>TopicReplySubscription[]};
             const candidates=store.candidateReplySubscriptions?.(entry.item.id)??[];
@@ -787,6 +789,10 @@ export class MoriAssistantManager {
               }else continue;
               authority=auth;subscriptionId=candidate.id;break;
             }
+            if(!authority&&profile.kind==="personal"&&ch==="wechat"&&store.legacyPersonalReminderOrigin(entry.item.id)){
+              authority=service.legacyPersonalReminderAuthority(entry.item.id);
+              if(authority)legacyPersonalReminderId=entry.item.id;
+            }
             if(!authority){noteBlocked(entry.item,"原通知订阅缺少当前有效的自主巡检授权，保留事项待核对。");continue;}
             try{
               const facts=store.readExecutionFacts(entry.item.id,entry.item.topicId,authority);
@@ -798,7 +804,8 @@ export class MoriAssistantManager {
           const key=entry.item.id;
           if(ch==="feishu"&&!feishu){this.deps.reportError?.(new Error("到期事项原飞书目标未知，未改发桌面"));continue;}
           groups.set(key,{channel:ch,...(feishu?{feishu}:{}),...(authority?{authority}:{}),
-            ...(subscriptionId?{subscriptionId}:{}),...(subscriptionIds?.length?{subscriptionIds}:{}),entries:[entry]});
+            ...(subscriptionId?{subscriptionId}:{}),...(subscriptionIds?.length?{subscriptionIds}:{}),
+            ...(legacyPersonalReminderId?{legacyPersonalReminderId}:{}),entries:[entry]});
         }
 
         const replies: string[] = [];
@@ -824,6 +831,7 @@ export class MoriAssistantManager {
           const prompt = buildWorkTrackerFollowUpPrompt(group.entries, trigger, {
             channel: group.channel,
             ...(group.feishu ? { feishu: group.feishu } : {}),
+            ...(group.legacyPersonalReminderId?{legacyPersonalReminder:true}:{}),
           });
 
           if (group.channel === "feishu" && group.feishu) {
@@ -914,9 +922,14 @@ export class MoriAssistantManager {
               }
               if(item.topicId&&!targetThreadId)throw Error("原话题缺少可信本体会话，未使用当前选中的对话。");
               const options={displayBody,sourceKey:occurrenceKey,...(item.topicId?{topicId:item.topicId}:{}),
-                ...(group.authority?{topicAuthority:group.authority}:{}),...(targetThreadId?{targetThreadId}:{})};
+                ...(group.authority?{topicAuthority:group.authority}:{}),...(targetThreadId?{targetThreadId}:{}),
+                ...(group.legacyPersonalReminderId?{legacyPersonalReminderId:group.legacyPersonalReminderId}:{})};
               attemptedItemIds.push(item.id);
-              await service.send(prompt,group.channel,commandId,[],options);
+              // The owner is verified locally; we do not invent a historical
+              // WeChat recipient, use the selected chat, or emit a substitute
+              // notification. The Agent records the missed delivery and next
+              // real owner-specified period in the original item.
+              await service.send(prompt,group.legacyPersonalReminderId?"schedule":group.channel,commandId,[],options);
             }
             catch(error){
               const notice=formatFeishuFollowUpFailureNotice(item.title,error);
@@ -2225,6 +2238,7 @@ function buildWorkTrackerFollowUpPrompt(
   delivery: {
     channel: "desktop" | "wechat" | "feishu";
     feishu?: NonNullable<NonNullable<AssistantWorkItemRecord["notifyTarget"]>["feishu"]>;
+    legacyPersonalReminder?:boolean;
   },
 ): string {
   const now = new Date().toISOString();
@@ -2233,7 +2247,9 @@ function buildWorkTrackerFollowUpPrompt(
       ? `[助理跟进清单 · 主人手动触发跟进] 当前时间：${now}`
       : `[助理跟进清单 · 到期主动巡检] 当前时间：${now}`;
   const deliveryRule =
-    delivery.channel === "feishu" && delivery.feishu
+    delivery.legacyPersonalReminder
+      ? "4. 这是原个人桌面主人建立的历史微信周期提醒；原微信接收身份未被旧版本持久记录，当前不能验证送达地址。不要发微信、补发错过的通知或改发其他渠道。用真实事项进展明确记录本次无法送达；根据原目标、原时区和周期更新下一次未来提醒。保留原提醒目的和渠道，等待主人重新确认原微信连接。"
+      : delivery.channel === "feishu" && delivery.feishu
       ? `4. 回传渠道（必读）：本批事项来自飞书（${JSON.stringify(delivery.feishu)}）。仅对需要通知的事项通过现有助理回复工具发送（程序以统一 Outbox 和真实回执送达）发回原飞书会话（channelId="${delivery.feishu.channelId}"、chatId="${delivery.feishu.chatId}"、chatType="${delivery.feishu.chatType}"${delivery.feishu.chatType === "group" && delivery.feishu.mentionPlatformUserId ? `，群聊中通过 mentions=[{"platformUserId":"${delivery.feishu.mentionPlatformUserId}"}] 提醒发起人` : ""}${delivery.feishu.replyInThread && delivery.feishu.replyToMessageId ? `、replyToMessageId="${delivery.feishu.replyToMessageId}"、replyInThread=true` : "，勿新建话题"}），不要只在桌面端输出！`
       : delivery.channel === "wechat"
         ? "4. 回传渠道（必读）：本批事项来自微信。仅对需要通知的事项通过 mori_send_wechat 将结果发回微信，不要只在桌面端输出！"

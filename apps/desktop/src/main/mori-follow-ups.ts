@@ -28,7 +28,8 @@ function collect(service:MoriAssistantService,operator:OperatorHost,pairedWechat
   for(const t of view.topics){
     const contexts=sessions.filter(s=>topics.topicSessionByThread(s.threadId)?.topicId===t.id);
     const session=contexts.find(s=>s.state==="current")??contexts[0];
-    const auth=(session&&service.followUpAuthority(session.threadId,pairedWechat))??auths.find(a=>topics.canReadTopicContent(t.id,a));
+    const auth=(session&&service.followUpAuthority(session.threadId,pairedWechat))??auths.find(a=>topics.canReadTopicContent(t.id,a))??
+      t.items.map(i=>service.legacyPersonalReminderAuthority(i.id)).find(a=>a&&topics.canReadTopicContent(t.id,a));
     if(!auth||!topics.canReadTopicContent(t.id,auth))continue;
     const scope=topics.getScope(auth.scopeId);
     if(!scope||!["desktop","feishu","wechat"].includes(scope.platform))continue;
@@ -40,13 +41,16 @@ function collect(service:MoriAssistantService,operator:OperatorHost,pairedWechat
       // Ordinary tasks are not follow-ups. Durable scheduling/inspection evidence
       // also preserves entries after their next follow-up is cancelled/completed.
       if(!item.nextFollowUpAt&&!item.lastFollowUpAt&&!topics.hasFollowUpHistory(item.id,t.id,auth))continue;
+      const legacyWechat=!!topics.legacyPersonalReminderOrigin(item.id);
       const closed=isClosed(item)||projected.stage==="done"||projected.stage==="historical";
       const ongoing=!closed&&!!item.nextFollowUpAt;
-      const editable=platform==="desktop"&&t.open&&!!session&&session.state==="current"&&
-        !!service.getDesktopTopicAuthority(session.threadId,true)&&projected.stage!=="historical";
+      const editable=platform==="desktop"&&t.open&&projected.stage!=="historical"&&
+        (legacyWechat?!!service.legacyPersonalReminderAuthority(item.id):
+          !!session&&session.state==="current"&&!!service.getDesktopTopicAuthority(session.threadId,true));
       const active=ongoing&&["running","stopping","decision","review","user_review","reconcile"].includes(projected.stage);
-      result.push({auth,source:item,row:{kind:"topic",id:item.id,title:trim(item.title,"跟进事项"),sourceTitle:trim(t.title,"原话题"),platform,
-        stage:projected.stage,status:topicStatus(projected.stage,ongoing,closed,item.nextFollowUpAt),
+      result.push({auth,source:item,row:{kind:"topic",id:item.id,title:trim(item.title,"跟进事项"),sourceTitle:trim(t.title,"原话题"),platform:legacyWechat?"wechat":platform,
+        stage:projected.stage,status:topicStatus(projected.stage,ongoing,closed,item.nextFollowUpAt)+
+          (legacyWechat&&!closed?" · 原微信接收身份待核对":""),
         group:active?"active":ongoing?"waiting":"history",revision:item.revision,specRevision:item.specRevision,
         ...(item.nextFollowUpAt?{nextAt:item.nextFollowUpAt}:{}),...(item.lastFollowUpAt?{lastAt:item.lastFollowUpAt}:{}),
         ...(item.latestLogSummary?{summary:trim(item.latestLogSummary)}:{}),objective:trim(item.objective),

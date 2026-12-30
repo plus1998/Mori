@@ -361,6 +361,42 @@ export class MoriTopicStore {
       stamp(),
     );
   }
+  /** Pre-Topic standalone private reminders have no execution thread. Their
+   * original creation receipt can independently prove the desktop owner;
+   * it cannot prove an external recipient. Keep the original record/route. */
+  legacyPersonalReminderCandidates():Array<{id:string;createdAt:string}> {
+    return this.rows(`SELECT w.id,w.created_at FROM assistant_work_items w
+      JOIN assistant_topic_migration_map m ON m.legacy_kind='work_item' AND m.legacy_id=w.id
+      WHERE m.disposition='quarantined' AND w.topic_id IS NULL AND w.parent_id IS NULL
+        AND w.visibility_scope='owner_only' AND w.follow_up_policy='remind_owner'
+        AND w.notify_channel='wechat' AND (w.notify_target_json IS NULL OR w.notify_target_json='{}')
+        AND w.status NOT IN ('done','cancelled') AND w.next_follow_up_at IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM assistant_work_items child WHERE child.parent_id=w.id)
+        AND NOT EXISTS(SELECT 1 FROM assistant_executions e WHERE e.item_id=w.id)`)
+      .map(r=>({id:r.id,createdAt:r.created_at}));
+  }
+  recoverLegacyPersonalReminder(id:string,createdAt:string,originalThreadId:string,auth:TopicAuthority):void {
+    this.transaction(()=>{
+      const scope=this.getScope(auth.scopeId);
+      assert(auth.isOwner&&scope?.platform==='desktop'&&scope.chatType==='local'&&scope.threadKey===originalThreadId,
+        "原个人提醒桌面授权待核对");
+      this.verify(auth,auth.scopeId);
+      if(this.legacyPersonalReminderOrigin(id))return;
+      assert(this.legacyPersonalReminderCandidates().some(r=>r.id===id&&r.createdAt===createdAt),"原个人提醒已改变");
+      const r=this.row("SELECT title FROM assistant_work_items WHERE id=?",id);
+      assert(r,"原个人提醒不存在");
+      const topic=this.createTopic({scopeId:auth.scopeId,auth,title:r.title});
+      this.bindWorkItem({topicId:topic.id,itemId:id,auth});
+      // The v1 quarantine remains historical evidence. The supplementary
+      // mapping grants only local owner scheduling, never WeChat delivery.
+      this.recordLegacyMapping("personal_owner_reminder",id,originalThreadId,"desktop_verified_wechat_unresolved");
+    });
+  }
+  legacyPersonalReminderOrigin(id:string):string|undefined {
+    const m=this.legacyMapping("personal_owner_reminder",id);
+    return m?.disposition==="desktop_verified_wechat_unresolved"?m.mappedId:undefined;
+  }
+
   /** Startup marker is written only after all mappings have committed. Failed runs roll back fully. */
   hasCompletedLegacyMigration(): boolean {
     return Boolean(this.row("SELECT 1 FROM assistant_topic_migration_runs WHERE version=1"));

@@ -2278,3 +2278,82 @@ test("P1 owner pending IPC retains manual review after same-scope move and exact
     expect(service.store.state.currentThreadId).toBe(threadId);
   }finally{await manager.close();fs.rmSync(dir,{recursive:true,force:true});}
 },20000);
+
+test("cold startup restores only proved original personal owner reminders and keeps unavailable WeChat routing",async()=>{
+  const dir=makeTempDir("legacy-personal-reminder-"),handles=new Map<string,MockFeishuAdapterHandle>();
+  let host=createTestManager(dir,handles,{});
+  const ids:string[]=[];
+  try{
+    await host.manager.initialize();
+    const inst=host.manager.requireInstance(PERSONAL_ASSISTANT_ID),service=inst.service,store=inst.operator.store;
+    Object.assign(service.settings,{enabled:true});await service.store.save();
+    // Reproduce a pre-Topic body: exact command receipt, completed legacy
+    // tracker tool output, source identity, and old work rows with no execution.
+    const original=await service["acceptMessage"]("主人要求每日按时微信充电提醒","desktop","legacy-reminder-owner",undefined,[]);
+    const v2=host.conversations.conversationV2(),runId="mori-run-legacy-reminder-owner";
+    const append=(type:Parameters<typeof v2.appendRuntime>[0]["type"],payload:Record<string,unknown>,extra:Record<string,unknown>={})=>
+      v2.appendRuntime({conversationId:original.threadId,eventId:crypto.randomUUID(),occurredAt:new Date().toISOString(),turnId:runId,runId,type,payload,...extra});
+    append("message.finalized",{status:"final"},{messageId:"mori-user-legacy-reminder-owner"});
+    append("run.started",{status:"running"});
+    for(const hour of [15,17]){
+      const args={title:hour===15?"每天15点手表充电":"每天17点手机充电",objective:`每日 ${hour}:00 +08:00 微信提醒，保留周期`,
+        nextFollowUpAt:`2026-12-29T${hour}:00:00+08:00`,notifyChannel:"wechat",followUpPolicy:"remind_owner",
+        visibilityScope:"owner_only",initialNote:"主人明确要求微信提醒"};
+      const callId="create-"+hour;
+      append("tool.started",{name:"mori_work_upsert",input:args},{toolCallId:callId});
+      const output=await inst.operator.executeMoriWorkTool("mori_work_upsert",args,{channel:"desktop"}) as {saved:boolean;item:import("../src/shared/im-operator").AssistantWorkItemRecord};
+      append("tool.completed",{name:"mori_work_upsert",output},{toolCallId:callId});
+      ids.push(output.item.id);
+    }
+    append("run.completed",{status:"completed"});
+    const unknown=store.saveWorkItem({title:"未知来源的微信提醒",objective:"不可猜权",nextFollowUpAt:"2026-12-29T15:00:00+08:00",notifyChannel:"wechat",followUpPolicy:"remind_owner",visibilityScope:"owner_only"});
+    const foreign=store.saveWorkItem({title:"其他人的提醒",objective:"不可扩权",nextFollowUpAt:"2026-12-29T17:00:00+08:00",notifyChannel:"wechat",followUpPolicy:"remind_owner",visibilityScope:"external_safe"});
+    // Model v1: all standalone legacy reminders had no execution link.
+    store.topics.applyLegacyMetadata({sessions:service.store.state.sessions},"owner",id=>service.resolveDesktopTopicAuthorityForMigration(id));
+    expect([...ids,unknown.id,foreign.id].map(id=>store.topics.legacyMapping("work_item",id)?.disposition)).toEqual(["quarantined","quarantined","quarantined","quarantined"]);
+    const before=ids.map(id=>store.getWorkItem(id)!);
+    await service.store.save();
+    await host.manager.close();
+    host=createTestManager(dir,handles,{});
+    await host.manager.initialize();
+    const restored=host.manager.requireInstance(PERSONAL_ASSISTANT_ID),rs=restored.operator.store;
+    for(const [index,id] of ids.entries()){
+      const item=rs.getWorkItem(id)!;
+      expect(item.topicId).toBeTruthy();
+      expect(item).toMatchObject({id,notifyChannel:"wechat",nextFollowUpAt:before[index]!.nextFollowUpAt,objective:before[index]!.objective,
+        createdAt:before[index]!.createdAt,logCount:before[index]!.logCount,visibilityScope:"owner_only",followUpPolicy:"remind_owner"});
+      expect(rs.topics.legacyPersonalReminderOrigin(id)).toBe(original.threadId);
+    }
+    expect(rs.getWorkItem(unknown.id)?.topicId).toBeUndefined();
+    expect(rs.getWorkItem(foreign.id)?.topicId).toBeUndefined();
+    const {listMoriFollowUps}=await import("../src/main/mori-follow-ups");
+    const rows=listMoriFollowUps(restored.service,restored.operator);
+    expect(rows.filter(r=>ids.includes(r.id)).map(r=>[r.platform,r.status.includes("原微信接收身份待核对")])).toEqual([["wechat",true],["wechat",true]]);
+    Object.assign(restored.service.settings,{enabled:true});
+    const calls:string[]=[];
+    restored.service.send=async(prompt,source,_command,_images,options)=>{
+      expect(source).toBe("schedule");expect(prompt).toContain("不要发微信、补发错过的通知或改发其他渠道");
+      const id=options?.legacyPersonalReminderId!,auth=options!.topicAuthority!,item=rs.topics.getCurrentWorkItem(id,auth)!;
+      expect(ids).toContain(id);
+      expect(options?.topicId).toBe(item.topicId);
+      expect(rs.topics.currentSession(item.topicId,auth)?.threadId).toBe(options?.targetThreadId);
+      calls.push(id);
+      const progress=rs.topics.recordWorkProgress({topicId:item.topicId,itemId:id,auth,expectedRevision:item.revision,expectedSpecRevision:item.specRevision,summary:"原微信接收身份待核对，未发送",sourceKey:_command,actionKey:"progress"});
+      const next=new Date(Date.now()+86400000);next.setUTCHours(id===ids[0]?7:9,0,0,0);
+      rs.topics.updateWorkFollowUp({topicId:item.topicId,itemId:id,auth,expectedRevision:progress.revision,expectedSpecRevision:item.specRevision,nextFollowUpAt:next.toISOString(),sourceKey:_command,actionKey:"next"});
+    };
+    const oldRows=ids.map(id=>({item:rs.getWorkItem(id)!,recentLogs:[]}));
+    const sweep=await restored.operator["deps"].runWorkTrackerFollowUp!({items:oldRows,trigger:"scheduled_scan"});
+    expect(sweep.attemptedItemIds).toEqual(ids);
+    expect(calls).toEqual(ids);
+    expect(ids.map(id=>rs.getWorkItem(id)?.nextFollowUpAt?.slice(11,16))).toEqual(["07:00","09:00"]);
+    await restored.operator["deps"].runWorkTrackerFollowUp!({items:oldRows,trigger:"scheduled_scan"});
+    expect(calls).toHaveLength(2); // exact same old versions cannot replay
+    const mappedIds=ids.map(id=>rs.getWorkItem(id)?.topicId);
+    await host.manager.close();
+    host=createTestManager(dir,handles,{});
+    await host.manager.initialize();
+    const final=host.manager.requireInstance(PERSONAL_ASSISTANT_ID);
+    expect(ids.map(id=>final.operator.store.getWorkItem(id)?.topicId)).toEqual(mappedIds);
+  }finally{await host.manager.close();fs.rmSync(dir,{recursive:true,force:true});}
+});

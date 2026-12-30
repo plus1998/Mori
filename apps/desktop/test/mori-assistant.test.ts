@@ -589,6 +589,21 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    const request=JSON.parse(text.slice('v3-quota-tool:'.length).split('\\n')[0]);
    callMcp(tasks,request.name,request.args,true).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.startsWith('legacy-personal-native-check:')){
+   (async()=>{
+     const input=JSON.parse(text.slice('legacy-personal-native-check:'.length).split('\\n')[0]);
+     let denied=false;
+     try{await callMcp(tasks,'mori_send_wechat',{text:'must not send'},false,true);}catch{denied=true;}
+     if(!denied)throw Error('Unverified WeChat delivery was exposed');
+     let wrong=false;
+     try{await callMcp(tasks,'mori_topic_schedule_item',{...input, itemId:'not-the-reminder',actionKey:'wrong'},false,true);}catch{wrong=true;}
+     if(!wrong)throw Error('Other item was accepted');
+     const p=await callMcp(tasks,'mori_topic_progress',{topicId:input.topicId,itemId:input.itemId,expectedRevision:input.expectedRevision,
+       expectedSpecRevision:input.expectedSpecRevision,summary:'原微信接收身份待核对，未发送',actionKey:'progress'},false,true);
+     await callMcp(tasks,'mori_topic_schedule_item',{...input,expectedRevision:p.revision,actionKey:'next'},false,true);
+     text='巡检未发送微信，原周期已保留。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
   else if(text.startsWith('mcp-tool:')||text.startsWith('activity-mcp-tool:')){
    const request=JSON.parse(text.slice(text.indexOf('mcp-tool:')+'mcp-tool:'.length).split('\\n')[0]);
    callMcp(browser?.enabled_tools.includes(request.name)?browser:mcp?.enabled_tools.includes(request.name)?mcp:computer?.enabled_tools.includes(request.name)?computer:scheduling?.enabled_tools.includes(request.name)?scheduling:models?.enabled_tools.includes(request.name)?models:tasks,request.name,request.args).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
@@ -7796,3 +7811,48 @@ test.each(["reply","explicit-silence"] as const)("v3 ordinary nonmention accepte
     expect(sent).toHaveLength(mode==="reply"?1:0);
   }finally{await f.close();}
 },30000);
+
+test("legacy personal reminder migrates actual native creation and a restricted native follow-up cannot send or alter another item",async()=>{
+  const root=await fs.realpath(await temp()),codec={isAvailable:()=>true,encrypt:(v:string)=>v,decrypt:(v:string)=>v};
+  let operator=new OperatorStore(path.join(root,"legacy-operator.sqlite"),codec,true);
+  let f=await fixture({auditRoot:root});
+  let notified=0;
+  try{
+    f.service.onWorkToolCall=async(name,args)=>{
+      if(name!=="mori_work_upsert")throw Error("unexpected old tool");
+      return {saved:true,item:operator.saveWorkItem(args as never)};
+    };
+    const args={title:"每日15点手表充电",objective:"每日15:00+08:00 微信提醒",
+      nextFollowUpAt:"2026-12-29T15:00:00+08:00",visibilityScope:"owner_only",notifyChannel:"wechat",followUpPolicy:"remind_owner"};
+    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_work_upsert",args}),"desktop","legacy-owner-origin");
+    const old=operator.listWorkItems({query:args.title})[0]!;
+    expect(old?.id).toBeTruthy();
+    const originalThreadId=f.service.store.state.currentThreadId!;
+    expect(f.conversations.conversationV2().legacyPersonalReminderCreation(old.id,old.createdAt)?.threadId).toBe(originalThreadId);
+    await f.service.close();f.db.close();operator.close();
+    operator=new OperatorStore(path.join(root,"legacy-operator.sqlite"),codec,true);
+    f=await fixture({auditRoot:root,auditBeforeInitialize:(service)=>{
+      service.topicStore=operator.topics;service.inbox=operator.inbox;
+      service.verifyTopicAuthority=()=>true;
+    }});
+    const item=operator.getWorkItem(old.id)!;
+    expect(item.topicId).toBeTruthy();expect(item.notifyChannel).toBe("wechat");
+    const auth=f.service.legacyPersonalReminderAuthority(item.id)!;
+    expect(auth).toBeTruthy();
+    const topicId=item.topicId!,threadId=await f.service.createScopedDesktopDecisionSession(auth,item.title,topicId);
+    f.service.canNotifyWechat=()=>true;
+    f.service.onWechatNotification=async()=>{notified++;};
+    // This real MCP/native service must reject the unverified recipient even
+    // when a connection claims to be ready, and confine the scheduled action.
+    const next=new Date(Date.now()+86400000);next.setUTCHours(7,0,0,0);
+    const prompt="legacy-personal-native-check:"+JSON.stringify({topicId,itemId:item.id,expectedRevision:item.revision,
+      expectedSpecRevision:item.specRevision,nextFollowUpAt:next.toISOString()});
+    await f.service.send(prompt,"schedule","work-followup-scheduled-legacy-native",[],{targetThreadId:threadId,topicId,
+      topicAuthority:auth,legacyPersonalReminderId:item.id});
+    expect(notified).toBe(0);
+    expect(operator.getWorkItem(item.id)?.nextFollowUpAt).toBe(next.toISOString());
+    expect(operator.getWorkItem(item.id)?.notifyChannel).toBe("wechat");
+    expect(f.service.getRunAnswerText("work-followup-scheduled-legacy-native")).toContain("原周期已保留");
+    expect(f.conversations.conversationV2().getRun(threadId,"mori-run-work-followup-scheduled-legacy-native")?.status).toBe("completed");
+  }finally{await f.service.close();f.db.close();operator.close();}
+},35000);

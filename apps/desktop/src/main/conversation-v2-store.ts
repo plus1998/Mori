@@ -7367,6 +7367,34 @@ export class ConversationV2Store {
       .run(turnId, conversationId, createdSeq, activeRunId ?? null, versionSeq);
   }
 
+  /** Exact original tracker creation receipt, not a textual match or a later
+   * item lookup. The caller still has to verify this assistant's owner input. */
+  legacyPersonalReminderCreation(itemId:string,createdAt:string):{threadId:string;runId:string}|undefined {
+    const created=Date.parse(createdAt);
+    if(!Number.isFinite(created))return;
+    const rows=this.db.prepare(`SELECT conversation_id,run_id,tool_call_id FROM conversation_tool_calls_v2
+      WHERE name='mori_work_upsert' AND status='completed' AND occurred_at BETWEEN ? AND ?
+      AND json_extract(output_json,'$.saved')=1 AND json_extract(output_json,'$.item.id')=?
+      AND json_extract(output_json,'$.item.createdAt')=?
+      AND coalesce(json_extract(input_json,'$.id'),'')=''
+      AND json_extract(input_json,'$.visibilityScope')='owner_only'
+      AND json_extract(input_json,'$.followUpPolicy')='remind_owner'
+      AND json_extract(input_json,'$.notifyChannel')='wechat'
+      AND json_extract(output_json,'$.item.visibilityScope')='owner_only'
+      AND json_extract(output_json,'$.item.followUpPolicy')='remind_owner'
+      AND json_extract(output_json,'$.item.notifyChannel')='wechat'
+      AND coalesce(json_extract(output_json,'$.item.notifyTarget'),'{}')='{}'`)
+      .all(new Date(created-300000).toISOString(),new Date(created+300000).toISOString(),itemId,createdAt) as
+      {conversation_id:string;run_id:string;tool_call_id:string}[];
+    if(rows.length!==1)return;
+    const r=rows[0]!,run=this.getRun(r.conversation_id,r.run_id);
+    if(run?.status!=='completed'||!r.run_id.startsWith('mori-run-'))return;
+    const message=this.getMessage(r.conversation_id,'mori-user-'+r.run_id.slice('mori-run-'.length));
+    if(!message||message.isDeleted||message.role!=='user'||message.turnId!==r.run_id||
+      !this.hasVerifiedMoriBodyReceipt(message))return;
+    return {threadId:r.conversation_id,runId:r.run_id};
+  }
+
   /** Read one tool summary for migration-time reconciliation and internal projection checks. */
   getTool(conversationId: string, toolCallId: string): ConversationToolCall {
     const row = this.db

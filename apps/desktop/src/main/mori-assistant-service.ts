@@ -556,6 +556,8 @@ interface AssistantSendOptions {
   /** Internal Bus-authorized result only; can restore an exact V2 queued user row before any native run started. */
   resultWake?: boolean;
   mainReviewWake?: TopicMainReviewWake;
+  /** Exact host-only migrated private reminder; original external recipient is unresolved. */
+  legacyPersonalReminderId?:string;
   displayBody?: string;
   imMeta?: MoriAssistantImMessageMeta;
   knowledgeRefs?: string[];
@@ -569,6 +571,7 @@ interface AssistantQueuedTurn {
   durableQueue?:BodyQueueRow;
   displayBody?:string;
   mainReviewWake?: TopicMainReviewWake;
+  legacyPersonalReminderId?:string;
   knowledgeRefs?: string[];
   authority?: TopicAuthority;
   sourceKey?: string;
@@ -710,6 +713,7 @@ class AssistantRuntimeLane {
   scopeDecisionKey: string|undefined;
   freshScopeDecision=false;
   mainReviewWake:TopicMainReviewWake|undefined;
+  legacyPersonalReminderId:string|undefined;
   queuedBodyCommand:BodyQueueCommand|undefined;
   toolSerial:Promise<void>=Promise.resolve();
 }
@@ -1464,6 +1468,10 @@ export class MoriAssistantService {
         ...(this.store.state.imSessionByKey ? { imSessionByKey: this.store.state.imSessionByKey } : {}),
       }, OWNER_PRINCIPAL_ID, threadId => this.resolveDesktopTopicAuthorityForMigration(threadId));
     }
+    // v1 requires an execution-linked source; genuine standalone personal
+    // reminders have no execution. Recover their local owner from the exact
+    // original creation receipt, not from their title or notification text.
+    this.recoverLegacyPersonalReminders();
     // Migrate old UI selection once, then land on the same desktop input on
     // restart, without creating a thread or changing historical messages.
     if(this.topicStore){
@@ -2878,6 +2886,7 @@ export class MoriAssistantService {
       ...(inboxKey ? {inboxKey} : {}),
       ...(options?.topicId ? {topicId:options.topicId} : {}),
       ...(options?.mainReviewWake?{mainReviewWake:options.mainReviewWake}:{}),
+      ...(options?.legacyPersonalReminderId?{legacyPersonalReminderId:options.legacyPersonalReminderId}:{}),
       ...(options?.knowledgeRefs ? { knowledgeRefs: options.knowledgeRefs } : {}),
       id: commandId,
       threadId: accepted.threadId,
@@ -2936,6 +2945,14 @@ export class MoriAssistantService {
             threadId:item.threadId,commandId:item.id,runId:"mori-run-"+item.id,messageId:item.messageId,sourceKey:lane.sourceKey,
             ...(item.inboxKey?{inboxKey:item.inboxKey}:{}),processId:process.pid,processEpoch:TOPIC_LEASE_PROCESS_EPOCH}:undefined;
           lane.selectedTopicId = undefined;
+          lane.legacyPersonalReminderId=item.legacyPersonalReminderId;
+          if(item.legacyPersonalReminderId){
+            const auth=this.legacyPersonalReminderAuthority(item.legacyPersonalReminderId);
+            if(item.source!=="schedule"||!auth||!item.authority||
+              this.topicPermissionKey(auth)!==this.topicPermissionKey(item.authority)||
+              this.topicStore?.getCurrentWorkItem(item.legacyPersonalReminderId,auth)?.topicId!==item.topicId)
+              throw Error("原个人提醒授权已改变，未启动巡检。");
+          }
           if (item.authority) this.assertTopicAuthority(item.authority);
           if(item.durableQueue){
             const row=this.inbox!.readBodyQueue(item.durableQueue.inboxKey);
@@ -2990,6 +3007,7 @@ export class MoriAssistantService {
           if(lane.scopeDecisionKey){this.unknownScopeTurns.delete(lane.scopeDecisionKey);lane.scopeDecisionKey=undefined;}
           lane.topicAuthority = undefined;
           lane.mainReviewWake=undefined;
+          lane.legacyPersonalReminderId=undefined;
           lane.queuedBodyCommand=undefined;
           this.scheduleMainReviewDrain();
           lane.selectedTopicId = undefined;
@@ -4151,6 +4169,9 @@ export class MoriAssistantService {
     const catalog = this.topicStore && this.lane.topicAuthority
       ? [...this.toolCatalog, ...MORI_TOPIC_TOOLS] : this.toolCatalog;
     const baseTools = catalog.filter((tool) => {
+      if(this.lane.legacyPersonalReminderId)
+        return ["mori_topic_catalog","mori_topic_progress","mori_topic_schedule_item"].includes(tool.name);
+
       if (
         !this.topicStore && !this.settings.subtasksEnabled &&
         (tool.name === "mori_start_subtask" || tool.name === "mori_resume_subtask")
@@ -4926,6 +4947,30 @@ export class MoriAssistantService {
     await this.store.save();
     if(topicId)store.bindSession({topicId,threadId,auth});
     return threadId;
+  }
+
+  private recoverLegacyPersonalReminders():void {
+    if(this.assistantKind!=="personal"||!this.topicStore)return;
+    const store=this.topicStore,v2=this.deps.conversations.conversationV2();
+    for(const row of store.legacyPersonalReminderCandidates()){
+      try{
+        const proof=v2.legacyPersonalReminderCreation(row.id,row.createdAt);
+        if(!proof||!this.isPureDesktopConversation(proof.threadId)||
+          this.store.state.sourceByMessage["mori-user-"+proof.runId.slice("mori-run-".length)]!=="desktop")continue;
+        const auth=this.existingDesktopTopicAuthority(proof.threadId);
+        if(auth)store.recoverLegacyPersonalReminder(row.id,row.createdAt,proof.threadId,auth);
+      }catch{this.error="历史个人提醒的原授权待核对，未改变原记录。";}
+    }
+  }
+
+  /** Local owner scope for a recovered reminder, never permission to send to
+   * an unrecorded WeChat recipient. Revalidate before every native dispatch. */
+  legacyPersonalReminderAuthority(itemId:string):TopicAuthority|undefined {
+    if(this.assistantKind!=="personal")return;
+    const store=this.topicStore,origin=store?.legacyPersonalReminderOrigin(itemId);
+    if(!origin||!this.isPureDesktopConversation(origin))return;
+    const auth=this.existingDesktopTopicAuthority(origin);
+    if(auth&&store?.getCurrentWorkItem(itemId,auth))return auth;
   }
 
   resolveDesktopTopicAuthorityForMigration(threadId:string):TopicAuthority|undefined {
@@ -8470,6 +8515,18 @@ export class MoriAssistantService {
     const conversationId = this.activeThreadId;
     const runId = this.runId;
     if (!conversationId || !runId || this.stopped || this.closed) throw new Error("助手运行已结束。");
+    if(this.lane.legacyPersonalReminderId){
+      const id=this.lane.legacyPersonalReminderId,auth=this.legacyPersonalReminderAuthority(id);
+      const item=auth&&this.topicStore?.getCurrentWorkItem(id,auth);
+      if(!item||item.topicId!==this.lane.selectedTopicId)
+        throw Error("原个人提醒授权已改变。");
+      if(name!=="mori_topic_catalog"&&(!["mori_topic_progress","mori_topic_schedule_item"].includes(name)||
+        args.itemId!==id||args.topicId!==item.topicId))
+        throw Error("本次只核查原个人提醒；历史微信接收身份无法验证，不发送或改发其他渠道。");
+      if(name==="mori_topic_schedule_item"&&(typeof args.nextFollowUpAt!=="string"||
+        !Number.isFinite(Date.parse(args.nextFollowUpAt))||Date.parse(args.nextFollowUpAt)<=Date.now()))
+        throw Error("请保留原周期，按原时区推进到下一次未来提醒，不回放错过的通知。");
+    }
     if (this.activeSource === "task" && this.notifyingTasks.has(this.activeCommand))
       throw new Error("飞书任务汇报只需输出正文，由程序发回原会话，不可调用工具。");
     this.executedToolCount += 1;
