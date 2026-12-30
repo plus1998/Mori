@@ -249,7 +249,7 @@ interface WorkerToolContext {
 function startTaskTool(workAssistant: boolean): AssistantTool {
   return tool(
     "mori_start_task",
-    "涉及具体项目的开发、修改、测试或提交，使用此工具新建项目 Agent 工作会话并提交任务，返回 threadId 和当前状态。工作助理派发时，先选择授权话题；若已有相关事项，传内部 workItemId；否则自动建立事项。传稳定 actionKey；内部标识不要向用户显示。Agent 完成后需核实验收标准才能关闭事项。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。用户未指定时请省略 Harness、服务商、模型、账号和执行权限，由系统按项目固定配置或全局候选的额度和重置时间自动派发。Codex ChatGPT Login 可传 accountId；ACP Antigravity/Grok 可传 antigravityAccountId 或 grokAccountId；权限模式可显式传 bashReviewMode（allow_all=完全访问 / auto / always）。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
+    "涉及具体项目的开发、修改、测试或提交，使用此工具新建项目 Agent 工作会话并提交任务，返回 threadId 和当前状态。工作助理派发时，先选择授权话题；若已有相关事项，传内部 workItemId；否则自动建立事项。传稳定 actionKey；内部标识不要向用户显示。Agent 完成后需核实验收标准才能关闭事项。普通任务须提供 projectPath 和 prompt；执行待办时提供 todoId，使用原项目。用户未指定时请省略 Harness、服务商、模型、账号和执行权限，由系统按项目固定配置或全局候选的额度和重置时间自动派发。Codex ChatGPT Login 可传 accountId。ACP 必须使用真实原生 modelId，指定 Harness 时传 acpAgentId=antigravity 或 grok，而不是 providerId；用 mori_list_models 获取模型目录。Antigravity 思考强度独立传 antigravityThinkingLevel（例如 high），不能拼到模型 ID 或展示名中；指定账号可传 antigravityAccountId 或 grokAccountId，不指定则按现有派发推荐/预设选择；权限模式可显式传 bashReviewMode（allow_all=完全访问 / auto / always）。任务需要图片时传 wechatImageMessageId；可按用户请求设置 notifyWechat。",
     {
       ...(workAssistant ? {
         useWorktree: {
@@ -264,8 +264,10 @@ function startTaskTool(workAssistant: boolean): AssistantTool {
       prompt: text,
       wechatImageMessageId: text,
       coreKind: { type: "string", enum: ["claude", "codex", "pi", "acp"] },
-      modelId: { type: "string" },
-      providerId: { type: "string" },
+      acpAgentId: {type:"string",enum:["antigravity","grok"],description:"指定原生 ACP Harness，不能用 providerId 表示。"},
+      modelId: { type: "string", description:"真实目录的模型 ID，不是展示名，不拼接思考强度。" },
+      antigravityThinkingLevel: {type:"string",description:"Antigravity 选定模型支持的原生思考强度 value；需要精确 modelId，通过 mori_list_models 查询。"},
+      providerId: { type: "string",description:"仅普通 API 服务商的 ID；ACP Antigravity/Grok 不填。" },
       accountId: text,
       antigravityAccountId: text,
       grokAccountId: text,
@@ -367,7 +369,10 @@ export const MORI_ASSISTANT_TOOLS: AssistantTool[] = [
     },
     ["command"],
   ),
-  tool("mori_list_models", "读取 Mori 的模型和 Agent 预设配置。创建工作会话前按需读取。", {}),
+  tool("mori_list_models", "读取 Mori 的 API 模型与额度池内已登录 Antigravity 的真实 ACP 模型目录；模型 ID 与思考强度是不同参数。Antigravity 模型的思考强度仅对应目录的 inspectedModelId，指定 antigravityModelId 查询该模型的真实支持选项，按需可限定 antigravityAccountId。", {
+    antigravityModelId:{type:"string",description:"按实际 ACP 模型 ID 查询对应思考强度，不传展示名。"},
+    antigravityAccountId:{type:"string",description:"仅限额度池内该 Antigravity 账号，不填读取可用账号目录。"},
+  }),
   tool(
     "mori_list_threads",
     "列出最近工作会话，支持按 projectPath / status / query / limit 过滤，包含状态、更新时间、工作树模式与脱敏的当前失败原因；详细错误使用 mori_read_thread_errors。",
@@ -7249,7 +7254,42 @@ export class MoriAssistantService {
       }
       return this.runScopedProjectBash(cwd,command,args,callId,signal,env,worker);
     }
-    if (name === "mori_list_models") return this.deps.modelSettings();
+    if (name === "mori_list_models") {
+      const configured=this.deps.modelSettings();
+      const agy=this.deps.assistantAgy;
+      if(!agy?.modelCatalog||!agy.listAccounts)return configured;
+      const accountId=str("antigravityAccountId"),modelId=str("antigravityModelId")||undefined;
+      const api=configured&&typeof configured==="object"&&!Array.isArray(configured)?configured:{apiModels:configured};
+      let pool:ReadonlySet<string>;
+      try{pool=this.requireQuotaPoolIds("antigravity");}catch(error){
+        if(accountId||modelId)throw error;
+        return {...api,antigravityAccounts:[],antigravityCatalogError:error instanceof Error?error.message:String(error)};
+      }
+      if(accountId&&!pool.has(accountId))throw Error("指定 Antigravity 账号不在额度池中");
+      let accounts;
+      try{accounts=(await agy.listAccounts()).filter(a=>pool.has(a.accountId)&&a.connected&&a.loginGeneration&&(!accountId||a.accountId===accountId));}catch(error){
+        if(accountId||modelId)throw error;
+        return {...api,antigravityAccounts:[],antigravityCatalogError:redactThreadError(error instanceof Error?error.message:String(error)).message};
+      }
+      signal.throwIfAborted();
+      const catalogs=await Promise.all(accounts.map(async account=>{
+        const recipe={coreKind:"acp" as const,acpAgentId:"antigravity" as const,antigravityAccountId:account.accountId};
+        try{
+          const catalog=await agy.modelCatalog!(account.accountId,account.loginGeneration!,modelId);
+          if(modelId&&catalog.modelId!==modelId)throw Error("指定 ACP 模型未被实际选中");
+          const inspectedModelId=catalog.models.some(m=>m.id===catalog.modelId)?catalog.modelId:undefined;
+          // Keep native model rows flat, as with API models: this also
+          // preserves their IDs in recorded conversation tool receipts.
+          return {...recipe,inspectedModelId,thinkingLevels:inspectedModelId?catalog.thinkingLevels.map(level=>level.value):[],
+            ...(inspectedModelId?{currentThinkingLevel:catalog.currentThinkingLevel}:{}),models:catalog.models.map(m=>({...recipe,modelId:m.id,displayName:m.displayName,default:m.default===true}))};
+        }catch(error){return {...recipe,models:[],error:redactThreadError(error instanceof Error?error.message:String(error)).message};}
+      }));
+      signal.throwIfAborted();
+      const stillAllowed=this.requireQuotaPoolIds("antigravity");
+      const visible=catalogs.filter(a=>stillAllowed.has(a.antigravityAccountId));
+      return {...api,antigravityAccounts:visible.map(({models:_models,...account})=>account),antigravityModels:visible.flatMap(row=>row.models??[]),
+        ...(!visible.length?{antigravityCatalogError:"额度池中没有可用的已登录 Antigravity 账号"}:{})};
+    }
     if (name === "mori_list_threads") {
       const projectFilter = str("projectPath");
       const statusFilter = str("status");
@@ -7341,16 +7381,19 @@ export class MoriAssistantService {
       if (explicitCoreKind && !isCoreKind(explicitCoreKind)) throw new Error(`Unsupported Harness: ${explicitCoreKind}`);
       const explicit: Partial<OperatorDispatchCandidate> = {};
       if (isCoreKind(explicitCoreKind)) explicit.coreKind = explicitCoreKind;
-      for (const key of ["providerId", "modelId", "accountId", "antigravityAccountId", "grokAccountId"] as const) {
+      const acpAgentId=str("acpAgentId");
+      if(acpAgentId){if(acpAgentId!=="antigravity"&&acpAgentId!=="grok")throw Error("ACP Harness 无效");explicit.acpAgentId=acpAgentId;}
+      for (const key of ["providerId", "modelId", "accountId", "antigravityAccountId", "grokAccountId", "antigravityThinkingLevel"] as const) {
         if (str(key)) explicit[key] = str(key);
       }
       if (explicit.accountId) this.assertAccountInQuotaPool("codex", explicit.accountId);
       if (explicit.antigravityAccountId) this.assertAccountInQuotaPool("antigravity", explicit.antigravityAccountId);
       if (explicit.grokAccountId) this.assertAccountInQuotaPool("grok", explicit.grokAccountId);
+      if((explicit.acpAgentId||explicit.antigravityThinkingLevel)&&!this.resolveTaskDispatchDefaults)throw Error("指定 ACP 模型及强度需要可用的派发解析器");
       const dispatchDefaults = await this.resolveTaskDispatchDefaults?.(projectPath, explicit);
       const inferredExplicitCoreKind =
         explicit.coreKind ??
-        (explicit.antigravityAccountId || explicit.grokAccountId
+        (explicit.antigravityAccountId || explicit.grokAccountId || explicit.acpAgentId || explicit.antigravityThinkingLevel
           ? "acp"
           : explicit.accountId
             ? "codex"
@@ -7360,9 +7403,15 @@ export class MoriAssistantService {
       const dispatchReasoningEffort = !explicit.providerId && !explicit.modelId && !explicit.accountId
         ? dispatchDefaults?.reasoningEffort
         : undefined;
-      const dispatchAgyThinkingLevel = !explicit.modelId && !explicit.antigravityAccountId
-        ? dispatchDefaults?.antigravityThinkingLevel
-        : undefined;
+      const dispatchAgyThinkingLevel = dispatchDefaults?.antigravityThinkingLevel;
+      if(explicit.antigravityThinkingLevel&&(coreKind!=="acp"||!antigravityAccountId||dispatchAgyThinkingLevel!==explicit.antigravityThinkingLevel))
+        throw Error("派发解析未确认所选 Antigravity 模型的明确思考强度");
+      if((explicit.acpAgentId==="antigravity"&&!antigravityAccountId)||(explicit.acpAgentId==="grok"&&!grokAccountId))
+        throw Error("派发解析未满足明确指定的 ACP Harness");
+      if((explicit.acpAgentId||explicit.antigravityThinkingLevel)&&explicit.modelId&&dispatchDefaults?.modelId!==explicit.modelId)
+        throw Error("派发解析未满足明确指定的 ACP 模型");
+      if((explicit.acpAgentId||explicit.antigravityThinkingLevel)&&antigravityAccountId)this.assertAccountInQuotaPool("antigravity",antigravityAccountId);
+      if(explicit.acpAgentId==="grok"&&grokAccountId)this.assertAccountInQuotaPool("grok",grokAccountId);
 
       let config = this.deps.defaultRuntimeConfig(coreKind, projectPath);
       if (coreKind === "acp") {

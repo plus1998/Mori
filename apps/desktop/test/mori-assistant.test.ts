@@ -1,4 +1,6 @@
 import { selectDispatch } from "../src/main/operator-dispatch-selection";
+import { createDispatchProbe } from "../src/main/operator-dispatch-probe";
+import { selectRecommendedAccount } from "../src/main/recommended-account-resolver";
 import { OperatorStore } from "../src/main/operator-store";
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -596,6 +598,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    callMcp(computer?.enabled_tools.includes(request.name)?computer:tasks,request.name,request.args).catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
   else if(text.endsWith('SCHEDULE_WAIT'))return;
+  else if(text.startsWith('fixture-list-acp-models:'))send({id:'tool-request',method:'item/tool/call',params:{threadId:thread,callId:'call-'+turn,tool:'mori_list_models',arguments:JSON.parse(text.slice('fixture-list-acp-models:'.length).split('\\n')[0])}});
   else if(text==='tool')send({id:'tool-request',method:'item/tool/call',params:{threadId:thread,callId:'call-'+turn,tool:'mori_list_projects',arguments:{}}});
   else if(text==='ask-question')send({id:'tool-request',method:'item/tool/call',params:{threadId:thread,callId:'call-'+turn,tool:'mori_ask_user',arguments:{question:'请提供要记录的文字'}}});
   else if(text.startsWith('v3-ask:'))send({id:'tool-request',method:'item/tool/call',params:{threadId:thread,callId:'ask-'+epoch+'-'+turn,tool:'mori_ask_user',arguments:{question:JSON.parse(text.slice('v3-ask:'.length).split('\\n')[0])}}});
@@ -1279,6 +1282,44 @@ test("mori_start_task binds the selected cross-Harness candidate and shared perm
     expect(blocked.status).toBe("failed");
     expect(f.commands).toHaveLength(1);
   } finally { await f.service.close(); f.db.close(); }
+});
+
+test("actual assistant MCP lists authorized native Neon ID/High and forwards them through exact Task dispatch",async()=>{
+  const modelId="gemini-4-neon",other="gemini-helium",account="agy-in-pool";
+  const catalog=(selected:string)=>({modelId:selected,models:[{id:modelId,displayName:"Gemini Neon",default:true},{id:other,displayName:"Gemini Helium"}],thinkingLevels:selected===modelId?[{value:"high",label:"High"},{value:"xhigh",label:"Extra"}]:[{value:"low",label:"Low"}],currentThinkingLevel:selected===modelId?"high":"low"});
+  const lookup:Array<[string,string|undefined]>=[];
+  const f=await fixture({modelSettings:()=>({providers:[],models:[]}),quotaPools:()=>({codex:{ids:["codex"]},antigravity:{ids:[account,"disconnected"]},grok:{ids:[]}}),assistantAgy:{
+    validate:async()=>{},launch:async()=>{throw Error("fixture must not launch a real account");},
+    listAccounts:async()=>[{accountId:account,label:"pool",connected:true,loginGeneration:"gen"},{accountId:"outside",label:"outside",connected:true,loginGeneration:"gen"},{accountId:"disconnected",label:"offline",connected:false}],
+    modelCatalog:async(id,_generation,model)=>{lookup.push([id,model]);return catalog(model??other);},
+  }});
+  try{
+    const now=Date.now();
+    const quota={fetchedAt:now,windows:[{id:"weekly",name:"Weekly",group:"Gemini Models",window:"weekly" as const,remainingFraction:0.99,resetAt:now+7200000},{id:"short",name:"Five Hour",group:"Gemini Models",window:"5h" as const,remainingFraction:0.99,resetAt:now+3600000}]};
+    const probe=createDispatchProbe({defaults:()=>({}) as never,checkRoute:()=>{throw Error("unexpected API route");},codex:async()=>{throw Error("unexpected Codex");},agy:async()=>({catalog:catalog(other),quota}),agyModel:async(_id,model)=>catalog(model),grok:async()=>undefined,grokModels:async()=>[],defaultGrok:()=>undefined});
+    f.service.resolveTaskDispatchDefaults=(project,explicit)=>selectDispatch({coreKind:"codex",bashReviewMode:"always",dispatchMode:"recommended",recommendedAccounts:{providers:[{provider:"codex"},{provider:"antigravity",modelId,thinkingLevel:"high"}]}},project,undefined,probe,explicit,
+      policy=>selectRecommendedAccount(policy,{pools:{codex:{ids:["codex"]},antigravity:{ids:[account]},grok:{ids:[]}},listCodexAccountIds:()=>{throw Error("no model substitution");},codex:async()=>{throw Error("no model substitution");},listAntigravityAccounts:()=>[{id:account,generation:"gen"},{id:"outside",generation:"gen"}],agy:async(id,_gen,model)=>{lookup.push([id,model]);return {catalog:catalog(model??other),quota};},listGrokAccounts:()=>[],grok:async()=>undefined,grokModels:async()=>[]}));
+    const listModels=async(args:Record<string,unknown>)=>{
+      const commandId=randomUUID();await f.service.send("fixture-list-acp-models:"+JSON.stringify(args),"desktop",commandId);
+      const tools=f.conversations.conversationV2().toolsPage(f.service.store.state.currentThreadId!,`mori-run-${commandId}`).tools;
+      expect(tools).toHaveLength(1);expect(tools[0]?.name).toBe("mori_list_models");return tools[0]!;
+    };
+    const listing=await listModels({});
+    expect(listing.status).toBe("completed");
+    expect(listing.output).toMatchObject({antigravityAccounts:[{coreKind:"acp",acpAgentId:"antigravity",antigravityAccountId:account,inspectedModelId:other,thinkingLevels:["low"]}],antigravityModels:[{modelId,displayName:"Gemini Neon",antigravityAccountId:account},{modelId:other,antigravityAccountId:account}]});
+    const detailed=await listModels({antigravityModelId:modelId});
+    expect(detailed.output).toMatchObject({antigravityAccounts:[{inspectedModelId:modelId,thinkingLevels:["high","xhigh"]}]});
+    expect((await listModels({antigravityAccountId:"outside"})).status).toBe("failed");
+    const task={projectPath:"/test/project",prompt:"合成只读测试",coreKind:"acp",acpAgentId:"antigravity",modelId,antigravityThinkingLevel:"high"};
+    const invalid=await assistantTool(f,"mori_start_task",{...task,modelId:"gemini-neon-high",antigravityAccountId:account});
+    expect(invalid.status).toBe("failed");expect(f.commands).toHaveLength(0);
+    const started=await assistantTool(f,"mori_start_task",task);
+    expect(started.status).toBe("completed");
+    expect(started.output).toMatchObject({dispatch:{coreKind:"acp",modelId,antigravityAccountId:account,antigravityThinkingLevel:"high"}});
+    expect(f.conversations.getThread("work-1")).toMatchObject({coreKind:"acp",runtimeConfig:{antigravityAccountId:account,antigravityModelId:modelId,antigravityThinkingLevel:"high",bashReviewMode:"always"}});
+    expect(lookup).toEqual([[account,undefined],[account,modelId],[account,modelId]]);
+    expect(f.commands).toHaveLength(1);
+  }finally{await f.service.close();f.db.close();}
 });
 
 test("Mori binds a selected Codex account to a work session without changing the assistant login", async () => {
@@ -5652,6 +5693,26 @@ async function scopedWorkerFixture(options?:Parameters<typeof fixture>[0],setup?
   };
   return {...f,operator,auth,threadId,topic,bus,start,close:async()=>{await f.service.close();bus.dispose();operator.close();f.db.close();}};
 }
+
+test("v3 actual authorized Topic project dispatch retains exact ACP Neon High through the SessionBus native task",async()=>{
+  const project=await fs.realpath(await temp()),account="agy-scope",modelId="gemini-4-neon";
+  const now=Date.now(),quota={fetchedAt:now,windows:[{id:"weekly",name:"Weekly",group:"Gemini Models",window:"weekly" as const,remainingFraction:0.99,resetAt:now+7200000},{id:"short",name:"Five Hour",group:"Gemini Models",window:"5h" as const,remainingFraction:0.99,resetAt:now+3600000}]};
+  const catalog={modelId,models:[{id:modelId,displayName:"Gemini Neon"}],thinkingLevels:[{value:"high",label:"High"}]};
+  const f=await scopedWorkerFixture({realTaskMessages:true,quotaPools:()=>({codex:{ids:[]},antigravity:{ids:[account]},grok:{ids:[]}})},service=>{
+    service["deps"].desktopProjects=()=>[{path:project,name:"隔离测试项目"}];
+    service.resolveTaskDispatchDefaults=(workspace,explicit)=>selectDispatch({coreKind:"acp",bashReviewMode:"allow_all",antigravityAccountId:account,modelId},workspace,undefined,createDispatchProbe({defaults:()=>({}) as never,checkRoute:()=>{},codex:async()=>{throw Error("unexpected Codex");},agy:async()=>({quota,catalog}),grok:async()=>undefined,grokModels:async()=>[],defaultGrok:()=>undefined}),explicit);
+  });
+  try{
+    const item=f.operator.createTopicWorkItem({topicId:f.topic.id,title:"审查队列",objective:"合成只读审查",sourceKey:"neon-topic",actionKey:"item",auth:f.auth});
+    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_task",args:{projectPath:project,prompt:item.objective,workItemId:item.id,actionKey:"neon-task",useWorktree:false,coreKind:"acp",acpAgentId:"antigravity",antigravityAccountId:account,modelId,antigravityThinkingLevel:"high"}}),"desktop","neon-topic",[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
+    const native=f.service.store.state.taskIds.at(0)!;
+    expect(native).toBeDefined();
+    expect(f.conversations.getThread(native)).toMatchObject({coreKind:"acp",runtimeConfig:{antigravityAccountId:account,antigravityModelId:modelId,antigravityThinkingLevel:"high",bashReviewMode:"allow_all"}});
+    const start=f.commands.find(c=>c.channel==="thread:start");
+    expect(start?.args[0]).toMatchObject({workspacePath:project,developmentMode:"direct",coreKind:"acp",runtimeConfig:{antigravityModelId:modelId,antigravityThinkingLevel:"high"}});
+    expect(f.service.store.state.topicProjectExecutions?.[native]?.origin.topicWork?.itemId).toBe(item.id);
+  }finally{await f.close();}
+},35000);
 
 test("v3 scoped worker inherits approved Bash and file capabilities, not recursive task or cross-channel APIs",async()=>{
   const project=await fs.realpath(await temp());

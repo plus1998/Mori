@@ -12909,6 +12909,12 @@ async function registerIpcHandlers(): Promise<void> {
         return antigravityAccounts.runtime(accountId, route.env, loginGeneration, colleagueHome ? { colleagueHome } : { processPerSession: true });
       },
       accountLabel: (id) => antigravityAccounts.accountLabel(id),
+      modelCatalog: async (id, generation, modelId) => {
+        await antigravityAccounts.assertThreadReady(id,generation);
+        const catalog=await antigravityAccounts.listModels(id,modelId);
+        await antigravityAccounts.assertThreadReady(id,generation);
+        return catalog;
+      },
       listAccounts: async () =>
         (await antigravityAccounts.list()).map((acc) => ({
           accountId: acc.id,
@@ -13243,6 +13249,12 @@ async function registerIpcHandlers(): Promise<void> {
             ]);
             await antigravityAccounts.assertThreadReady(id, generation);
             return { quota, catalog };
+          },
+          agyModel: async (id, modelId) => {
+            const generation=await antigravityAccounts.assertReady(id);
+            const catalog=await antigravityAccounts.listModels(id,modelId);
+            await antigravityAccounts.assertThreadReady(id,generation);
+            return catalog;
           },
           defaultGrok: () => grokApiKeyStore.firstCredential()?.accountId,
           grok: async (id) => {

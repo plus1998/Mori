@@ -1,6 +1,6 @@
 import type { BashReviewMode } from "../shared/bash-review-ui";
 import {
-  dispatchCandidates,
+  dispatchCandidates, hasCompatibleDispatchAccount,
   type OperatorDispatchCandidate,
   type OperatorDispatchDefaults,
   type ProjectProfileRecord,
@@ -71,11 +71,30 @@ export async function selectDispatch(
     const picked = await resolveRecommended(effectiveRecommended);
     return recommendedToDispatchSelection(picked, bashReviewMode);
   }
+  // An explicit native ACP provider/model request narrows the existing
+  // recommended route, instead of dropping its quota-based account selection
+  // or quietly falling through to another provider/model. No pool is changed.
+  const requestedAcp=explicit.acpAgentId??(explicit.antigravityThinkingLevel?"antigravity":undefined);
+  if(requestedAcp){
+    const exact={...explicit,coreKind:explicit.coreKind??"acp"} as Candidate;
+    if(!hasCompatibleDispatchAccount(exact))throw Error("账号与 Harness 或服务商不匹配");
+    if(!explicit.accountId&&!explicit.antigravityAccountId&&!explicit.grokAccountId&&dispatchRecommendation(defaults,profile)){
+      if(!resolveRecommended)throw Error("派发推荐账号服务未就绪");
+      const preset=dispatchRecommendation(defaults,profile)!.providers.find(p=>p.provider===requestedAcp);
+      const modelId=explicit.modelId??preset?.modelId;
+      const thinkingLevel=requestedAcp==="antigravity"?(explicit.antigravityThinkingLevel??(modelId===preset?.modelId?preset?.thinkingLevel:undefined)):undefined;
+      const picked=await resolveRecommended({providers:[{provider:requestedAcp,...(modelId?{modelId}:{}),...(thinkingLevel?{thinkingLevel}:{})}]});
+      if(picked.provider!==requestedAcp||(modelId&&picked.modelId!==modelId)||
+         (thinkingLevel&&(picked.provider!=="antigravity"||picked.thinkingLevel!==thinkingLevel)))
+        throw Error("推荐账号未能满足明确指定的 ACP 模型与思考强度");
+      return recommendedToDispatchSelection(picked,bashReviewMode);
+    }
+  }
   let candidates = dispatchCandidates(resolved);
   if (Object.keys(explicit).length) {
     const kind =
       explicit.coreKind ??
-      (explicit.grokAccountId || explicit.antigravityAccountId
+      (explicit.grokAccountId || explicit.antigravityAccountId || requestedAcp
         ? "acp"
         : explicit.accountId
           ? "codex"
@@ -86,7 +105,8 @@ export async function selectDispatch(
         (!explicit.providerId || c.providerId === explicit.providerId) &&
         (!explicit.accountId || c.accountId === explicit.accountId) &&
         (!explicit.grokAccountId || c.grokAccountId === explicit.grokAccountId) &&
-        (!explicit.antigravityAccountId || c.antigravityAccountId === explicit.antigravityAccountId),
+        (!explicit.antigravityAccountId || c.antigravityAccountId === explicit.antigravityAccountId) &&
+        (requestedAcp!=="antigravity"||!c.grokAccountId) && (requestedAcp!=="grok"||!c.antigravityAccountId),
     );
     candidates = matches.length
       ? matches.map((c) => ({ ...c, ...explicit }))

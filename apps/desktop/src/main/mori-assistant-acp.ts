@@ -14,7 +14,7 @@ import {
   type AcpProcessLaunch,
 } from "@eco/runtime";
 import { isGrokQuotaExhaustedError } from "@eco/runtime/grok-usage";
-import type { AntigravityAccountQuota, GrokAccountQuota } from "../shared/ipc";
+import type { AntigravityAccountQuota, AntigravityModelCatalog, GrokAccountQuota } from "../shared/ipc";
 import type { MoriAssistantMessageSource, MoriAssistantSettings } from "../shared/mori-assistant";
 import {
   type AssistantSession,
@@ -77,6 +77,8 @@ export interface AssistantAgyAccess {
   launch(binding: AssistantAgyBinding, colleagueHome?: string): Promise<AcpProcessLaunch>;
   accountLabel?(accountId: string): Promise<string | undefined>;
   listAccounts?(): Promise<AssistantAgyAccountChoice[]>;
+  /** Actual ACP account catalog, optionally inspect one exact native model. */
+  modelCatalog?(accountId:string,loginGeneration:string,modelId?:string):Promise<AntigravityModelCatalog>;
   queryQuota?(accountId: string, source: "live" | "cache"): Promise<AssistantAgyQuotaResult>;
   onQuotaExhausted?(input: { accountId: string; loginGeneration?: string; reason: string }): Promise<void> | void;
 }

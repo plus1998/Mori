@@ -68,24 +68,24 @@ async function answerSetMode(
 }
 
 describe("AcpAgentDriver", () => {
-  test("Antigravity applies the model, then its thinking level, before prompting", async () => {
+  test.each([{initial:"neon",target:"carbon",initialEffort:"high",targetEffort:"low"},{initial:"gemini-helium",target:"gemini-4-neon",initialEffort:"low",targetEffort:"high"}])("Antigravity applies exact $target, then its thinking level, before prompting", async ({initial,target,initialEffort,targetEffort}) => {
     const fake = createFakeAcpChild();
     const { AcpAgentDriver } = await import("../src/acp-agent-driver.js");
     const driver = new AcpAgentDriver({ spawnFn: () => fake.child });
-    const config = (model: string, effort = "high") => ({
+    const config = (model: string, effort = initialEffort) => ({
       configOptions: [{
         id: "model",
         category: "model",
         type: "select",
         currentValue: model,
-        options: [{ value: "neon", name: "Gemini Neon" }, { value: "carbon", name: "Gemini Carbon" }],
+        options: [{ value: initial, name: "Initial model" }, { value: target, name: "Selected model" }],
       }, {
         id: "thought_level",
         category: "thought_level",
         type: "select",
         currentValue: effort,
-        options: model === "carbon" ? [{ value: "low", name: "Low" }, { value: "high", name: "High" }]
-          : [{ value: "high", name: "High" }],
+        options: model === target ? [{ value: "low", name: "Low" }, { value: "high", name: "High" }]
+          : [{ value: initialEffort, name: initialEffort }],
       }],
     });
     const respond = async (method: string, result: object, index = 0) => {
@@ -100,8 +100,8 @@ describe("AcpAgentDriver", () => {
         prompt: "hello",
         workspacePath: "/tmp/ws",
         acpAgentId: "antigravity",
-        model: "carbon",
-        thinkingLevel: "low",
+        model: target,
+        thinkingLevel: targetEffort,
         prepareAntigravity: async () => ({
           executable: "agy",
           args: ["acp"],
@@ -117,13 +117,13 @@ describe("AcpAgentDriver", () => {
         params: { sessionId, update: { sessionUpdate: "usage_update", used, size } },
       });
       sendContext("agy-session", 0, 1_048_576);
-      await respond("session/new", { sessionId: "agy-session", ...config("neon") });
+      await respond("session/new", { sessionId: "agy-session", ...config(initial) });
       await waitFor(() => fake.parseWritten().some(request => request.method === "session/set_config_option"));
       expect(fake.parseWritten().some(request => request.method === "session/prompt")).toBe(false);
-      const selection = await respond("session/set_config_option", config("carbon"));
-      expect(selection.params).toEqual({ sessionId: "agy-session", configId: "model", value: "carbon" });
-      const effort = await respond("session/set_config_option", config("carbon", "low"), 1);
-      expect(effort.params).toEqual({ sessionId: "agy-session", configId: "thought_level", value: "low" });
+      const selection = await respond("session/set_config_option", config(target));
+      expect(selection.params).toEqual({ sessionId: "agy-session", configId: "model", value: target });
+      const effort = await respond("session/set_config_option", config(target, targetEffort), 1);
+      expect(effort.params).toEqual({ sessionId: "agy-session", configId: "thought_level", value: targetEffort });
       await waitFor(() => fake.parseWritten().some(request => request.method === "session/prompt"));
       sendContext("different-session", 1, 128_000);
       sendContext("agy-session", 10_862, 0);
@@ -139,7 +139,7 @@ describe("AcpAgentDriver", () => {
       ]);
       expect(events.filter(event => event.type === "usage.recorded").map(event => event.payload)).toEqual([{
         source: "antigravity",
-        modelId: "carbon",
+        modelId: target,
         usage: { inputTokens: 2163, outputTokens: 24, cacheReadTokens: 8675, cacheCreationTokens: 0, reasoningTokens: 22 },
       }]);
       expect(fake.parseWritten().some(request => request.method === "session/set_model")).toBe(false);

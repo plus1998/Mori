@@ -74,6 +74,10 @@ export interface OperatorDispatchCandidate {
   modelId?: string;
   /** Optional Codex ChatGPT Login accountId when coreKind === "codex". */
   accountId?: string;
+  /** Explicit native ACP Harness selector, not a gateway provider ID. */
+  acpAgentId?: "antigravity" | "grok";
+  /** Optional Antigravity model-specific native thinking option. */
+  antigravityThinkingLevel?: string;
   /** Optional Antigravity accountId when coreKind === "acp". */
   antigravityAccountId?: string;
   /** Optional Grok ACP accountId when coreKind === "acp". */
@@ -81,8 +85,10 @@ export interface OperatorDispatchCandidate {
 }
 
 export function hasCompatibleDispatchAccount(c: OperatorDispatchCandidate): boolean {
-  if (c.coreKind === "acp") return !c.providerId && !c.accountId && !(c.antigravityAccountId && c.grokAccountId);
-  return !c.antigravityAccountId && !c.grokAccountId &&
+  if (c.coreKind === "acp") return !c.providerId && !c.accountId && !(c.antigravityAccountId && c.grokAccountId) &&
+    !(c.acpAgentId==="antigravity"&&c.grokAccountId) && !(c.acpAgentId==="grok"&&c.antigravityAccountId) &&
+    !(c.antigravityThinkingLevel&&(c.acpAgentId==="grok"||c.grokAccountId||!c.modelId));
+  return !c.acpAgentId && !c.antigravityThinkingLevel && !c.antigravityAccountId && !c.grokAccountId &&
     (!c.accountId || (c.coreKind === "codex" && (!c.providerId || c.providerId === "openai")));
 }
 
