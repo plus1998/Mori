@@ -1,12 +1,8 @@
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { MEDIA_DISPLAY_MAX_BYTES } from "../shared/image-display";
 import { GEMINI_WEB_APP } from "../shared/video-generation";
 import type { CloakAccountCdpLease } from "./cloakbrowser-runtime";
-import { installGeminiWebChannel } from "./gemini-web-channel";
-import { createGeminiVideoPage } from "./gemini-web-page";
+import { createGeminiFetchSession } from "./gemini-web-fetch";
 import type { ImageViewFileData } from "./image-view-reader";
 import { inspectDisplayMedia } from "./media-display-reader";
 import { type NormalizedVideo, VideoTaskEnded } from "./video-input";
@@ -24,7 +20,7 @@ export interface GeminiWebVideo {
   ): Promise<Buffer>;
 }
 
-type Page = ReturnType<typeof createGeminiVideoPage>;
+type Page = ReturnType<typeof createGeminiFetchSession>;
 interface Remote<T> {
   result?: { value?: T; objectId?: string };
   exceptionDetails?: { exception?: { description?: string } };
@@ -58,7 +54,6 @@ export function geminiWebVideo(
       const lease = await open(id);
       const { client } = lease;
       let targetId: string | undefined;
-      let folder: string | undefined;
       let sending = false;
       let recorded = false;
       try {
@@ -75,26 +70,28 @@ export function geminiWebVideo(
           signal.throwIfAborted();
           return client.send<T>(method, params, sessionId, timeout);
         };
-        const url = conversation ? GEMINI_WEB_APP + "/" + conversation : GEMINI_WEB_APP;
-        const navigation = await send<{ errorText?: string }>("Page.navigate", { url }, 45000);
+        const navigation = await send<{ errorText?: string }>(
+          "Page.navigate",
+          { url: GEMINI_WEB_APP },
+          45000,
+        );
         if (navigation.errorText) throw new Error("Gemini 网页加载失败：" + navigation.errorText);
-        const deadline = Date.now() + 45000;
+        const deadline = Date.now() + 60000;
         for (;;) {
           const ready = check(
             await send<Remote<string>>("Runtime.evaluate", {
-              expression: `location.origin !== "https://gemini.google.com" ? location.hostname : document.querySelector('a[href*="accounts.google.com/SignOutOptions"],[aria-label*="Google Account"],[aria-label*="Google 账号"],[aria-label*="Google 帳戶"]') ? "signed-in" : ""`,
+              expression: `location.origin !== "https://gemini.google.com" ? location.hostname : window.WIZ_global_data?.SNlM0e && typeof window.default_BardChatUi?.Hu === "function" ? "ready" : ""`,
               returnByValue: true,
             }),
           )?.value;
-          if (ready === "signed-in") break;
+          if (ready === "ready") break;
           if (ready === "accounts.google.com" || Date.now() > deadline)
             throw new Error("请在视频生成设置中重新登录 Gemini 网页，并检查网络。");
           await delay(350, undefined, { signal });
         }
         const page = check(
           await send<Remote<never>>("Runtime.evaluate", {
-            expression:
-              "(" + createGeminiVideoPage.toString() + ")(" + installGeminiWebChannel.toString() + ")",
+            expression: "(" + createGeminiFetchSession.toString() + ")()",
           }),
         )?.objectId;
         if (!page) throw new Error("无法连接到 Gemini 网页。");
@@ -115,32 +112,17 @@ export function geminiWebVideo(
         if (!resume) {
           const { input, images, recheck } = action;
           await call("prepare", input.ratio);
-          recheck();
-          const names = images.map((image) => image.fileName);
-          if (images.length) {
-            // Snapshot approved bytes. The source path might change during upload.
-            folder = await fs.mkdtemp(path.join(os.tmpdir(), "mori-video-"));
-            const files: string[] = [];
-            for (const [i, image] of images.entries()) {
-              const dir = path.join(folder, String(i));
-              await fs.mkdir(dir);
-              const file = path.join(dir, path.basename(image.fileName));
-              await fs.writeFile(file, Buffer.from(image.dataBase64, "base64"), { flag: "wx", mode: 0o600 });
-              files.push(file);
-            }
-            const { root } = await send<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 0 });
-            const { nodeId } = await send<{ nodeId: number }>("DOM.querySelector", {
-              nodeId: root.nodeId,
-              selector: "input[type=file][multiple]",
-            });
-            if (!nodeId) throw new Error("未找到 Gemini 图片上传入口。");
-            await send("DOM.setFileInputFiles", { nodeId, files });
+          for (const [index, image] of images.entries()) {
+            recheck();
+            const count = await call("upload", image.fileName, image.mimeType, image.dataBase64);
+            if (count !== index + 1) throw Error("Gemini 参考图顺序未通过核对。");
           }
-          await call("focus", names);
-          await send("Input.insertText", { text: input.prompt });
+          await call("connect");
           recheck();
           sending = true;
-          await call("submit", input.prompt, input.ratio, names);
+          await call("submit", input.prompt, images.length);
+        } else if (conversation) {
+          await call("resume", conversation);
         }
         const started = Date.now();
         let expected = conversation;
@@ -189,11 +171,7 @@ export function geminiWebVideo(
           if (targetId)
             await client.send("Target.closeTarget", { targetId }, undefined, 5000).catch(() => {});
         } finally {
-          try {
-            await lease.close();
-          } finally {
-            if (folder) await fs.rm(folder, { recursive: true, force: true });
-          }
+          await lease.close();
         }
       }
     },
