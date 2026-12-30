@@ -6822,7 +6822,7 @@ test("v3 Agent catalog can find any authorized Topic outside the initial preview
   try{
     for(let i=0;i<35;i++){
       const t=f.operator.topics.createTopic({scopeId:f.auth.scopeId,title:"合成调查 "+i,summary:"独立合成项目 "+i,auth:f.auth});
-      f.operator.createTopicWorkItem({topicId:t.id,title:"合成事项 "+i,objective:"证据目标-"+i,sourceKey:"catalog-fixture-"+i,actionKey:"item",auth:f.auth});
+      f.operator.createTopicWorkItem({topicId:t.id,title:"合成事项 "+i,objective:"证据目标-[fixture-"+i+"]",sourceKey:"catalog-fixture-"+i,actionKey:"item",auth:f.auth});
     }
     const before=f.operator.topics.catalog(f.auth.scopeId,f.auth);
     const outside=before.at(-1)!;
