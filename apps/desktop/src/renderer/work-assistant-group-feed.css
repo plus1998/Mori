@@ -36,3 +36,34 @@
 .work-group-feed-preview { font-size:10px; color:var(--text-muted); }
 .work-group-feed-desktop-divider { display:flex; align-items:center; gap:8px; color:var(--text-muted); font-size:11px; padding:8px 0 14px; }
 .work-group-feed-desktop-divider:after { content:""; height:1px; flex:1; background:var(--border-subtle); }
+
+/* Passive group-text Markdown. Keep compact card rhythm and let any long code,
+ * literal URL or technical identifier wrap. Never use native feed node views. */
+.work-group-markdown { min-width:0; white-space:normal; overflow-wrap:anywhere; }
+.work-group-markdown :is(p,ul,ol,blockquote,pre,h1,h2,h3,h4,h5,h6,hr) { margin:0 0 9px; min-width:0; }
+.work-group-markdown > :last-child, .work-group-markdown li > :last-child, .work-group-markdown blockquote > :last-child { margin-bottom:0; }
+.work-group-markdown p { white-space:pre-wrap; }
+.work-group-markdown strong { font-weight:650; color:var(--text-primary); }
+.work-group-markdown :is(ul,ol) { padding-inline-start:1.5em; list-style-position:outside; }
+.work-group-markdown ul { list-style-type:disc; }
+.work-group-markdown ol { list-style-type:decimal; }
+.work-group-markdown li + li { margin-top:3px; }
+.work-group-markdown li > :is(ul,ol) { margin-top:3px; }
+.work-group-markdown li > p { margin-bottom:5px; }
+.work-group-markdown :is(h1,h2,h3,h4,h5,h6) { font-size:14px; font-weight:650; line-height:1.5; color:var(--text-primary); }
+.work-group-markdown :is(h1,h2) { font-size:15px; }
+.work-group-markdown blockquote { padding:3px 0 3px 10px; border-inline-start:2px solid var(--markdown-quote-border,var(--border-subtle)); color:var(--text-secondary); }
+.work-group-markdown code { font-family:var(--font-mono,monospace); font-size:0.92em; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--markdown-inline-code-text,var(--text-primary)); background:var(--markdown-inline-code-bg,var(--code-bg)); padding:1px 4px; border-radius:4px; }
+.work-group-markdown pre { padding:9px 11px; background:var(--markdown-code-bg,var(--code-bg)); border:1px solid var(--border-subtle); border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; }
+.work-group-markdown pre code { padding:0; border-radius:0; background:transparent; color:var(--text-primary); }
+.work-group-markdown hr { border:0; border-top:1px solid var(--border-subtle); }
+
+.work-group-markdown-table { max-width:100%; min-width:0; overflow-x:auto; margin:0 0 9px; border:1px solid var(--border-subtle); border-radius:7px; }
+.work-group-markdown-table:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.work-group-markdown-table table { border-collapse:collapse; width:100%; min-width:100%; font-size:12px; }
+.work-group-markdown-table :is(th,td) { min-width:92px; max-width:260px; padding:6px 8px; border:1px solid var(--border-subtle); text-align:start; vertical-align:top; white-space:pre-wrap; overflow-wrap:anywhere; }
+.work-group-markdown-table th { background:var(--markdown-table-heading-bg,var(--mori-soft)); color:var(--text-primary); font-weight:600; }
+.work-group-markdown-table tr:first-child > :is(th,td) { border-top:0; }
+.work-group-markdown-table tr > :is(th,td):first-child { border-inline-start:0; }
+.work-group-markdown-table tr > :is(th,td):last-child { border-inline-end:0; }
+.work-group-markdown-table tbody tr:last-child > td { border-bottom:0; }

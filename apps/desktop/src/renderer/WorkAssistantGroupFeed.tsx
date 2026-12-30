@@ -2,6 +2,7 @@ import { ArrowDownLeft, ArrowUpRight, MessagesSquare } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { WorkGroupFeed, WorkGroupMessage } from "../shared/work-group-feed";
 import { moriOperatorUiText } from "./mori-ui-copy";
+import { WorkGroupMarkdown } from "./WorkGroupMarkdown";
 import "./work-assistant-group-feed.css";
 
 const initialLimit=24;
@@ -81,12 +82,12 @@ export function WorkAssistantGroupFeed({view,canShowMore=false,showMore}:{
         <div className="work-group-feed-post is-inbound">
           <div className="work-group-feed-byline"><ArrowDownLeft size={14} aria-hidden /><strong>{message.sender}</strong>
             <small>{moriOperatorUiText("发来消息")}</small><Stamp at={message.at}/></div>
-          <div className={"work-group-feed-body"+(message.recalled?" is-recalled":"")}>{message.text}</div>
+          <div className={"work-group-feed-body"+(message.recalled?" is-recalled":"")}>{message.recalled?message.text:<WorkGroupMarkdown text={message.text}/>}</div>
         </div>
         {message.replies.map(reply=><div className="work-group-feed-post is-outbound" key={reply.key}>
           <div className="work-group-feed-byline"><ArrowUpRight size={14} aria-hidden /><strong>{reply.sender}</strong>
             <small>{moriOperatorUiText("回复此群消息")}</small><Stamp at={reply.at}/></div>
-          <div className={"work-group-feed-body"+(reply.recalled?" is-recalled":"")}>{reply.text}</div>
+          <div className={"work-group-feed-body"+(reply.recalled?" is-recalled":"")}>{reply.recalled?reply.text:<WorkGroupMarkdown text={reply.text}/>}</div>
           {reply.previewOnly&&<small className="work-group-feed-preview">{moriOperatorUiText(reply.previewLength===12000?"显示本地发送记录的前 12000 字符":"显示本地发送记录的前 1200 字符")}</small>}
         </div>)}
       </article>)}

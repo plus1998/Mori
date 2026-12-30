@@ -19,18 +19,26 @@ import { verifyTopicPanelSurface } from "./topic-panel-style-dev-scenario";
 
 const NAME="Shell 群消息验收";
 const GROUPS=[{id:"synthetic-dev-group",name:"研发讨论群",sender:"小王",actor:"synthetic-wang",body:"@Shell 查一下订单报表。",reply:"订单报表已核对，字段完整。"},
-  {id:"synthetic-ops-group",name:"运营协作群",sender:"小李",actor:"synthetic-li",body:"@Shell 整理今日活动。",reply:"已整理活动清单，三项正常。"}] as const;
-// A longer actual reply exercises paragraph wrapping, safe plain-text rendering,
-// and the absence of an artificial bubble height. The synthetic URL/HTML must
-// stay literal, never become an active link or request.
-const LONG_REPLY=["**核对说明**：请按下列结果复核，记录完整，等待后续确认。",
-  "第一项：订单明细、客户资料与活动清单已经逐项对账；异常记录单独归档，待负责同事确认。".repeat(4),
-  "第二项：当前结果仅来自实际收发记录，后续事项不应自动被标为完成。".repeat(4),
-  "长标识："+"synthetic-audit-checkpoint-".repeat(9),
-  "原文应保留：[查看](https://example.invalid/not-opened) <img src=\"https://example.invalid/not-loaded.png\">",
-  "长回复末尾：确认记录完整。"].join("\n\n");
-export type WorkGroupFixture={assistantId:string;threadId:string;draft:string};
-export async function seedWorkGroupFixture(profile:string,home:string):Promise<WorkGroupFixture>{
+  {id:"synthetic-ops-group",name:"运营协作群",sender:"小李",actor:"synthetic-li",body:"@Shell 整理 **今日活动**。",reply:"已整理活动清单，三项正常。"}] as const;
+// Screenshot-like Markdown with a long genuine reply and adversarial resource
+// syntax. Even the loopback probe must never be requested by the renderer.
+function makeLongReply(probe:string) {return [
+  "已补接 `main` 并 **未部署上线**：",
+  ["- **合并方式**：Fast-forward（`fixture-only`，无冲突）","- **最新提交**：`abc123`（合成验收）","- **同步状态**：*正常*，工作区干净","- **线上状态**：未部署、未重启服务"].join("\n"),
+  "第一项：订单明细、客户资料与活动清单已经逐项对账；异常记录单独归档，待负责同事确认。".repeat(5),
+  "第二项：当前结果仅来自实际收发记录，后续事项不应自动被标为完成。".repeat(5),
+  "第一行保留\n第二行保留；~~旧结论~~ 已更新。",
+  ["| 项目 | 状态 | 负责人 | 版本 | 回执 | 时间 | 说明 | 来源 |", "| --- | --- | --- | --- | --- | --- | --- | --- |", "| 合成订单 | **完成** | Shell | v1 | 已核对 | 今日 | 仅验收 | 原群 |"].join("\n"),
+  "> 引用说明：这是合成的真实审计回复，不执行命令。",
+  "```sh\nprintf '仅展示代码'\n```",
+  "长标识："+"synthetic-audit-checkpoint-".repeat(10),
+  `危险输入（仅显示）：[查看](${probe}/link) ![远程图片](${probe}/image.png) <${probe}/auto>`,
+  `<img src="${probe}/raw.png" onerror="window.__GROUP_MARKDOWN_EXECUTED=true"> <iframe src="${probe}/frame"></iframe> <script>window.__GROUP_MARKDOWN_EXECUTED=true</script>`,
+  "[HTTPS](https://example.invalid/not-opened) [脚本](javascript:alert(1)) [本地](file:///PRIVATE-fixture/image.png) [data](data:text/html,payload) [blob](blob:https://example.invalid/123) [工作区](eco-workspace://synthetic-private) [应用](app://private) ![本地图](file:///PRIVATE-fixture/image.png)",
+  "长回复末尾：确认记录完整。"].join("\n\n");}
+export type WorkGroupFixture={assistantId:string;threadId:string;draft:string;longReply:string;probeUrl:string};
+export async function seedWorkGroupFixture(profile:string,home:string,probeUrl="https://example.invalid"):Promise<WorkGroupFixture>{
+  const longReply=makeLongReply(probeUrl);
   // Only accept the normal isolated smoke root outside user data. This is a
   // cold seed, never edit the actual running app's database.
   const realProfile=await fs.realpath(profile),realHome=await fs.realpath(home);
@@ -115,7 +123,13 @@ export async function seedWorkGroupFixture(profile:string,home:string):Promise<W
         // Three genuine audit receipts attached to the same original authorized
         // request: short, long, and attachment. No adapter or secret is used.
         store.recordOutboundMessage({channelId,chatType:"group",chatId:g.id,platformMessageId:"reply-long-"+g.id,
-          replyToMessageId:messageId,msgType:"text",contentPreview:LONG_REPLY});
+          replyToMessageId:messageId,msgType:"text",contentPreview:longReply});
+        // The exact durable sent receipt carries the full >1200-character text;
+        // the original audit prefix is never edited or fabricated by the UI.
+        const cmd=store.enqueueOutbox({channelId,opType:"send_message",payload:{text:longReply,address:{
+          platform:"feishu",channelId,chatType:"group",chatId:g.id,replyToMessageId:messageId}}});
+        store.claimOutbox(cmd.id);
+        store.updateOutboxStatus(cmd.id,"sent",{messageId:"reply-long-"+g.id,receipt:{messageId:"reply-long-"+g.id}});
         store.recordOutboundMessage({channelId,chatType:"group",chatId:g.id,platformMessageId:"reply-image-"+g.id,
           replyToMessageId:messageId,msgType:"image",contentPreview:"[图片] PRIVATE SYNTHETIC BASENAME"});
       }
@@ -125,10 +139,13 @@ export async function seedWorkGroupFixture(profile:string,home:string):Promise<W
       replyToMessageId:"source-"+GROUPS[1].id,contentPreview:"PRIVATE-CROSS-GROUP-FIXTURE"});
     if(store.getActivationState().enabled||store.getChannelPublic(channelId)?.hasSecret)throw Error("Fixture must stay deactivated and credential free");
   }finally{await operator.close();}
-  return {assistantId:entry.id,threadId,draft};
+  return {assistantId:entry.id,threadId,draft,longReply,probeUrl};
 }
 
 export async function runWorkGroupScenario(page:Page,root:string,fixture:WorkGroupFixture) {
+  const probeRequests:string[]=[];
+  const onRequest=(request:{url:()=>string})=>{const url=request.url();if(url.startsWith(fixture.probeUrl)||url.startsWith("https://example.invalid/"))probeRequests.push(url);};
+  page.on("request",onRequest);
   // Select through the genuine dock if present; active registry is consumed by the renderer.
   const dock=page.locator(".mori-assistant-dock");
   await expect(dock).toBeVisible();
@@ -154,7 +171,9 @@ export async function runWorkGroupScenario(page:Page,root:string,fixture:WorkGro
     const brand=card.locator(".work-group-feed-group").getByRole("img",{name:"飞书",exact:true});
     await expect(brand).toHaveAttribute("src","./platform-icons/feishu.png");
     await expect.poll(()=>brand.evaluate(e=>(e as HTMLImageElement).complete&&(e as HTMLImageElement).naturalWidth>0)).toBe(true);
-    await expect(card.getByText(g.body,{exact:true})).toBeVisible();
+    if(g===GROUPS[1]){
+      await expect(card.locator(".is-inbound .work-group-markdown strong")).toHaveText("今日活动");
+    }else await expect(card.getByText(g.body,{exact:true})).toBeVisible();
     await expect(card.getByText(NAME,{exact:true})).toHaveCount(g===GROUPS[0]?3:1);
     await expect(card.getByText(g.reply,{exact:true})).toBeVisible();
     await expect(card.getByText("已回复",{exact:true})).toBeVisible();
@@ -192,8 +211,40 @@ export async function runWorkGroupScenario(page:Page,root:string,fixture:WorkGro
   await expect(multi.getByText("[已发送图片]",{exact:true})).toBeVisible();
   await expect(multi).not.toContainText("PRIVATE SYNTHETIC BASENAME");
   const long=multi.locator(".work-group-feed-body").filter({hasText:"长回复末尾：确认记录完整。"});
-  expect(await long.textContent()).toBe(LONG_REPLY);
-  await expect(long.locator("img,a,iframe,script")).toHaveCount(0);
+  const assertMarkdown=async()=>{
+    await expect(long.locator("strong").filter({hasText:"未部署上线"})).toHaveCount(1);
+    await expect(long.locator("code").filter({hasText:"main"})).toHaveCount(1);
+    await expect(long.locator("ul > li")).toHaveCount(4);
+    await expect(long.locator("em")).toHaveText("正常");
+    await expect(long.locator("s")).toHaveText("旧结论");
+    await expect(long.locator("table thead th")).toHaveCount(8);
+    await expect(long.locator("table tbody td")).toHaveCount(8);
+    await expect(long.locator("table tbody strong")).toHaveText("完成");
+    const table=long.locator(".work-group-markdown-table");
+    await expect(table).toBeVisible();
+    expect(await table.evaluate(el=>{
+      const overflow=el.scrollWidth>el.clientWidth+4;
+      el.scrollLeft=el.scrollWidth;const reached=el.scrollLeft+el.clientWidth>=el.scrollWidth-1;el.scrollLeft=0;return overflow&&reached;
+    })).toBe(true);
+    await expect(long.locator("blockquote")).toContainText("引用说明");
+    await expect(long.locator("pre code")).toContainText("仅展示代码");
+    await expect(long.locator("br")).not.toHaveCount(0);
+    await expect(long).not.toContainText("**未部署上线**");
+    const plain=(await long.textContent())!;
+    expect(plain).toContain(`![远程图片](${fixture.probeUrl}/image.png)`);
+    expect(plain).toContain(`<img src="${fixture.probeUrl}/raw.png"`);
+    expect(plain).toContain("[脚本](javascript:alert(1))");
+    expect(plain).toContain("file:///PRIVATE-fixture/image.png");
+    expect(plain).toContain("blob:https://example.invalid/123");
+    expect(plain).toContain("eco-workspace://synthetic-private");
+    await expect(multi.locator(".work-group-feed-body :is(img,a,iframe,script,object,embed,video,audio,svg,form,input,style,link,[href],[src],[onclick],[onerror])")).toHaveCount(0);
+    expect(await page.evaluate(()=> (window as unknown as {__GROUP_MARKDOWN_EXECUTED?:boolean}).__GROUP_MARKDOWN_EXECUTED)).toBeUndefined();
+    const view=await page.evaluate(id=>window.eco!.moriWorkGroupFeed(id,24),fixture.assistantId);
+    const actual=view.messages.find(m=>m.group===GROUPS[0].name)?.replies.find(r=>r.text.includes("长回复末尾"));
+    expect(actual?.text).toBe(fixture.longReply);expect(actual?.previewOnly).toBe(false);
+    expect(probeRequests).toEqual([]);
+  };
+  await assertMarkdown();
   // Actual theme preference is restored from the isolated app profile on reload.
   // Never inject colors or override the production stylesheet in this test.
   const styles: unknown[]=[];
@@ -239,8 +290,7 @@ export async function runWorkGroupScenario(page:Page,root:string,fixture:WorkGro
         background:"rgba(0, 0, 0, 0)",leftAligned:true,rightAligned:true,inset:true,textWrap:true});
     }
     expect(geometry.replies.some(r=>r.height>100)).toBe(true);
-    expect(await long.textContent()).toBe(LONG_REPLY);
-    await expect(long.locator("img,a,iframe,script")).toHaveCount(0);
+    await assertMarkdown();
     // Capture two genuine viewport positions: the long card may be taller than
     // the available reading area, so a locator screenshot can include dock chrome
     // or crop its title. The logo and actual reply tail must both be reachable.
@@ -258,6 +308,16 @@ export async function runWorkGroupScenario(page:Page,root:string,fixture:WorkGro
     };
     await centerInFeed(brand);
     await page.screenshot({path:path.join(root,`work-group-replies-${theme}.png`)});
+    const formatted=long.locator("strong").filter({hasText:"未部署上线"});
+    await centerInFeed(formatted);
+    await page.screenshot({path:path.join(root,`work-group-markdown-${theme}.png`)});
+    await centerInFeed(long.locator("table thead th").first());
+    await page.screenshot({path:path.join(root,`work-group-markdown-table-${theme}.png`)});
+    const danger=long.locator("p").filter({hasText:"危险输入（仅显示）"});
+    await centerInFeed(danger);
+    await danger.click(); // literal link/image syntax is not an action
+    expect(probeRequests).toEqual([]);
+    await page.screenshot({path:path.join(root,`work-group-markdown-inert-${theme}.png`)});
     const attachment=multi.getByText("[已发送图片]",{exact:true});
     await centerInFeed(attachment);
     await page.screenshot({path:path.join(root,`work-group-attachment-${theme}.png`)});
@@ -267,7 +327,10 @@ export async function runWorkGroupScenario(page:Page,root:string,fixture:WorkGro
     await verifyTopicPanelSurface(page,root,theme,false,{requireBehindText:true,positionLongGroup:true});
   }
   await fs.writeFile(path.join(root,"work-group-reply-style.json"),JSON.stringify(styles,null,2));
-  console.log("PASS actual light/dark work group cards: three replies, long exact text, inert HTML/links, attachment receipt, neutral background and inset separators.");
+  expect(probeRequests).toEqual([]);
+  page.off("request",onRequest);
+  await fs.writeFile(path.join(root,"work-group-markdown-security.json"),JSON.stringify({semanticStrongCodeListQuoteTableStrike:true,tableScrollVerified:true,rawAuditPreserved:true,unsafeLiteralOnly:true,networkRequests:probeRequests,unsafeExecution:false},null,2));
+  console.log("PASS actual light/dark work group cards: semantic Markdown, three replies, long exact audit, inert HTML/links/images, zero probe requests, attachment receipt and neutral separators.");
   const view=await page.evaluate(id=>window.eco!.moriWorkGroupFeed(id,24),fixture.assistantId);
   await fs.writeFile(path.join(root,"work-group-main-feed.json"),JSON.stringify({view,anchor:(await snapshot()).currentThreadId},null,2));
   console.log("PASS real main work chat: two authorized groups, actual audited replies, one unchanged desktop composer through sidebar switching.");

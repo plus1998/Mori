@@ -15,6 +15,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -281,7 +282,14 @@ if(process.argv.includes("--customization")){
   await fs.writeFile(path.join(source,"pet.json"),JSON.stringify({displayName:"隔离桌宠",spriteVersionNumber:2,spritesheetPath:"spritesheet.png"}));
   await new MoriPets(profile).import(source);
 }
-const groupFixture=(workGroupMode||webSidebarMode)?await seedWorkGroupFixture(profile,home):undefined;
+// Loopback-only resource probe: a malicious group message must never cause
+// a real browser request, even to the otherwise permitted local network.
+const markdownProbeRequests:string[]=[];
+const markdownProbe=workGroupMode?createHttpServer((req,res)=>{markdownProbeRequests.push(req.url??"");res.writeHead(204);res.end();}):undefined;
+if(markdownProbe){await new Promise<void>((resolve,reject)=>markdownProbe.once("error",reject).listen(0,"127.0.0.1",resolve));markdownProbe.unref();}
+const markdownProbeAddress=markdownProbe?.address();
+const markdownProbeUrl=markdownProbeAddress&&typeof markdownProbeAddress!=="string"?`http://127.0.0.1:${markdownProbeAddress.port}`:undefined;
+const groupFixture=(workGroupMode||webSidebarMode)?await seedWorkGroupFixture(profile,home,markdownProbeUrl):undefined;
 const fake = path.join(root, "codex-fixture.cjs");
 if (nativeRounds) {
   await fs.copyFile(path.join(desktop, "test/fixtures/mori-topic-codex-gui.cjs"), fake);
@@ -487,6 +495,8 @@ try {
   }else if(groupFixture){
     if(await page.locator(".mori-codex-sidebar").isVisible())await page.getByRole("button",{name:"收起工作区卡片"}).click();
     await runWorkGroupScenario(page,root,groupFixture);
+    expect(markdownProbeRequests).toEqual([]);
+    await fs.writeFile(path.join(root,"work-group-markdown-network.json"),JSON.stringify({loopbackProbeRequests:markdownProbeRequests},null,2));
   } else if (process.argv.includes("--customization")) {
     await runCustomizationScenario(page, root, threadId);
     // Restart from a different tab. Activity is the default and the original conversation survives.
@@ -872,6 +882,7 @@ try {
       clearTimeout(lastResort);
     }
   }
+  if(markdownProbe){markdownProbe.closeAllConnections();await new Promise<void>(resolve=>markdownProbe.close(()=>resolve()));}
   vite.kill();
   await devLog.close();
 }
