@@ -5891,7 +5891,7 @@ test("v3 background result wakes original authorized body and only the body send
   }finally{await f.close();}
 },35000);
 
-test.each(["new","legacy","recalled","multiple"] as const)("v3 ignored request + pure @ + project result replies once to proven business message (%s)",async(mode)=>{
+test.each(["new","legacy","legacy-edited","recalled","multiple"] as const)("v3 ignored request + pure @ + project result replies once to proven business message (%s)",async(mode)=>{
   const project=await fs.realpath(await temp());
   const f=await scopedWorkerFixture({realTaskMessages:true},service=>{service["deps"].desktopProjects=()=>[{path:project,name:"测试项目"}];});
   try{
@@ -5910,6 +5910,7 @@ test.each(["new","legacy","recalled","multiple"] as const)("v3 ignored request +
       return row;
     };
     const earlier=stage(original,"图片弹窗增加超时重试",false);
+    if(mode==="legacy-edited")expect(f.operator.inbox.edit(earlier.key,1,earlier.record.id)?.contentVersion).toBe(2);
     f.operator.inbox.classifySource(earlier.record.id,"ambient_pending");
     const claim=f.operator.inbox.claim(earlier.key)!;
     f.operator.inbox.settle(earlier.key,claim.attemptId!,{state:"consumed",reason:"未触发回复"});
@@ -5924,7 +5925,7 @@ test.each(["new","legacy","recalled","multiple"] as const)("v3 ignored request +
     f.service.resolveFeishuWakeBusinessReply=(meta,a,id)=>resolver.resolveFeishuWakeBusinessReply(meta,a,id);
     const meta={platform:"feishu",channelId,chatId,chatType:"group" as const,platformMessageId:wake,mentionedBot:true,
       senderIsOwner:true,senderPlatformId,requireFeishuReply:true,mentionCandidateIds:[original,otherUser.record.platformMessageId]};
-    expect(resolver.resolveFeishuWakeBusinessReply(meta,auth,original)).toMatchObject({messageId:original,sourceRef:earlier.record.id,inboxKey:earlier.key,contentVersion:1});
+    expect(resolver.resolveFeishuWakeBusinessReply(meta,auth,original)).toMatchObject({messageId:original,sourceRef:earlier.record.id,inboxKey:earlier.key,contentVersion:mode==="legacy-edited"?2:1});
     expect(resolver.resolveFeishuWakeBusinessReply({...meta,platformMessageId:independent.record.platformMessageId},auth,original)).toBeUndefined();
     expect(resolver.resolveFeishuWakeBusinessReply(meta,auth,otherUser.record.platformMessageId)).toBeUndefined();
     const item=f.operator.createTopicWorkItem({topicId:topic.id,title:"图片弹窗重试",objective:"修复图片超时",sourceKey:waking.key,actionKey:"item",auth});
@@ -5948,7 +5949,7 @@ test.each(["new","legacy","recalled","multiple"] as const)("v3 ignored request +
     const binding=f.service.store.state.topicProjectExecutions![work]!;
     if(mode==="multiple"){expect(binding.origin.wakeBusinessReply).toBeUndefined();return;}
     expect(binding.origin.wakeBusinessReply?.messageId).toBe(original);
-    if(mode==="legacy")delete binding.origin.wakeBusinessReply; // existing on-disk execution, reconstruct from exact ACK + dispatch
+    if(mode==="legacy"||mode==="legacy-edited")delete binding.origin.wakeBusinessReply; // existing on-disk execution, reconstruct from exact ACK + dispatch
     const recall=()=>f.operator.inbox.recall({platform:"feishu",channelId,targetId:"work_default",sourceId:original},chatId,[scope.id]);
     if(mode==="recalled")expect(recall()).toBe(1);
     expect(outbound.map(m=>m.replyToMessageId)).toEqual([wake]); // dispatch acknowledgement, not final result
@@ -5960,13 +5961,12 @@ test.each(["new","legacy","recalled","multiple"] as const)("v3 ignored request +
     v2.appendRuntime({...event,type:"run.completed",eventId:randomUUID(),payload:{status:"completed"}});
     f.conversations.updateThread(work,{status:"completed",message:""});
     await f.service.taskChanged(work);
-    for(let n=0;n<400&&outbound.length<(mode==="recalled"?1:2);n++){await f.bus.drainEndpoints(f.service.assistantId);await Bun.sleep(10);}
+    const blocked=mode==="recalled"||mode==="legacy-edited";
+    for(let n=0;n<400&&outbound.length<(blocked?1:2);n++){await f.bus.drainEndpoints(f.service.assistantId);await Bun.sleep(10);}
     await f.service.taskChanged(work);await f.bus.drainEndpoints(f.service.assistantId);await Bun.sleep(150);
-    expect(outbound).toHaveLength(mode==="recalled"?1:2);
-    if(mode!=="recalled"){
-      expect(outbound[1]).toEqual({replyToMessageId:original,text:"图片弹窗超时重试已修复，验证通过。"});
-      expect(recall()).toBe(1);
-    }
+    expect(outbound).toHaveLength(blocked?1:2);
+    if(!blocked)expect(outbound[1]).toEqual({replyToMessageId:original,text:"图片弹窗超时重试已修复，验证通过。"});
+    if(mode!=="recalled")expect(recall()).toBe(1);
     expect(f.operator.topics.readExecutionFacts(item.id,topic.id,auth).filter(x=>x.state==="succeeded")).toHaveLength(1);
     expect(()=>resolver.resolveFeishuWakeBusinessReply(meta,auth,original)).toThrow("撤回");
   }finally{await f.close();}
