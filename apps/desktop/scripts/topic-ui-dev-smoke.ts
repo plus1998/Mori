@@ -6,6 +6,7 @@
  */
 import { verifyTopicPanelSurface } from "./topic-panel-style-dev-scenario";
 import { runWebSidebarScenario } from "./topic-web-sidebar-dev-scenario";
+import {seedPendingSteadyFixture,runPendingSteadyScenario} from "./topic-pending-steady-dev-scenario";
 import { runCustomizationScenario } from "./topic-customization-dev-scenario";
 import { assertSidebarHeaderPinned } from "./topic-sidebar-scroll-dev-scenario";
 import { runNativeTopicScenario } from "./topic-native-dev-scenario";
@@ -250,7 +251,8 @@ async function seedCards() {
   db.close();
   return { selected, target, source, subscription, sqlite,pendingReview,oldActive,legacy };
 }
-const cards = nativeRounds ? undefined : await seedCards();
+const pendingFixture=process.argv.includes("--pending-steady")?await seedPendingSteadyFixture(profile,workspace,threadId):undefined;
+const cards = nativeRounds||pendingFixture ? undefined : await seedCards();
 if(process.argv.includes("--customization")){
   // Import the real existing repository atlas through the real pet store, in this
   // disposable profile only. Never discover/read the user's own pet catalogue.
@@ -425,7 +427,9 @@ try {
   }
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
-  if(webSidebarMode&&groupFixture){
+  if(pendingFixture){
+    await runPendingSteadyScenario(page,root,pendingFixture);
+  }else if(webSidebarMode&&groupFixture){
     await runWebSidebarScenario(page,root,threadId,groupFixture,process.argv.includes("--dark")?"dark":"light");
   }else if(groupFixture){
     if(await page.locator(".mori-codex-sidebar").isVisible())await page.getByRole("button",{name:"收起工作区卡片"}).click();
