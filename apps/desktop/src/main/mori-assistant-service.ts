@@ -680,6 +680,7 @@ class AssistantRuntimeLane {
   steerFallbackMessageIds = new Set<string>();
   steerQueue: Promise<void> = Promise.resolve();
   activeTurnRunning = false;
+  nativeTurnReady = false;
   stopped = false;
   activeSource: MoriAssistantMessageSource = "desktop";
   turnChannels = new Set<"wechat" | "feishu">();
@@ -3280,6 +3281,7 @@ export class MoriAssistantService {
     this.error = undefined;
     this.activity = "正在连接";
     this.runId = runId;
+    this.lane.nativeTurnReady=false;
     this.runAbort = new AbortController();
     let resolveRunCompletion!: () => void;
     let rejectRunCompletion!: (error: Error) => void;
@@ -3592,6 +3594,7 @@ export class MoriAssistantService {
       }
       this.resolveActiveTurnReady?.();
       this.resolveActiveTurnReady = undefined;
+      this.lane.nativeTurnReady=false;
       this.activeTurnReady = undefined;
       this.activeRunCompletion = undefined;
       this.activeRunSteerable = false;
@@ -4341,7 +4344,9 @@ export class MoriAssistantService {
         this.store.state.sessions.find(item => item.threadId === threadId)?.introducedChannels?.includes(source) === true,
       onTurnReady: () => { callback(() => {
         this.noteChannel(this.activeSource, this.activeCommand);
+        lane.nativeTurnReady=true;
         this.resolveActiveTurnReady?.();
+        this.emit();
       }); },
       onItemInterrupted: (itemId) => { callback(() => this.handleItemInterrupted(itemId)); },
       onThinkingInterrupted: (itemId) => { callback(() => this.handleThinkingInterrupted(itemId)); },
@@ -5034,7 +5039,7 @@ export class MoriAssistantService {
         const historyOnly=topic.needsClassification&&visible.length===0&&
           !sessions.some(s=>s.kind==="project")&&!bodyContexts.some(s=>s.state==="current");
         const leaseRecovery=store.turnReconciliation(topic.id,auth);
-        let unfinished=!!leaseRecovery||visible.length===0&&topic.lifecycle==="open"&&!historyOnly;
+        let unfinished=!!leaseRecovery||visible.length===0&&topic.lifecycle==="open"&&!historyOnly,inProgress=false;
         const projected=visible.map(item=>{
           const facts=store.readExecutionFacts(item.id,topic.id,auth).filter(f=>f.specRevision===item.specRevision&&!f.superseded).map(f=>f.state);
           const runtime=this.withMainReviewRecovery(this.readDesktopWorkItemRuntime(auth,topic.id,item.id),auth,topic.id,item.id),dates=store.readWorkActivityDates(item.id,topic.id,auth);
@@ -5042,14 +5047,15 @@ export class MoriAssistantService {
           const settled=["accepted","cancelled","legacy_closed"].includes(item.businessState)&&
             ["done","stopped","historical"].includes(stage)&&runtime.inputStatus!=="unknown"&&!runtime.stopPending&&
             !facts.some(f=>["unknown","running","queued","blocked","interrupted"].includes(f));
-          if(!settled)unfinished=true;
+          if(!settled||runtime.activeExecution)unfinished=true;
+          if(runtime.activeExecution)inProgress=true;
           if(dates?.updatedAt&&dates.updatedAt>updatedAt)updatedAt=dates.updatedAt;
           const at=dates?.completedAt??dates?.updatedAt;
           if(settled&&at&&(!completedAt||at>completedAt))completedAt=at;
           const ownerAttention=auth.isOwner?workActivityOwnerAttention(stage,runtime):undefined;
-          return {id:item.id,title:title(item.title,"事项"),stage,...(ownerAttention?{attention:{...ownerAttention,prompt:title(ownerAttention.prompt,"请查看原需确认内容")}}:{})};
+          return {id:item.id,title:title(item.title,"事项"),stage,...(runtime.activeExecution?{activeExecution:true as const}:{}),...(ownerAttention?{attention:{...ownerAttention,prompt:title(ownerAttention.prompt,"请查看原需确认内容")}}:{})};
         });
-        result.topics.push({id:topic.id,title:title(topic.title,"主题"),...(title(topic.summary,"")?{summary:title(topic.summary,"")}:{}),updatedAt,unfinished,
+        result.topics.push({id:topic.id,title:title(topic.title,"主题"),...(title(topic.summary,"")?{summary:title(topic.summary,"")}:{}),updatedAt,unfinished,...(inProgress?{inProgress:true as const}:{}),
           ...(leaseRecovery?{leaseRecovery}:{}),
           ...(!unfinished&&!historyOnly?{completedAt:completedAt??topic.updatedAt}:{}),...(historyOnly?{historyOnly:true}:{}),open:topic.lifecycle==="open"&&!historyOnly,sessions,
           ...(detailContext?{detailContext:{platform:detailContext.platform,...(detailContext.state?{state:detailContext.state}:{}),...("threadId" in detailContext?{threadId:detailContext.threadId!}:{})}}:{}),items:projected});
@@ -5070,7 +5076,7 @@ export class MoriAssistantService {
         result.unassigned.push({threadId:id,title:title(native.title,"项目会话"),kind:"project"});
       }
     }
-    result.topics.sort((a,b)=>Number(b.unfinished)-Number(a.unfinished)||
+    result.topics.sort((a,b)=>Number(!!b.inProgress)-Number(!!a.inProgress)||Number(b.unfinished)-Number(a.unfinished)||
       (b.unfinished?b.updatedAt:b.completedAt??b.updatedAt).localeCompare(a.unfinished?a.updatedAt:a.completedAt??a.updatedAt)||
       a.id.localeCompare(b.id));
     return result;
@@ -6075,6 +6081,21 @@ export class MoriAssistantService {
     if(allowSidebar&&this.topicStore?.topicSessionByThread(threadId)?.topicId!==topicId)return {actions:[]};
     return auth?this.withMainReviewRecovery(this.readDesktopWorkItemRuntime(auth,topicId,itemId),auth,topicId,itemId):{actions:[]};
   }
+  /** Match the live Main turn to the original declared direct work or review.
+   * A queued wake, historical running row, or awaiting_review alone is not work. */
+  private isExecutingMainWork(item:TopicWorkItem,auth:TopicAuthority):boolean {
+    const key=this.topicPermissionKey(auth),v2=this.deps.conversations.conversationV2();
+    return [...this.lanes.values()].some(lane=>{
+      if(!lane.activeTurnRunning||!lane.nativeTurnReady||!lane.activeThreadId||!lane.runId||
+        lane.pendingInput||lane.runAbort?.signal.aborted||lane.status!=="running"||
+        !lane.topicAuthority||this.topicPermissionKey(lane.topicAuthority)!==key)return false;
+      if(v2.getRun(lane.activeThreadId,lane.runId)?.status!=="running")return false;
+      const wake=lane.mainReviewWake;
+      return !!wake&&wake.itemId===item.id&&wake.topicId===item.topicId&&this.topicPermissionKey(wake.auth)===key||
+        [...lane.directBodyBindings.values()].some(b=>b.start.itemId===item.id&&b.start.topicId===item.topicId&&
+          b.start.runId===lane.runId&&b.start.threadId===lane.activeThreadId&&this.topicPermissionKey(b.start.auth)===key);
+    });
+  }
   /** One natural row per exact, authorized native binding. Never use list order as a target. */
   private desktopWorkBranches(item:TopicWorkItem,auth:TopicAuthority) {
     const hash=(...values:unknown[])=>createHash("sha256").update(JSON.stringify([this.topicPermissionKey(auth),item.id,item.topicId,...values])).digest("hex");
@@ -6116,6 +6137,7 @@ export class MoriAssistantService {
         task.status==="running"?"running":"queued";
       branches.push({view:{token:hash("worker",task.taskId,task.runId,spec),title:task.title,stage,actions,
         ...(decision?{decision}:{}),...(previousVersion?{previousVersion}:{}),progress:task.progress,
+        ...(this.subtasks.isExecutingWorker(task.taskId,task.runId)?{activeExecution:true}:{}),
         ...(task.result?{result:task.result}:{}),...(task.files?{files:task.files}:{}),...(inputStatus?{inputStatus}:{})},
         task,target:{kind:"subtask",id:task.taskId,runId:task.runId},unsettled:active||unknown,unknown});
     }
@@ -6143,7 +6165,8 @@ export class MoriAssistantService {
         fact?.state==="succeeded"?"review":fact?.state==="cancelled"?"stopped":fact?.state==="failed"||fact?.state==="blocked"?"blocked":
         thread?.status==="queued"?"queued":active?"running":"reconcile";
       branches.push({view:{token:hash("project",id,record.attempt,spec),title:thread?.title||"项目工作",stage,actions,
-        ...(previousVersion?{previousVersion}:{}),...(thread?.message?{progress:thread.message}:{})},
+        ...(previousVersion?{previousVersion}:{}),...(thread?.message?{progress:thread.message}:{}),
+        ...(exact&&run?.status==="running"&&thread?.status==="running"?{activeExecution:true}:{})},
         project,target:{kind:"project",id,attempt:record.attempt},unsettled:exact&&active||unknown||["queued","running","blocked"].includes(fact?.state??""),unknown});
     }
     // Unmatched unresolved facts are not imaginary controllable branches.
@@ -6184,15 +6207,15 @@ export class MoriAssistantService {
       if(item.businessState==="legacy_closed"||!this.topicStore!.canReadWorkItemEvidence(item.id,topicId,auth))return {actions:[]};
       const ownerReview=this.topicStore!.readOwnerReview(item.id,topicId,auth);
       const ownerReviewHold=this.topicStore!.readOwnerReviewHold(item.id,topicId,auth);
-      const branches=this.desktopWorkBranches(item,auth);
-      if(!branches.length)return {actions:[...(item.businessState==="cancelled"?[]:["append","revise"] as const),...(ownerReview?["review"] as const:[]),...(ownerReviewHold?["waive_review"] as const:[])],...(ownerReview?{ownerReview}:{}),...(ownerReviewHold?{ownerReviewHold}:{})};
+      const branches=this.desktopWorkBranches(item,auth),activeExecution=this.isExecutingMainWork(item,auth)||branches.some(b=>b.view.activeExecution);
+      if(!branches.length)return {actions:[...(item.businessState==="cancelled"?[]:["append","revise"] as const),...(ownerReview?["review"] as const:[]),...(ownerReviewHold?["waive_review"] as const:[])],...(ownerReview?{ownerReview}:{}),...(ownerReviewHold?{ownerReviewHold}:{}),...(activeExecution?{activeExecution:true}:{})};
       const actions:TopicActivityRuntimeFacts["actions"]=[...new Set(branches.flatMap(b=>b.view.actions))];
       if(ownerReview)actions.push("review");
       if(ownerReviewHold)actions.push("waive_review");
       const decisions=branches.map(b=>b.view).filter(b=>b.decision&&b.actions.some(a=>["approve","reject","answer"].includes(a)));
       const single=branches.length===1?branches[0]!.view:undefined;
       const stopAllToken=this.desktopStopSetToken(item,auth,branches);
-      return {actions,branches:branches.map(b=>b.view),...(stopAllToken?{stopAllToken}:{}),...(ownerReview?{ownerReview}:{}),...(ownerReviewHold?{ownerReviewHold}:{}),
+      return {actions,branches:branches.map(b=>b.view),...(activeExecution?{activeExecution:true}:{}),...(stopAllToken?{stopAllToken}:{}),...(ownerReview?{ownerReview}:{}),...(ownerReviewHold?{ownerReviewHold}:{}),
         ...(decisions.length===1?{decision:decisions[0]!.decision!}:single?.decision?{decision:single.decision}:{}),
         ...(single?.progress?{progress:single.progress}:{}),...(single?.result?{result:single.result}:{}),
         ...(single?.files?{files:single.files}:{}),...(single?.inputStatus?{inputStatus:single.inputStatus}:{}),

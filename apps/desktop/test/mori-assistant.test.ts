@@ -7363,6 +7363,9 @@ test("v3 parallel work item keeps an earlier approval and addresses exact branch
    const {listTopicActivity,actOnTopicItem,workActivityOwnerAttention}=await import("../src/main/mori-topic-activity");
    const read=()=>listTopicActivity(f.operator,f.service,f.threadId).topics.find(x=>x.id===group.topic.id)!.items[0]!;
    const row=read(),a=row.branches!.find(x=>x.title===early.title)!,b=row.branches!.find(x=>x.title===later.title)!;
+   const sidebarTopic=()=>f.service.desktopTopicSidebar().topics.find(t=>t.id===group.topic.id);
+   expect(sidebarTopic()?.inProgress).toBe(true);
+   expect(sidebarTopic()?.items[0]?.activeExecution).toBe(true);
    expect(row.stage).toBe("decision");expect(workActivityOwnerAttention(row.stage,row)?.kind).toBe("decision");
    expect(a.actions).toContain("approve");expect(a.actions).toContain("reject");expect(b.actions).toContain("stop");
    expect(row.actions).not.toContain("revise");expect(row.stopAllToken).toBeTruthy();
@@ -7385,6 +7388,7 @@ test("v3 parallel work item keeps an earlier approval and addresses exact branch
      await command("stop",{branchToken:b.token});
      for(let n=0;n<700&&later.status!=="cancelled";n++)await Bun.sleep(10);
      expect(later.status).toBe("cancelled");expect(early.status).toBe("question");expect(read().stage).toBe("decision");
+     expect(sidebarTopic()?.inProgress).toBeUndefined();expect(sidebarTopic()?.unfinished).toBe(true);
      await command("approve",{branchToken:a.token,decisionToken:a.decision!.token});
      for(let n=0;n<700&&early.status!=="completed";n++)await Bun.sleep(10);
      expect(early.status).toBe("completed");
@@ -7399,6 +7403,7 @@ test("v3 parallel work item keeps an earlier approval and addresses exact branch
      expect(commands).toHaveLength(2);
      expect(commands.map(x=>x.endpoint_state)).toEqual(["stopped","stopped"]);
      expect(read().branches?.every(x=>x.stage==="stopped")).toBe(true);
+     expect(sidebarTopic()?.inProgress).toBeUndefined();
    }else if(mode==="stale"){
      const original=f.operator.topics.getCurrentWorkItem(item.id,f.auth)!;
      // Older persisted data may have revised the objective before the new gate.
@@ -7429,7 +7434,7 @@ test("v3 parallel work item keeps an earlier approval and addresses exact branch
      expect(unknown.stage).toBe("decision");expect(unknown.branches?.some(x=>x.stage==="reconcile"&&!x.actions.length)).toBe(true);
      await command("stop",{stopAllToken:unknown.stopAllToken});
      for(let n=0;n<700&&(early.status!=="cancelled"||later.status!=="cancelled");n++)await Bun.sleep(10);
-     expect(read().stage).toBe("reconcile");
+     expect(read().stage).toBe("reconcile");expect(sidebarTopic()?.inProgress).toBeUndefined();
      expect(f.operator.topics.readExecutionFacts(item.id,group.topic.id,f.auth).find(x=>x.executionKey==="missing-actual-receipt")?.state).toBe("unknown");
    }
  }finally{await f.close()}

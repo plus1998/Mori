@@ -1366,6 +1366,7 @@ const copyPairs: readonly (readonly [string, string])[] = [
   ["请选择未来时间。", "Choose a future time."],
   ["原话题", "Original topic"],
   ["各项工作进度", "Individual work progress"],
+  ["另有工作执行中", "Other work is running"],
   ["原目标版本", "Previous objective version"],
   ["执行完成，待核对", "Execution completed; checking"],
   ["历史执行", "Past execution"],

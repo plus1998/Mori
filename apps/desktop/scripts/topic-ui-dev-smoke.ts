@@ -579,7 +579,7 @@ try {
     await expect(sidebar.getByRole("button",{name:"新建对话",exact:true})).toHaveCount(0);
     await expect(sidebar.getByRole("textbox",{name:"搜索活动或会话…"})).toHaveCount(0);
     const unfinished=sidebar.getByRole("region",{name:"未完成",exact:true});
-    const history=sidebar.getByRole("region",{name:"最近结束与历史",exact:true});
+    const history=sidebar.getByRole("region",{name:"已完成",exact:true});
     await expect(unfinished.getByRole("button",{name:/仍需核对的活动/})).toBeVisible();
     await expect(history.locator(".mori-topic-sidebar-toggle")).toHaveCount(24);
     const ordered=await history.locator(".mori-topic-sidebar-toggle strong").allTextContents();

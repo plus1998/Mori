@@ -621,6 +621,13 @@ export class AssistantSubtasks {
     return {busy:!!active||task?.status==="waiting",awaitingUser:task?.status==="question",canSteer:task?.status==="waiting"||(task?.status==="running"&&!!active?.session?.canSteer)};
   }
 
+  /** A terminal callback or an outstanding user question is not native work. */
+  isExecutingWorker(taskId:string,runId:string):boolean {
+    const task=this.tasks.get(taskId),active=this.active.get(taskId);
+    return !!task&&task.runId===runId&&!!active?.turnId&&!active.terminal&&
+      ["running","stopping"].includes(task.status)&&!active.answer;
+  }
+
   async control(input: SubtaskAction, origin?: SubtaskOrigin, revision?:number) {
     const task = this.tasks.get(input.taskId);
     if (!task || (origin && !inScope(task, origin)) || this.closed) throw new Error("当前会话无此分身。");

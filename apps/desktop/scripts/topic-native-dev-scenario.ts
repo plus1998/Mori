@@ -254,6 +254,8 @@ export async function runNativeTopicScenario(
       before??=await primary();expect(before).toBeTruthy();
       feed??=await page.locator(".mori-messages").elementHandle();composer??=await page.locator(".mori-composer-wrap").elementHandle();
       const pending=sidebar.locator(".mori-activity-pending");
+      const activeGroup=sidebar.getByRole("region",{name:"进行中",exact:true});
+      await expect(activeGroup.getByRole("button",{name:new RegExp("并行核对"+n)})).toBeVisible({timeout:15000});
       await pending.getByRole("button",{name:"待确认：并行核对事项"+n,exact:true}).click({timeout:30000});
       const dialog=page.locator("dialog.mori-pending-dialog[open]");
       const early=dialog.locator(".ma-branch").filter({hasText:"较早需授权"+n});
@@ -270,6 +272,8 @@ export async function runNativeTopicScenario(
         await awaitFact(rows=>rows.some(x=>x.kind==="interrupted"&&x.worker==="running-"+n),"exact later stop",20000);
         await expect(later.locator(".ma-branch-heading").getByText("已停止",{exact:true})).toBeVisible({timeout:15000});
         await expect(early.getByRole("button",{name:"仅允许此次操作",exact:true})).toBeVisible();
+        await expect(sidebar.getByRole("region",{name:"未完成",exact:true}).getByRole("button",{name:/并行核对一/})).toBeVisible({timeout:15000});
+        await expect(activeGroup.getByRole("button",{name:/并行核对一/})).toHaveCount(0);
         await page.screenshot({path:path.join(root,"parallel-earlier-approval-retained.png")});
         await early.getByRole("button",{name:"仅允许此次操作",exact:true}).click();
         await dialog.getByRole("button",{name:"确认",exact:true}).click();
@@ -284,6 +288,20 @@ export async function runNativeTopicScenario(
       await expect(pending.getByRole("button",{name:"待确认：并行核对事项"+n,exact:true})).toHaveCount(0,{timeout:15000});
       expect(await primary()).toBe(before);
     }
+    await send("直接执行分组样本");
+    await awaitFact(rows=>rows.some(x=>x.kind==="direct_group_started"),"real direct Main work",20000);
+    const directActive=sidebar.getByRole("region",{name:"进行中",exact:true}).getByRole("button",{name:/直接处理活动/});
+    await expect(directActive).toBeVisible({timeout:15000});
+    await directActive.click();
+    await expect(sidebar.getByRole("button",{name:/直接执行事项.*执行中/})).toBeVisible();
+    await page.screenshot({path:path.join(root,"direct-execution-in-progress.png")});
+    await fs.writeFile(path.join(root,"release-direct-group"),"ok");
+    await awaitFact(rows=>rows.some(x=>x.kind==="direct_review_started"),"real active Main internal review",25000);
+    await expect(directActive).toBeVisible({timeout:10000});
+    await page.screenshot({path:path.join(root,"active-main-review-in-progress.png")});
+    await fs.writeFile(path.join(root,"release-direct-review"),"ok");
+    await expect(sidebar.getByRole("region",{name:"未完成",exact:true}).getByRole("button",{name:/直接处理活动/})).toBeVisible({timeout:15000});
+    await expect(directActive).toHaveCount(0);
     const view=await page.evaluate(()=>window.eco!.moriAssistantTopicSidebar("personal"));
     const groups=view.topics.filter(t=>t.title.startsWith("并行核对"));
     expect(groups).toHaveLength(2);expect(groups.every(t=>t.sessions.length===0&&t.detailContext?.platform==="desktop")).toBe(true);
@@ -299,7 +317,7 @@ export async function runNativeTopicScenario(
     const readReceipts=()=>db.prepare("SELECT endpoint_state,COUNT(*) AS n FROM session_messages WHERE meta_kind='endpoint.cancel' GROUP BY endpoint_state").all();
     await expect.poll(()=>readReceipts(),{timeout:15000}).toEqual([{endpoint_state:"stopped",n:3}]);
     const receipts=readReceipts();db.close();
-    await fs.writeFile(path.join(root,"parallel-reconciliation.json"),JSON.stringify({nativeFacts:await readFacts(),receipts,topicSessions:groups.map(t=>({title:t.title,linkedSessions:t.sessions.length})),primaryUnchanged:true},null,2));
+    await fs.writeFile(path.join(root,"parallel-reconciliation.json"),JSON.stringify({nativeFacts:await readFacts(),receipts,topicSessions:groups.map(t=>({title:t.title,linkedSessions:t.sessions.length})),directAndReviewInProgressOnlyWhileNative:true,primaryUnchanged:true},null,2));
     console.log("PASS genuine two branches / earlier approval / exact single stop / both native stops / no Main linked sessions.");
     return;
   }

@@ -57,6 +57,8 @@ export interface TopicActivityBranch {
   files?: string[];
   inputStatus?: TopicActivityRuntimeFacts["inputStatus"];
   previousVersion?: boolean;
+  /** Current native turn evidence, not just a persisted running label. */
+  activeExecution?: true;
 }
 export interface TopicActivityRuntimeFacts {
   actions: TopicActivityControl[];
@@ -73,6 +75,7 @@ export interface TopicActivityRuntimeFacts {
   inputStatus?: "submitted" | "accepted" | "consumed" | "unknown" | "rejected";
   stopPending?: boolean;
   branches?: TopicActivityBranch[];
+  activeExecution?: true;
   stopAllToken?: string;
 }
 export interface TopicActivityItem extends TopicActivityRuntimeFacts {
@@ -132,6 +135,8 @@ export interface TopicSidebarView {
     /** Only explicitly settled work gets a historical bucket. Never infer completion from a native success. */
     completedAt?: string;
     unfinished: boolean;
+    /** At least one actual, currently working native execution or Main review. */
+    inProgress?: true;
     /** Migration metadata with no current execution/real work, presented read-only. */
     historyOnly?: boolean;
     open: boolean;
@@ -140,7 +145,7 @@ export interface TopicSidebarView {
     /** Exact original scope for item detail/authorization, NOT an execution
      * conversation. The UI never renders this as a linked session. */
     detailContext?: {platform:"desktop"|"feishu"|"wechat";threadId?:string;state?:"current"|"retired"|"interrupted"};
-    items: Array<{ id: string; title: string; stage: TopicActivityStage;attention?:TopicSidebarAttention }>;
+    items: Array<{ id: string; title: string; stage: TopicActivityStage;activeExecution?:true;attention?:TopicSidebarAttention }>;
   }>;
   unassigned: TopicSidebarSession[];
 }

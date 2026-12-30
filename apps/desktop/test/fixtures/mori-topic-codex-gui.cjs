@@ -172,6 +172,13 @@ async function run(turn, text) {
       finish(turn,"原项目实际回执已保存，仍由助理核对。");
       return;
     }
+    if (snapshot.title==="直接执行事项") {
+      log("direct_review_started",{thread,turn:turn.id});
+      turn.timer=setInterval(()=>{
+        if(fs.existsSync(path.join(root,"release-direct-review")))finish(turn,"原直接结果仍需进一步核对。");
+      },80);
+      return;
+    }
     if (snapshot.title.startsWith("并行核对事项")) {
       log("parallel_review_deferred",{text:snapshot.title,thread,turn:turn.id});
       finish(turn,"已保留各项实际回执。");
@@ -198,6 +205,17 @@ async function run(turn, text) {
     });
     log("internal_review_accepted",{worker,value:String(snapshot.specRevision),thread,turn:turn.id});
     finish(turn,"已核对原事项的执行证据。");
+    return;
+  }
+  if(text.includes("直接执行分组样本")&&tools){
+    const topic=await call("mori_topic_select",{title:"直接处理活动",summary:"直接工作只显示真实执行。",actionKey:"direct-group-topic"});
+    const item=await call("mori_topic_create_item",{topicId:topic.id,title:"直接执行事项",objective:"直接核对合成文字",actionKey:"direct-group-item"});
+    await call("mori_topic_begin_direct",{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,actionKey:"direct-group-start"});
+    log("direct_group_started",{thread,turn:turn.id});
+    const wait=()=>new Promise(resolve=>{turn.timer=setInterval(()=>{if(fs.existsSync(path.join(root,"release-direct-group"))){clearInterval(turn.timer);resolve();}},80);});
+    await wait();
+    await call("mori_topic_complete_direct",{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,evidence:"实际直接核对合成文字完成。",actionKey:"direct-group-complete"});
+    finish(turn,"真正的直接工作结果。");
     return;
   }
   if(text.startsWith("并行授权分支样本：")){

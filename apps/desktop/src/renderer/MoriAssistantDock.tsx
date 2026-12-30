@@ -355,15 +355,20 @@ export function TopicSidebarList({assistantId,view,currentSessionId,sessionBusy,
           {topic.items.length?<><div className="mori-sidebar-group-title">{i18n.t("moriSidebar.itemProgress")}</div>
             <ul className="mori-sidebar-feed">{topic.items.map(item=><li key={item.id}>
               <button type="button" className="mori-topic-sidebar-progress" onClick={()=>setSelectedItem({topic,item})}>
-                <span className="mori-sidebar-session-title">{item.title}</span><span className="mori-topic-sidebar-state">{moriOperatorUiText(stageText[item.stage])}</span><ChevronRight size={12} aria-hidden/>
+                <span className="mori-sidebar-session-title">{item.title}</span><span className="mori-topic-sidebar-state">{moriOperatorUiText(stageText[item.stage])}{item.activeExecution&&!(["running","stopping","review"].includes(item.stage))?" · "+moriOperatorUiText("另有工作执行中"):""}</span><ChevronRight size={12} aria-hidden/>
               </button>
             </li>)}</ul></>:null}
         </div>:null}
       </section>;
   };
-  const unfinished=topics.filter(topic=>topic.unfinished);
-  const history=topics.filter(topic=>!topic.unfinished);
+  const inProgress=topics.filter(topic=>topic.inProgress);
+  const unfinished=topics.filter(topic=>topic.unfinished&&!topic.inProgress);
+  const history=topics.filter(topic=>!topic.unfinished&&!topic.inProgress);
   return <div className="mori-sidebar-activity">
+    {inProgress.length?<section className="mori-sidebar-group" aria-label={i18n.t("moriSidebar.inProgress")}>
+      <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.inProgress")}</div>
+      {inProgress.map(topicRow)}
+    </section>:null}
     {unfinished.length?<section className="mori-sidebar-group" aria-label={i18n.t("moriSidebar.unfinished")}>
       <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.unfinished")}</div>
       {unfinished.map(topicRow)}
