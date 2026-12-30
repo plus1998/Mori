@@ -44,3 +44,28 @@ test("explicit owner review holds direct native completion without automatic acc
       topic_review_evidence:expect.stringContaining('"humanReview":true')});
   }finally{op.close();}
 });
+
+
+test("a new explicit human request supersedes a previously prepared internal review without deleting its history",()=>{
+  const db=new DatabaseSync(":memory:"),op=new OperatorStore(db,{isAvailable:()=>false,encrypt(){throw Error("offline");},decrypt(){throw Error("offline");}});
+  const s=op.topics;
+  try{
+    const sc=s.resolveScope({platform:"desktop",channelId:"test-assistant",chatId:"desktop",threadKey:"desktop",chatType:"local",principalId:"owner",authorityVersion:"v1"});
+    const auth:TopicAuthority={scopeId:sc.id,principalId:"owner",authorityVersion:"v1",contextFingerprint:"v1",isOwner:true};
+    const topic=s.createTopic({scopeId:sc.id,title:"原任务",auth});
+    const item=op.createTopicWorkItem({topicId:topic.id,title:"需要审阅的结果",objective:"核对原结果",auth,sourceKey:"source",actionKey:"create"});
+    s.registerExecution({itemId:item.id,topicId:topic.id,executionKey:"actual",specRevision:1,attempt:"one",auth,execution:{key:"actual",status:"queued"}});
+    s.recordExecution({itemId:item.id,topicId:topic.id,executionKey:"actual",specRevision:1,attempt:"one",auth,state:"succeeded",receipt:{result:"真实证据"}});
+    const wake=s.prepareMainReviewWake({itemId:item.id,topicId:topic.id,specRevision:1,auth,originalSourceKey:"source"})!;
+    expect(s.isMainReviewDue(wake)).toBeTrue();
+    expect(s.pendingMainReviewWakes()).toHaveLength(1);
+    const current=s.getCurrentWorkItem(item.id,auth)!;
+    s.requestOwnerReview({itemId:item.id,topicId:topic.id,expectedRevision:current.revision,expectedSpecRevision:1,auth,prompt:"请亲自核对结果",sourceKey:"explicit",actionKey:"request"});
+    expect(s.hasPendingOwnerReview(item.id,topic.id,auth)).toBeTrue();
+    expect(s.isMainReviewDue(wake)).toBeFalse();
+    expect(s.pendingMainReviewWakes()).toHaveLength(0);
+    expect(db.prepare("SELECT status FROM assistant_message_bindings WHERE id=?").get(wake.actionId)).toEqual({status:"cancelled"});
+    expect(s.getCurrentWorkItem(item.id,auth)?.businessState).toBe("awaiting_review");
+    expect(s.prepareMainReviewWake({itemId:item.id,topicId:topic.id,specRevision:1,auth,originalSourceKey:"source"})).toBeUndefined();
+  }finally{op.db.close();}
+});

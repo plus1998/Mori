@@ -2482,6 +2482,14 @@ export class MoriTopicStore {
       }
       this.run("UPDATE assistant_work_items SET revision=revision+1,updated_at=? WHERE id=?",stamp(),input.itemId);
       this.settleAction(action.id,"committed",receipt);
+      // An explicit human decision supersedes an unregistered internal review.
+      // Already registered Bus commands retain their factual receipt and must
+      // recheck the human hold before delivery rather than being erased here.
+      for(const wake of this.rows(`SELECT id FROM assistant_message_bindings WHERE scope_id=? AND topic_id=? AND item_id=?
+        AND principal_id=? AND authority_version=? AND context_fingerprint=? AND expected_spec_revision=?
+        AND intent='main_review_wake' AND status='prepared'`,
+        input.auth.scopeId,input.topicId,input.itemId,input.auth.principalId,input.auth.authorityVersion,input.auth.contextFingerprint,item.spec_revision))
+        this.settleAction(wake.id,"cancelled",{reason:"原用户已被明确请求人工验收。"});
       return {state:input.deferred?"awaiting_native_final":"requested",prompt};
     });
   }
