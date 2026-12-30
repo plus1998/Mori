@@ -427,7 +427,7 @@ describe("OperatorHost", () => {
       await receive("help", "助理，帮我分析一下", false);
       expect(owner.at(-1)).toBe("助理，帮我分析一下");
       expect(searches.filter((text) => text === "助理，帮我分析一下")).toHaveLength(1);
-      expect(adapter.reactions.map((r) => r.messageId)).toEqual(["om_ping","om_follow"]);
+      expect(adapter.reactions.map((r) => r.messageId)).toEqual(["om_ping","om_follow","om_help"]);
 
       const instance = {
         kind: "work", id: host.assistantId, operator: host,
@@ -446,14 +446,14 @@ describe("OperatorHost", () => {
       const proposal = "巡检服务超时时只记日志，建议连续三次查不到也发告警。";
       const batch = await receive("proposal", proposal, false);
       expect(owner.at(-1)).toBe(proposal);
-      // Low-confidence IGNORE is a discretionary Main turn, not a forced Get/reply.
-      expect(adapter.reactions.at(-1)?.messageId).toBe("om_follow");
+      // Passing low-confidence attention is a reception fact (Get), not a forced business reply.
+      expect(adapter.reactions.at(-1)?.messageId).toBe("om_proposal");
       expect(batch.triageRunId).toBeUndefined();
       expect(host.store.inbox.getBySourceRef(batch.eventIds[0]!)?.classification).toBe("ambient_pending");
       confidence = 0.65;
       await receive("chatter", "早上好", false);
       expect(label("chatter")).toBe("无需处理");
-      expect(adapter.reactions.at(-1)?.messageId).toBe("om_follow");
+      expect(adapter.reactions.at(-1)?.messageId).toBe("om_proposal");
 
       // Only the Agent's selection should receive historical Get reactions, even on a bare mention.
       await host.setActivation({ enabled: true, enabledPlatforms: ["feishu"] });
@@ -839,6 +839,8 @@ describe("OperatorHost", () => {
     let release!:()=>void, entered!:()=>void;
     const blocked=new Promise<void>(resolve=>release=resolve);
     const inFlight=new Promise<void>(resolve=>entered=resolve);
+    let releaseMain!:()=>void,mainEntered!:()=>void;
+    const mainBlocked=new Promise<void>(resolve=>releaseMain=resolve),mainStarted=new Promise<void>(resolve=>mainEntered=resolve);
     const host=new OperatorHost({
       dataDir:base,dbPath:base+"/operator.sqlite",secretCodec:createTestSecretCodec(),desktopProjects:()=>[{path:"/private/NEVER_SEND",name:"私人项目"}],
       createFeishuAdapter:cfg=>(adapter=new FakeFeishuAdapter(cfg)),resolveTriageModelRoute:testJevRoute,
@@ -876,6 +878,8 @@ describe("OperatorHost", () => {
       }) as typeof fetch,
       runOwnerOperator:async({batch,message,principal,ambientReview,ambientContext})=>{
         runs.push({source:message.platformMessageId,review:ambientReview===true,context:ambientContext??""});
+        expect(adapter.reactions.filter(r=>r.messageId===message.platformMessageId&&r.emoji==="get")).toHaveLength(1);
+        if(batch.combinedText==="等待Main实际工作"){mainEntered();await mainBlocked;}
         if(batch.combinedText==="optional failure")throw Error("synthetic model failure");
         if(batch.combinedText==="optional quiet"||batch.combinedText==="circuit"||batch.combinedText.startsWith("lost-"))return ""; // successful Main decision not to engage
         const auth=host.topicAuthority(message,principal);
@@ -916,7 +920,7 @@ describe("OperatorHost", () => {
       await host.toggleChannel({channelId,enabled:true});
       host.bindOwnerIdentity({channelId,platformUserId:"ou_owner_001"});
       // A first natural request receives a medium classifier confidence;
-      // it may be reviewed by Main but never auto-acked or forced to reply.
+      // passing attention acknowledges receipt immediately, without forcing a business reply.
       signals.set("请查今天的积分签到",[0.74]);
       const first=msg("first","请查今天的积分签到");
       const a=await receive(first);
@@ -924,7 +928,7 @@ describe("OperatorHost", () => {
       expect(a.batch?.status).toBe("replied");
       expect(runs.at(-1)).toMatchObject({source:first.platformMessageId,review:true});
       expect(adapter.sentTexts.at(-1)?.address.replyToMessageId).toBe(first.platformMessageId);
-      expect(adapter.reactions).toEqual([]);
+      expect(adapter.reactions.map(r=>r.messageId)).toEqual([first.platformMessageId]);
       // Reproduce the actual sparse-group gap without sleeping or touching
       // real data: these are real host/Outbox receipts in this isolated DB.
       const old=new Date(Date.now()-37*60_000).toISOString();
@@ -943,7 +947,17 @@ describe("OperatorHost", () => {
       expect(host.store.listTraceSteps(d.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
         anchor:"recent_reply",reason:"owner_discretionary_context",attempts:[{attention:"ignore",confidence:0.6}],
       });
-      expect(adapter.reactions).toEqual([]);
+      expect(adapter.reactions.map(r=>r.messageId)).toEqual([first.platformMessageId,deictic.platformMessageId]);
+      // Same production class: JEV low-confidence IGNORE passes to a slow
+      // authorized Main. GET must precede any business work or IM reply.
+      signals.set("等待Main实际工作",[0.4]);
+      const slowMain=msg("slow-main","等待Main实际工作");
+      await host.handleInboundMessage(slowMain);await mainStarted;
+      expect(adapter.reactions.filter(r=>r.messageId===slowMain.platformMessageId)).toEqual([{messageId:slowMain.platformMessageId,emoji:"get"}]);
+      expect(adapter.sentTexts.some(x=>x.address.replyToMessageId===slowMain.platformMessageId)).toBe(false);
+      await host.handleInboundMessage(slowMain);
+      expect(adapter.reactions.filter(r=>r.messageId===slowMain.platformMessageId)).toHaveLength(1);
+      releaseMain();expect((await finish(slowMain)).batch?.status).toBe("replied");
       const choices=msg("long-choices","给出方案",{mentionedBot:true});
       expect((await receive(choices)).batch?.status).toBe("replied");
       expect(longChoiceReply.length).toBeGreaterThan(1748);
@@ -1102,6 +1116,7 @@ describe("OperatorHost", () => {
       expect(seen).toHaveLength(n);
       expect(runs.filter(x=>x.source===cir.row?.platformMessageId)).toHaveLength(1);
       expect(cir.batch?.status).toBe("ignored"); // actual Agent quiet, not a lost ingress
+      expect(adapter.reactions.filter(r=>r.messageId===cir.row?.platformMessageId)).toHaveLength(1); // unavailable classifier still handed it to Main
       expect(host.store.listTraceSteps(cir.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
         reason:"owner_discretionary_unavailable",attempts:[{status:"unavailable",cause:"circuit_open"}]});
       // True @-only policy cannot be bypassed by context / circuit fallback.
@@ -1109,7 +1124,9 @@ describe("OperatorHost", () => {
       const strict=await receive(msg("strict","继续看看"));
       expect(strict.row?.ingestStatus).toBe("ignored_no_mention");
       expect(runs.some(x=>x.source==="om_strict")).toBe(false);
-    } finally {release();await host.close();rmSync(base,{recursive:true,force:true});}
+      for(const id of ["om_strict","om_risk","om_slow","om_other-target","om_foreign-quote"])
+        expect(adapter.reactions.some(r=>r.messageId===id)).toBe(false);
+    } finally {release();releaseMain();await host.close();rmSync(base,{recursive:true,force:true});}
   },35000);
   test("defaults Operator to inactive on a fresh store, gates IM tools until activated, and supports clean deactivation", async () => {
     let fakeAdapter: FakeFeishuAdapter | undefined;

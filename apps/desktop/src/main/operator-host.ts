@@ -450,6 +450,7 @@ export class OperatorHost {
   private readonly readingInboundQuotes = new Set<string>();
   private readonly pendingMentionGets = new Map<string, Set<string>>();
   private readonly mentionGets = new Set<string>();
+  private readonly mentionGetsInFlight=new Map<string,Promise<void>>();
   private readonly chatNameCache = new Map<string, { name: string; fetchedAt: number }>();
   private readonly chatNameChannelFetchedAt = new Map<string, number>();
   private readonly chatNameSingleFetchedAt = new Map<string, number>();
@@ -5121,17 +5122,20 @@ export class OperatorHost {
 
   private async addMentionGet(channelId: string, messageId: string) {
     const key = JSON.stringify([channelId, messageId]);
+    const source=this.store.findInboundEventByPlatformMessageId(channelId,messageId);
+    const receipt=source&&this.store.inbox.getBySourceRef(source.id);
+    if(receipt?.recalledAt!==undefined||receipt?.state==="cancelled")throw Error("原消息已撤回或取消，未发送 Get。");
     if (this.mentionGets.has(key)) return "duplicate";
-    this.mentionGets.add(key);
-    if (this.mentionGets.size > 256) this.mentionGets.delete(this.mentionGets.values().next().value!);
-    try {
-      if (!(await this.registry.addReactionIfSupported(channelId, messageId, "get")))
-        throw new Error("当前通道不支持表情回应。");
-      return "added";
-    } catch (error) {
-      this.mentionGets.delete(key);
-      throw error;
-    }
+    const inflight=this.mentionGetsInFlight.get(key);
+    if(inflight){await inflight;return "duplicate";}
+    const send=(async()=>{
+      if (!(await this.registry.addReactionIfSupported(channelId, messageId, "get")))throw Error("当前通道不支持表情回应。");
+      // Only a successful transport completion confers an existing Get fact.
+      this.mentionGets.add(key);
+      if(this.mentionGets.size>256)this.mentionGets.delete(this.mentionGets.values().next().value!);
+    })();
+    this.mentionGetsInFlight.set(key,send);
+    try{await send;return "added";}finally{this.mentionGetsInFlight.delete(key);}
   }
 
   private async acknowledgeSelectedMessages(meta: MoriAssistantImMessageMeta | undefined, ids: unknown,authority?:TopicAuthority) {
@@ -5542,6 +5546,16 @@ export class OperatorHost {
         summary:ambientReview?"相关性待本助理判断，未强制回复或自动确认。":"轻分类确认相关，交给助理。",
         durationMs:Date.now()-gateStarted,detail:{...detail,reason,ambientReview}});
       for(const id of batch.eventIds)this.store.inbox.classifySource(id,ambientReview?"ambient_pending":"related");
+    }
+    // GET is the receipt for an authorized message that has passed the
+    // intake/attention gate, not a claim that Main accepted any business
+    // work. Start immediately and never wait for native work.
+    if(ambient&&current()&&(!attentionContextCurrent||attentionContextCurrent())){
+      for(const id of batch.eventIds){
+        const event=this.store.inboundEvent(id);
+        if(event?.channelId===batch.channelId&&event.chatId===batch.chatId&&event.rawMeta.senderType==="user")
+          void this.addMentionGet(event.channelId,event.platformMessageId).catch(error=>this.deps.reportError?.(error));
+      }
     }
     // A genuine same-group human quote can grant shared identity only; the
     // other requester's original native context and work evidence stay private.
