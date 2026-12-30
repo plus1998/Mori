@@ -5730,11 +5730,11 @@ function ProjectionSubagentRunInstanceStrip({ agent }: { agent: ThreadRunProject
             </span>
             <span className="subagent-run-instance-split-values">
               <span>
-                <small>IN</small>
+                <small>{i18n.t("desktopGlobal.metrics.inputShort")}</small>
                 {formatTokenCount(usage.inputTokens)}
               </span>
               <span>
-                <small>OUT</small>
+                <small>{i18n.t("desktopGlobal.metrics.outputShort")}</small>
                 {formatTokenCount(usage.outputTokens)}
               </span>
             </span>
@@ -5752,11 +5752,11 @@ function ProjectionSubagentRunInstanceStrip({ agent }: { agent: ThreadRunProject
             </span>
             <span className="subagent-run-instance-split-values">
               <span>
-                <small>READ</small>
+                <small>{i18n.t("desktopGlobal.metrics.readShort")}</small>
                 {formatTokenCount(usage.cacheReadTokens)}
               </span>
               <span>
-                <small>WRITE</small>
+                <small>{i18n.t("desktopGlobal.metrics.writeShort")}</small>
                 {formatTokenCount(usage.cacheCreationTokens)}
               </span>
             </span>

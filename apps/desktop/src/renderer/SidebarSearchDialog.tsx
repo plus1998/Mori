@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import {
   Activity,
   Clock3,
@@ -222,7 +223,7 @@ export function buildSidebarSearchResults(
       key: `thread:${thread.id}`,
       thread,
       statuses,
-      projectName: projectNames.get(thread.workspacePath) ?? (pathToName(thread.workspacePath) || "项目"),
+      projectName: projectNames.get(thread.workspacePath) ?? (pathToName(thread.workspacePath) || i18n.t("desktopGlobal.search.projectFallback")),
     });
   }
   const newThreadDraftResults: SidebarSearchResult[] = [];
@@ -307,7 +308,7 @@ export function buildSidebarSearchResults(
       kind: "todo",
       key: `todo:${todo.id}`,
       todo,
-      projectName: projectNames.get(todo.projectPath) ?? (pathToName(todo.projectPath) || "项目"),
+      projectName: projectNames.get(todo.projectPath) ?? (pathToName(todo.projectPath) || i18n.t("desktopGlobal.search.projectFallback")),
     }));
   const websiteResults: SidebarSearchResult[] = (resources.websites ?? EMPTY_WEBSITES)
     .filter(
@@ -599,7 +600,7 @@ export function SidebarSearchDialog({
                   ["scheduled_message", t("scheduling.session_message")],
                   ["thread", t("nav.threads")],
                   ["project", t("nav.projects")],
-                  ["todo", t("nav.todos", "待办")],
+                  ["todo", t("nav.todos", i18n.t("desktopGlobal.search.todoFallback"))],
                   ["web_chat", t("nav.websites", "网站")],
                   ["ssh_bookmark", t("nav.sshBookmarks", "SSH 书签")],
                   ["browser_page", t("nav.pages", "网页")],
@@ -632,7 +633,7 @@ export function SidebarSearchDialog({
               ["all", t("nav.all", "全部")],
               ["projects", t("nav.projects")],
               ["threads", t("nav.searchSessions", "会话")],
-              ["todos", t("nav.todos", "待办")],
+              ["todos", t("nav.todos", i18n.t("desktopGlobal.search.todoFallback"))],
               ["websites", t("nav.websites", "网站")],
               ["ssh", t("nav.sshBookmarks", "SSH 书签")],
               ["pages", t("nav.pages", "网页")],
@@ -740,7 +741,7 @@ function SearchResultGroup({
                   : result.kind === "scheduled_message"
                     ? result.message.name
                     : result.kind === "todo"
-                      ? result.todo.text || "待办"
+                      ? result.todo.text || i18n.t("desktopGlobal.search.todoFallback")
                       : result.kind === "web_chat"
                         ? result.item.title
                         : result.kind === "ssh_bookmark"

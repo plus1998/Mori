@@ -47,6 +47,7 @@ export interface MoriScheduledReceipt {
 
 export class MoriNotificationUncertainError extends Error {}
 
-export function moriScheduledActionLabel(action: MoriScheduledAction): string {
+export function moriScheduledActionLabel(action: MoriScheduledAction,locale="zh-CN"): string {
+  if(locale.toLowerCase().startsWith("en"))return action.type==="reminder"?"Reminder":action.type==="check_task"?"Check task":"Delayed execution";
   return action.type === "reminder" ? "提醒" : action.type === "check_task" ? "检查任务" : "延时执行";
 }

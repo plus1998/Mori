@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { canUseOpenAIAccountCredentials } from "../../shared/openai-account";
 interface CodexOAuthLoginProps {
   status: { isLoggedIn: boolean; message: string; authState?: import("../../shared/openai-account").OpenAIAccountAuthState };
@@ -7,6 +8,7 @@ interface CodexOAuthLoginProps {
 }
 
 export function CodexOAuthLogin({ status, loggingIn, onLoginClick, onLogoutClick }: CodexOAuthLoginProps) {
+  const { t } = useTranslation();
   return (
     <div className="codex-oauth-login">
       <div className="status">
@@ -21,14 +23,14 @@ export function CodexOAuthLogin({ status, loggingIn, onLoginClick, onLogoutClick
           disabled={loggingIn}
           className="login-button"
         >
-          {loggingIn ? "登录中..." : "登录 OpenAI 账号"}
+          {loggingIn ? t("desktopGlobal.oauth.signingIn") : t("desktopGlobal.oauth.login")}
         </button>
       ) : (
         <button
           onClick={onLogoutClick}
           className="logout-button"
         >
-          退出登录
+          {t("desktopGlobal.oauth.logout")}
         </button>
       )}
     </div>

@@ -149,7 +149,7 @@ export function ClaudeLoginPanel() {
   return (
     <section className="providers-list-section codex-accounts-panel claude-login-panel">
       <div className="codex-accounts-hero">
-        <div className="codex-accounts-heading"><h2>Claude Login</h2></div>
+        <div className="codex-accounts-heading"><h2>{t("desktopGlobal.auth.claudeLogin")}</h2></div>
         <div className="codex-account-header-actions">
           <button type="button" className="codex-action-secondary" disabled={Boolean(pending)} onClick={() => { setError(undefined); void refresh().catch(showError); }}>{t("common.refresh")}</button>
           <button type="button" className="settings-primary-button" disabled={Boolean(pending) || loadingEditor} onClick={openCreate}>

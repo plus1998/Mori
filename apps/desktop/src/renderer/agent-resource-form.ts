@@ -182,7 +182,7 @@ export function createBlankMainAgentPromptForm(options: ResourceFormOptions = {}
   return {
     ...form,
     id: createUniqueResourceId("user.custom.prompt", options.existingIds ?? []),
-    name: createUniqueResourceName("自定义提示词", options.existingNames ?? []),
+    name: createUniqueResourceName(i18n.t("desktopGlobal.resource.customPromptName"), options.existingNames ?? []),
     agents: [],
     guidancePrompt: "",
     mainSystemPromptPreset: "custom_append",
@@ -197,7 +197,7 @@ export function createBlankSubagentOrchestrationForm(
   return {
     ...form,
     id: createUniqueResourceId("user.custom.orchestration", options.existingIds ?? []),
-    name: createUniqueResourceName("SubAgents 编排", options.existingNames ?? []),
+    name: createUniqueResourceName(i18n.t("desktopGlobal.resource.defaultOrchestrationName"), options.existingNames ?? []),
     mainProviderId: "",
     mainModelId: "",
     mainCandidateModelId: "",
@@ -298,7 +298,7 @@ export function buildMainAgentPromptFromForm(
     throw new Error(i18n.t("orchestrationResource.validation.nameRequired"));
   }
   if (!prompt) {
-    throw new Error("自定义提示词正文不能为空。");
+    throw new Error(i18n.t("desktopGlobal.resource.emptyPrompt"));
   }
   return {
     id,
@@ -404,7 +404,7 @@ function buildAgentsFromForm(
       validateClaudeSubagentCompactWindow(claudeAutoCompactWindow, displayName);
     if (agentForm.enabled) {
       if (agentForm.providerId === "eco-coding-chatgpt" && !agentForm.accountId?.trim()) {
-        throw new Error(`${displayName} 的 ChatGPT OAuth 模型尚未选择账号，请先选择账号和模型。`);
+        throw new Error(i18n.t("desktopGlobal.resource.oauthUnselected",{name:displayName}));
       }
       if (agentForm.providerId !== "openai") {
         assertCandidateModelSelected(displayName, agentForm.candidateModelId);

@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import type { ScheduleTrigger } from "../shared/scheduling";
 import { messageDurationSeconds, type MessageDuration } from "./scheduled-message-form";
 import { messageDurationFromSeconds } from "./scheduled-message-form";
@@ -18,7 +19,7 @@ export function localScheduleDate(value: string): string {
 
 export function scheduleTriggerFor(form: ScheduleTimingForm): ScheduleTrigger {
   if (form.triggerType === "cron") return { type: "cron", expression: form.cron, timezone: form.timezone };
-  if (!form.at || !Number.isFinite(Date.parse(form.at))) throw new Error("请选择有效时间 / Choose a valid time");
+  if (!form.at || !Number.isFinite(Date.parse(form.at))) throw new Error(i18n.t("desktopGlobal.schedule.invalidTime"));
   const at = new Date(form.at).toISOString();
   return form.triggerType === "at" ? { type: "at", at } : { type: "interval", everySeconds: messageDurationSeconds(form.interval), anchorAt: at };
 }

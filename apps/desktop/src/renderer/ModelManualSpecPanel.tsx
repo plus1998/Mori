@@ -58,7 +58,7 @@ function TriStateField({
   return (
     <div className="model-spec-field model-spec-field-tristate">
       <span className="model-spec-field-label">{label}</span>
-      {hint ? <span className="model-spec-field-caption">catalog · {hint}</span> : null}
+      {hint ? <span className="model-spec-field-caption">{t("modelSpec.catalogHint",{hint})}</span> : null}
       <div className="model-spec-segmented" role="group" aria-label={label}>
         {options.map((option) => (
           <button

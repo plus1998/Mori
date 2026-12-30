@@ -411,7 +411,7 @@ export function VideoGenerationToolPanel({
         )}
         {input.duration > maxDuration && (
           <p role="alert" className="generation-error">
-            {t("video.maxDuration", { max: maxDuration })}
+            {t("video.maxDuration", { count: maxDuration })}
           </p>
         )}
         <div className="video-actions">

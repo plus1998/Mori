@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import { type CSSProperties, useCallback, useEffect, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { fitBrowserViewport, responsiveBrowserViewport } from "../shared/browser-viewport";
@@ -23,7 +24,7 @@ export interface BrowserWebviewPersistentHostProps {
 function resolveBrowserErrorHost(url?: string): string {
   const value = url?.trim();
   if (!value || value === "about:blank") {
-    return "此站点";
+    return i18n.t("desktopGlobal.browser.site");
   }
   try {
     return new URL(value).hostname || value;

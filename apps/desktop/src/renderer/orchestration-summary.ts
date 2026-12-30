@@ -163,7 +163,7 @@ function summarizeToolRiskLabels(policy: ToolPolicy): string[] {
     labels.push(i18n.t("orchestrationResource.risk.network"));
   }
   if ((policy.mcp?.allowedServers.length ?? 0) > 0 || (policy.mcp?.allowedTools.length ?? 0) > 0) {
-    labels.push("连接器");
+    labels.push(i18n.t("desktopGlobal.orchestration.connector"));
   }
   return dedupeRiskLabels(labels);
 }

@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import {
   AlertCircle,
   ArrowRight,
@@ -22,7 +23,7 @@ import { supabaseCloudProjectRef } from "../shared/supabase-deployment";
 import { CustomSelect } from "./components/CustomSelect";
 
 function requireDeploymentApi() {
-  if (!window.eco) throw new Error("桌面 Supabase 部署接口不可用。");
+  if (!window.eco) throw new Error(i18n.t("desktopGlobal.supabase.desktopUnavailable"));
   return window.eco;
 }
 
@@ -203,7 +204,7 @@ export function SupabaseDeploymentPanel({
             <div>
               <div className="cs-cloud-field-heading">
                 <label className="cs-field-label" htmlFor="cs-cloud-token">
-                  Personal Access Token
+                  {t("desktopGlobal.supabase.personalAccessToken")}
                 </label>
                 <a
                   className="cs-cloud-link"

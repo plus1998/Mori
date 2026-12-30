@@ -34,13 +34,7 @@ const UI_ATTRIBUTE_NAMES = new Set([
  * wrong in en-US right now, not a state we accept: localizing a screen means deleting its entry or
  * lowering its number in the same change, and new code must never add one.
  */
-const HARDCODED_COPY_BASELINE: Record<string, number> = {
-  "src/renderer/CommitModelPricingCompact.tsx": 3,
-  "src/renderer/ComposerPlanModeToggle.tsx": 3,
-  "src/renderer/RoutePricingDisplay.tsx": 2,
-  "src/renderer/ComposerSkillsSlashMenu.tsx": 1,
-  "src/renderer/components/CodexOAuthLogin.tsx": 1,
-};
+const HARDCODED_COPY_BASELINE: Record<string, number> = {};
 
 function rendererSourceFiles(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {

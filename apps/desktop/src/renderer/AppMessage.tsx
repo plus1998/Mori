@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import { useCallback, useEffect, useState } from "react";
 
 export type AppMessageKind = "success" | "error" | "info";
@@ -68,7 +69,7 @@ export function formatDurationMs(ms: number): string {
 }
 
 /** Strip Electron's `Error invoking remote method '…': Error: …` wrapper for UI display. */
-export function formatIpcInvokeError(caught: unknown, fallback = "操作失败"): string {
+export function formatIpcInvokeError(caught: unknown, fallback = i18n.t("desktopGlobal.operationFailed")): string {
   const raw = caught instanceof Error ? caught.message : String(caught);
   const stripped = raw
     .replace(/^Error invoking remote method '[^']+':\s*/i, "")

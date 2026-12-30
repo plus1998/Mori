@@ -16,7 +16,7 @@ import "./styles.css";
 import "./browser-window.css";
 
 function requireBrowserApi(): EcoDesktopApi {
-  if (!window.eco) throw new Error("浏览器窗口未连接桌面服务。");
+  if (!window.eco) throw new Error(i18n.t("desktopGlobal.browser.desktopUnavailable"));
   return window.eco;
 }
 const eco = requireBrowserApi();

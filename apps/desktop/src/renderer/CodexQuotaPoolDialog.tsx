@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import { useQuotaPools } from "./useQuotaPools";
 import { ACP_MODEL_VENDOR_ICONS, type AcpModelOption, type AcpModelVendor } from "../shared/acp-model-vendor";
 import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
@@ -524,20 +525,20 @@ function useQuotaPoolData(
   const antigravityById = new Map(antigravityAccounts?.map(account => [account.id, account]));
   const grokById = new Map(grokAccounts?.map(account => [account.id, account]));
   const { accounts: watchedCodex, recommended: codex } = rankPoolAccounts(pools.codex.ids, codexById, (account, purpose) => {
-    if (!canSwitchCodexAccount(account) || !canRefreshCodexQuota(account)) return { blocked: "账号不可用" };
+    if (!canSwitchCodexAccount(account) || !canRefreshCodexQuota(account)) return { blocked: i18n.t("desktopGlobal.quota.accountUnavailable") };
     if (!account.quota || account.quotaRefresh?.error || codexQuotaResetIsDue(account, now)) return;
     return codexDispatchQuota(account.quota, account.subscription, purpose);
   }, now, activeTab === "codex" ? continuingId : undefined);
   const { accounts: watchedAntigravity, recommended: antigravity } = rankPoolAccounts(
     pools.antigravity.ids, antigravityById, (account, purpose) => {
-      if (!canSwitchAntigravityAccount(account)) return { blocked: "账号不可用" };
+      if (!canSwitchAntigravityAccount(account)) return { blocked: i18n.t("desktopGlobal.quota.accountUnavailable") };
       const state = antigravityQuotas[antigravityQuotaKey(account)];
       const quota = state?.quota ?? account.quota;
       if (state?.error || !quota || antigravityQuotaResetIsDue(quota, now)) return;
       return antigravityModel ? agyDispatchQuota(quota, antigravityModel, purpose) : antigravityPoolQuota(quota, undefined, now, purpose);
     }, now, activeTab === "antigravity" ? continuingId : undefined);
   const { accounts: watchedGrok, recommended: grok } = rankPoolAccounts(pools.grok.ids, grokById, account => {
-    if (!canSwitchGrokAccount(account)) return { blocked: "账号不可用" };
+    if (!canSwitchGrokAccount(account)) return { blocked: i18n.t("desktopGlobal.quota.accountUnavailable") };
     const result = resolveEffectiveGrokQuotaResult(grokQuotas[account.id]?.result ?? getCachedGrokQuota(account.id), account.quota);
     if (!result?.ok || grokQuotaResetIsDue(result.quota, now)) return;
     return grokDispatchQuota(result.quota);

@@ -1,3 +1,4 @@
+import { i18n } from "../i18n";
 import { Laptop, Loader2, RefreshCw, Share2, Terminal } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -18,7 +19,7 @@ export function SharedCodexAccountCard({
   const [busy, setBusy] = useState<"connect" | "quota" | null>(null);
   const [error, setError] = useState("");
   const source = account.sharedSource;
-  if (!source) throw new Error("共享账号缺少主设备信息。");
+  if (!source) throw new Error(i18n.t("desktopGlobal.sharedAccountSourceMissing"));
   const unavailable = source.state === "revoked" || source.state === "reauthorization_required";
   const valid = account.isLoggedIn;
   const key =
@@ -42,7 +43,7 @@ export function SharedCodexAccountCard({
     setError("");
     try {
       const api = window.eco;
-      if (!api) throw new Error("桌面服务尚未就绪。");
+      if (!api) throw new Error(i18n.t("desktopGlobal.serviceNotReady"));
       if (operation === "connect") await api.openAIAccountsSharingConnect(account.id);
       else await api.openAIAccountsQueryQuota(account.id);
     } catch (cause) {

@@ -1,3 +1,4 @@
+import { i18n } from "../i18n";
 import {
   ArrowRight,
   Check,
@@ -66,7 +67,7 @@ export function CodexAccountSharingDialog({
     setLoading(true);
     try {
       const api = window.eco;
-      if (!api) throw new Error("桌面服务尚未就绪。");
+      if (!api) throw new Error(i18n.t("desktopGlobal.serviceNotReady"));
       const next = await api.openAIAccountsSharingGet();
       if (!mounted.current) return;
       setSnapshot(next);
@@ -105,7 +106,7 @@ export function CodexAccountSharingDialog({
       const available = new Set(devices.map((d) => d.id));
       const recipients = selected.filter((id) => available.has(id));
       const api = window.eco;
-      if (!api) throw new Error("桌面服务尚未就绪。");
+      if (!api) throw new Error(i18n.t("desktopGlobal.serviceNotReady"));
       const next = await api.openAIAccountsSharingSave(accountId, recipients);
       if (!mounted.current) return;
       setSnapshot(next);

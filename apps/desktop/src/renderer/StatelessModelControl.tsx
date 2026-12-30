@@ -50,7 +50,7 @@ export function StatelessModelControl({
         onAddProvider={onAddProvider}
         onEditProvider={onEditProvider}
         onSelect={(selection) => {
-          if (!selection.candidateModelId) throw new Error("模型缺少候选标识，请重新选择。");
+          if (!selection.candidateModelId) throw new Error(t("desktopGlobal.models.missingCandidate"));
           return onChange({
             providerId: selection.providerId,
             modelId: selection.modelId,

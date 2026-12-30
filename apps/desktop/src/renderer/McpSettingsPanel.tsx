@@ -819,7 +819,7 @@ function McpServerEditor({
                           ),
                         )
                       }
-                      placeholder="KEY"
+                      placeholder={t("desktopGlobal.mcp.variableName")}
                     />
                     <SettingsInput
                       value={entry.value}
@@ -830,7 +830,7 @@ function McpServerEditor({
                           ),
                         )
                       }
-                      placeholder="value"
+                      placeholder={t("desktopGlobal.mcp.variableValue")}
                     />
                     <SettingsButton
                       variant="ghost"

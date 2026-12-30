@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { Check, Infinity, List, MessageCircle } from "lucide-react";
 import {
   type CSSProperties,
@@ -47,6 +48,7 @@ export function ComposerPlanModeToggle({
   saving,
   onSelect,
 }: ComposerPlanModeToggleProps) {
+  const { t }=useTranslation();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -125,7 +127,7 @@ export function ComposerPlanModeToggle({
       <span className="composer-toolbar-trigger-label">{current.title}</span>
     </button>
   ) : (
-    <span className={className} title="当前对话进行中，工作模式不可修改">
+    <span className={className} title={t("desktopGlobal.composer.modeLocked")}>
       <SessionModeIcon mode={sessionMode} className="composer-toolbar-trigger-icon" />
       <span className="composer-toolbar-trigger-label">{current.title}</span>
     </span>
@@ -160,16 +162,17 @@ function ComposerSessionModePopover({
   disabled: boolean;
   onSelect: (mode: SessionMode) => void;
 }) {
+  const { t }=useTranslation();
   return createPortal(
     <div
       ref={panelRef}
       className="composer-codex-popover composer-plan-mode-popover"
       role="dialog"
-      aria-label="想以何种方式工作？"
+      aria-label={t("desktopGlobal.composer.modeQuestion")}
       style={panelStyle}
     >
       <header className="composer-codex-popover-header">
-        <p className="composer-codex-popover-title">想以何种方式工作？</p>
+        <p className="composer-codex-popover-title">{t("desktopGlobal.composer.modeQuestion")}</p>
       </header>
       <ul className="composer-codex-popover-list">
         {SESSION_MODE_UI.map((option) => (
@@ -190,7 +193,7 @@ function ComposerSessionModePopover({
               </span>
               <span className="composer-codex-popover-body">
                 <span className="composer-codex-popover-item-title">{option.title}</span>
-                <span className="composer-codex-popover-item-desc">{option.description}</span>
+                <span className="composer-codex-popover-item-desc">{t(`desktopGlobal.composer.modeDescription.${option.value}`)}</span>
               </span>
               <span
                 className={

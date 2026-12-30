@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import type { TFunction } from "i18next";
 import { codexQuotaResetAt, codexQuotaPeriod } from "../shared/codex-quota-window";
 import { codexBillingPeriodEndAt } from "../shared/codex-quota-refresh";
@@ -200,8 +201,8 @@ export class CodexQuotaMonitor {
           return;
         }
         const account = accounts.find((entry) => entry.id === accountId);
-        if (!account) throw new Error("此会话选定的账号已被移除，请重新选择模型账号。");
-        if (!canUseOpenAIAccountCredentials(account)) throw new Error("此会话选定的账号需要重新登录。");
+        if (!account) throw new Error(i18n.t("desktopGlobal.quota.accountRemoved"));
+        if (!canUseOpenAIAccountCredentials(account)) throw new Error(i18n.t("desktopGlobal.quota.needsSignIn"));
         const quota = account.quota;
         if (quota) {
           const snapshot: CodexQuotaReminderSnapshot = {

@@ -125,7 +125,7 @@ export function ScheduledMessageDialog({ threadId, newThread, planApproval: init
       void hydrateComposerImageAttachments([image], contextKey, request => window.eco!.readPromptImageChunk(request))
         .then(([loaded]) => {
           if (!loaded) return;
-          if (!loaded.previewUrl) throw new Error("图片预览不可用 / Image preview is unavailable");
+          if (!loaded.previewUrl) throw new Error(t("desktopGlobal.schedule.imageUnavailable"));
           if (cancelled) { revokeComposerAttachmentPreviews([loaded]); return; }
           imagePreviews.current.push(loaded);
           setImages(current => current.map(item => item.id === image.id ? loaded : item));

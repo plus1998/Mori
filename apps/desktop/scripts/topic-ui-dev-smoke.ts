@@ -13,6 +13,7 @@ import { runNativeTopicScenario } from "./topic-native-dev-scenario";
 import {seedWorkGroupFixture,runWorkGroupScenario} from "./topic-work-group-dev-scenario";
 import {runTrayPrimaryScenario} from "./topic-tray-primary-dev-scenario";
 import {initialLoadGate,seedInitialLoad,runInitialLoadScenario} from "./topic-initial-loading-dev-scenario";
+import {runGlobalLocaleScenario} from "./global-locale-dev-scenario";
 import {runActivityNavigationScenario} from "./topic-activity-navigation-dev-scenario";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -54,6 +55,7 @@ const modelComposer=process.argv.includes("--composer-model");
 const workGroupMode=process.argv.includes("--work-group");
 const trayPrimaryMode=process.argv.includes("--tray-primary");
 const activityNavigationMode=process.argv.includes("--activity-navigation");
+const globalLocaleMode=process.argv.includes("--global-locale");
 const initialLoadingMode=process.argv.includes("--initial-loading");
 const webSidebarMode=process.argv.includes("--web-sidebar");
 const topicOverlayMode=process.argv.includes("--topic-overlay");
@@ -464,7 +466,9 @@ try {
   }
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
-  if(initialLoadingMode&&groupFixture&&loadingFixture){
+  if(globalLocaleMode){
+    await runGlobalLocaleScenario(app!,page,root,process.argv.includes("--native-locale"));
+  }else if(initialLoadingMode&&groupFixture&&loadingFixture){
     await runInitialLoadScenario(app!,page,root,profile,groupFixture,loadingFixture);
   }else if(activityNavigationMode&&groupFixture){
     await runActivityNavigationScenario(app!,page,root,threadId,groupFixture);

@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import type { PromptImageAttachment, PromptImageStageRequest, PromptImageStageResult } from "../shared/ipc";
 import type { ComposerImageAttachment } from "./composer-attachments";
 
@@ -15,7 +16,7 @@ export async function stageScheduledMessageImages(
     }
     let stored = uploaded.get(image.id);
     if (!stored) {
-      if (!image.data) throw new Error("图片缺少原始内容，请重新添加图片。 / Image content is missing; add the image again.");
+      if (!image.data) throw new Error(i18n.t("desktopGlobal.schedule.imageMissing"));
       const saved = await stage({ contextKey, imageId: `schedule_${image.id}`, mediaType: image.mediaType, data: image.data });
       stored = { mediaType: image.mediaType, contentRef: saved.contentRef, byteLength: saved.byteLength };
       uploaded.set(image.id, stored);

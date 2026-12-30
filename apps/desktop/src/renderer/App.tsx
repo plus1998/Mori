@@ -1753,7 +1753,7 @@ function App() {
             ],
           },
           { id: "centerServer", label: t("settings.connection"), icon: Cloud },
-          { id: "keyboardShortcuts", label: "键盘快捷键", icon: Keyboard, keywords: ["快捷键", "键盘", "keyboard", "shortcuts", "hotkeys"] },
+          { id: "keyboardShortcuts", label: t("moriUi.keyboardShortcutsSettings.title"), icon: Keyboard, keywords: ["快捷键", "键盘", "keyboard", "shortcuts", "hotkeys"] },
         ],
       },
       {
@@ -7335,7 +7335,7 @@ function App() {
     setDraftWorktreeReadyKey((current) => (current === undefined ? current : undefined));
     async function restoreWorktreeBinding() {
       const api = window.eco;
-      if (!api) throw new Error("无法恢复草稿工作位置：桌面 API 不可用。");
+      if (!api) throw new Error(t("desktopGlobal.app.draftLocationApi"));
       if (!(key in draftWorktreeBindingsRef.current)) {
         const draft = await fetchComposerDraftDeduped(key);
         if (cancelled) return;
@@ -7349,7 +7349,7 @@ function App() {
         if (cancelled || draftWorktreeBindingsRef.current[key] !== id) return;
         if (!item || !item.exists || item.error || item.record.state !== "active" ||
           item.record.workspacePath !== key.slice("landing:".length))
-          throw new Error("草稿选中的工作树已失效，请在本地环境中重新选择工作位置。");
+          throw new Error(t("desktopGlobal.app.draftWorktreeInvalid"));
         setNewThreadWorktree(item.record);
       }
       if (!cancelled) setDraftWorktreeReadyKey(key);
@@ -8651,7 +8651,7 @@ function App() {
         });
         if (next.uiScopeId !== requestedScopeId || requestedScopeId !== browserScopeIdRef.current) return;
         const browserId = next.focusedBrowserId;
-        if (!browserId) throw new Error("浏览器未返回新页面实例");
+        if (!browserId) throw new Error(t("desktopGlobal.app.browserNoPage"));
         const tabId = browserTaskTabId(browserId);
         setOpenTaskPanelTabIds((current) => replaceOpenTaskPanelTab(current, sourceTabId, tabId));
         if (taskPanelActiveTabRef.current === sourceTabId) {
@@ -10728,7 +10728,7 @@ function App() {
       expectedHistoryRevision: number;
       runtimeConfig?: ThreadRuntimeConfig;
     }) => {
-      if (!activeThread || !window.eco) throw new Error("当前会话不可用。");
+      if (!activeThread || !window.eco) throw new Error(t("desktopGlobal.app.threadUnavailable"));
       const result = await window.eco.forkThreadFromMessage({
         principalId: "desktop-local",
         clientCommandId: `history_fork_${crypto.randomUUID()}`,
@@ -10864,7 +10864,7 @@ function App() {
   const autoSteerCodexCapacityRetry = useStableCallback(async () => {
     const accepted = await sendCodexCapacityRetry("继续");
     if (!accepted) {
-      setError("Codex 容量重试未能注入当前回合，请使用 Feed 中的“立即重试”。");
+      setError(t("desktopGlobal.app.capacityRetryFailed"));
     }
   });
   useEffect(() => {
@@ -11136,7 +11136,7 @@ function App() {
     if (composerNeedsProjectSubagentState) {
       if (projectSubagents.hasPendingMutation() || !projectSubagents.view || projectSubagents.error) {
         setError(projectSubagents.error ?? (zhProjectSubagents
-          ? "SubAgents 选择还没准备好，草稿已保留。"
+          ? t("desktopGlobal.app.subagentsLoading")
           : "SubAgents selections are not ready. Your draft is still here."));
         return false;
       }
@@ -11147,7 +11147,7 @@ function App() {
         const role = projectSubagents.labels.find(label => label.role === projectSubagents.view?.issues[0]?.roleId);
         const label = role ? `「${role.displayName}」` : "";
         setError(zhProjectSubagents
-          ? `SubAgents${label}不可用。请重新选择模型或取消勾选，草稿已保留。`
+          ? t("desktopGlobal.app.subagentsUnavailable",{label})
           : `SubAgents ${label} is unavailable. Choose a model or disable the role. Your draft is still here.`);
         return false;
       }
@@ -11173,11 +11173,11 @@ function App() {
             threadAcceptsInput,
         );
     if (activeThread?.workLocation?.mode === "needs_choice") {
-      setError("请先选择后续工作位置，再发送消息。");
+      setError(t("desktopGlobal.app.chooseWorkLocation"));
       return false;
     }
     if (!activeThread && !draftWorkLocationReady) {
-      setError(draftWorktreeError || "正在恢复草稿工作位置，请稍后重试。");
+      setError(draftWorktreeError || t("desktopGlobal.app.restoringDraftLocation"));
       return false;
     }
     if (!composerFollowUpMode && grokModelSendIssue) {
@@ -11192,7 +11192,7 @@ function App() {
         const worktree = await window.eco.getWorktreeStatus(activeThread.id);
         if (worktree.location) updateThreadWorkLocation(activeThread.id, worktree.location);
         if (!worktree.exists || worktree.error || worktree.location?.mode !== "isolated") {
-          setError(worktree.error || "隔离工作树不可用，请先选择后续工作位置。");
+          setError(worktree.error || t("desktopGlobal.app.worktreeUnavailable"));
           return false;
         }
       } catch (caught) {
@@ -11487,7 +11487,7 @@ function App() {
         [threadId]: mergeThreadFollowUps(current[threadId] ?? [], result.followUps),
       }));
     } catch (refreshError) {
-      setError(`${errorMessage(caught)}；队列刷新失败：${errorMessage(refreshError)}`);
+      setError(t("desktopGlobal.app.queueRefreshFailed",{error:errorMessage(caught),detail:errorMessage(refreshError)}));
     }
   }
 
@@ -11725,7 +11725,7 @@ function App() {
       clearPendingPlanForThread(threadId);
       const updatedThread = result.thread;
       if (!updatedThread) {
-        throw new Error("计划待审批状态已结束，但未能获取当前会话，无法发送审查请求。");
+        throw new Error(t("desktopGlobal.app.planReviewUnavailable"));
       }
       setThreads((current) =>
         current.map((thread) => (thread.id === updatedThread.id ? updatedThread : thread)),
@@ -11831,16 +11831,16 @@ function App() {
       // so the answer can be sent again — everything else is done with it.
       if (result.delivery?.state === "unknown") {
         setError(
-          `回答已记录，但未能确认送达 Codex：${result.delivery.message ?? "原因未知"}。可重新提交或忽略。`,
+          t("desktopGlobal.app.answerUnconfirmed",{detail:result.delivery.message??t("desktopGlobal.app.unknownReason")}),
         );
         return;
       }
       if (result.delivery?.state === "queued") {
         showAppMessageSuccessRef.current(
-          result.delivery.message ?? "回答已排队，将在当前步骤结束后作为普通消息发送。",
+          result.delivery.message ?? t("desktopGlobal.app.answerQueued"),
         );
       } else if (result.delivery) {
-        showAppMessageSuccessRef.current("回答已送达 Codex。");
+        showAppMessageSuccessRef.current(t("desktopGlobal.app.answerDelivered"));
       }
       await refreshPendingClarificationForThread(activeThread.id);
     } catch (caught) {
@@ -12171,7 +12171,7 @@ function App() {
 
   async function runComputerUseDoctor(engine?: ComputerUseEngine) {
     if (!window.eco?.runComputerUseDoctor) {
-      return { ok: false, onboardingLaunched: false, reason: "电脑操控 doctor 不可用。" };
+      return { ok: false, onboardingLaunched: false, reason: t("desktopGlobal.app.doctorUnavailable") };
     }
     return window.eco.runComputerUseDoctor(engine);
   }
@@ -12750,7 +12750,7 @@ function App() {
       return true;
     }
     if (!window.eco) {
-      const message = "当前会话配置保存不可用。";
+      const message = t("desktopGlobal.app.configSaveUnavailable");
       if (options?.throwOnError) throw new Error(message);
       setError(message);
       return false;
@@ -12999,7 +12999,7 @@ function App() {
 
   async function selectComposerMainModel(model: ModelRef) {
     if (!supportsComposerModel(composerCoreKind, model.providerId)) {
-      throw new Error("当前 Harness 无法使用 Codex Login 模型，请重新选择主模型。");
+      throw new Error(t("desktopGlobal.app.codexLoginIncompatible"));
     }
     await applyComposerOrchestrationSelection({ mainModel: model });
   }
@@ -13199,7 +13199,7 @@ function App() {
     if (!persisted || !window.eco || !currentProjectPath) return;
     try {
       const enabledByServer = typeof persisted === "object" ? persisted.runtimeConfig?.mcpServersEnabled : nextMcpServersEnabled;
-      if (!enabledByServer) throw new Error("会话未返回保存后的 MCP 开关。");
+      if (!enabledByServer) throw new Error(t("desktopGlobal.app.mcpSwitchMissing"));
       const saved = await window.eco.saveProjectMcpSettings({
         workspacePath: currentProjectPath,
         enabledByServer,
@@ -13220,7 +13220,7 @@ function App() {
     if (!persisted || !currentProjectPath) return;
     try {
       const savedSettings = typeof persisted === "object" ? persisted.runtimeConfig?.integrationsEnabled : nextEnabled;
-      if (!savedSettings) throw new Error("会话未返回保存后的集成工具开关。");
+      if (!savedSettings) throw new Error(t("desktopGlobal.app.integrationSwitchMissing"));
       const saved = await window.eco.saveProjectIntegrationsSettings({
         workspacePath: currentProjectPath,
         enabled: savedSettings,
@@ -18124,7 +18124,7 @@ function App() {
                 {settingsSection === "worktrees" && <LazyWorktreeSettingsPanel
                   onLocationChange={updateThreadWorkLocation}
                   onNewThread={async record => {
-                    if (!window.eco) throw new Error("桌面 API 不可用。");
+                    if (!window.eco) throw new Error(t("desktopGlobal.app.desktopApiUnavailable"));
                     await window.eco.inspectWorkspace(record.workspacePath);
                     registerImportedProject(record.workspacePath);
                     const key = composerContextKeyFromParts(undefined, record.workspacePath)!;
@@ -18145,7 +18145,7 @@ function App() {
                   }}
                   onOpenThread={threadId => {
                     const thread = threads.find(item => item.id === threadId);
-                    if (!thread) { setError("该对话已删除，请刷新工作树列表。"); return; }
+                    if (!thread) { setError(t("desktopGlobal.app.threadDeleted")); return; }
                     selectSearchThread(thread);
                     setSettingsOpen(false);
                   }}

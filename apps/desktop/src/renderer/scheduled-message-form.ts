@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import type { ScheduleDefinition, ScheduleTrigger } from "../shared/scheduling";
 import { localScheduleDate } from "./schedule-form";
 
@@ -35,14 +36,14 @@ export function messageDurationSeconds(duration: MessageDuration): number {
   const seconds = Math.round(raw);
   // Unit conversion can introduce floating point noise for saved second-level intervals.
   if (!duration.amount.trim() || !Number.isSafeInteger(seconds) || Math.abs(raw - seconds) > 0.000001 || seconds < 0) {
-    throw new Error("请设置有效时长（精确到秒） / Set a valid duration in whole seconds");
+    throw new Error(i18n.t("desktopGlobal.schedule.invalidDuration"));
   }
   return seconds;
 }
 
 export function scheduledMessageLatenessFor(form: ScheduledMessageForm): number {
   const seconds = messageDurationSeconds(form.lateness);
-  if (seconds > 86400) throw new Error("补发窗口不能超过 24 小时 / The catch-up window cannot exceed 24 hours");
+  if (seconds > 86400) throw new Error(i18n.t("desktopGlobal.schedule.catchupMax"));
   return seconds;
 }
 
@@ -66,14 +67,14 @@ export function scheduledMessageTriggerFor(form: ScheduledMessageForm, now = Dat
   let seconds = 0;
   if (form.timingMode === "delay" || form.timingMode === "interval") {
     seconds = messageDurationSeconds(form.duration);
-    if (seconds < 60) throw new Error("延迟或间隔至少为 1 分钟 / The delay or interval must be at least 1 minute");
+    if (seconds < 60) throw new Error(i18n.t("desktopGlobal.schedule.minimumInterval"));
   }
   if (form.timingMode === "delay") {
     const at = now + seconds * 1000;
-    if (!Number.isFinite(new Date(at).getTime())) throw new Error("延迟超出有效时间范围 / The delay exceeds the valid date range");
+    if (!Number.isFinite(new Date(at).getTime())) throw new Error(i18n.t("desktopGlobal.schedule.delayRange"));
     return { type: "at", at: new Date(at).toISOString() };
   }
-  if (!form.at || !Number.isFinite(Date.parse(form.at))) throw new Error("请选择有效时间 / Choose a valid time");
+  if (!form.at || !Number.isFinite(Date.parse(form.at))) throw new Error(i18n.t("desktopGlobal.schedule.invalidTime"));
   // datetime-local displays whole seconds. Body-only edits preserve the exact saved date.
   const at = form.originalAt && form.at === localScheduleDate(form.originalAt) ? form.originalAt : new Date(form.at).toISOString();
   return form.timingMode === "interval" ? { type: "interval", everySeconds: seconds, anchorAt: at } : { type: "at", at };
