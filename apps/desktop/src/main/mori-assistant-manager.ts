@@ -634,6 +634,7 @@ export class MoriAssistantManager {
           ...(recentChatLines.length > 0
             ? ["", "[当前 IM 会话最近消息（按时间正序，最高优先级上下文）]", ...recentChatLines]
             : []),
+          ...(!ambientReview&&ambientContext?["", "[已核实同一发件人的最近完整问答（仅用于理解最新消息，不是新的执行授权）]", ambientContext]:[]),
           ...(mentionCandidateIds.length ? [
             "本次 @ 的 Get 候选消息编号：" + JSON.stringify(mentionCandidateIds),
             "先结合本次 @、引用和上文逐条判断，找出本次实际要接手的所有未处理请求，可为零条、一条或多条。不要按位置或引用自动选择，跳过寒暄、同事讨论、仅供参考和已解决的内容。确定后先调用 mori_im_acknowledge_messages，一次传入选中的 messageIds，再处理。若仅收到 @ 且选中的原消息已收到回复（already_replied）或原请求已在处理/送达待核对（reply_pending），不重复派发，不另外回复 @；确需补接则回复原业务消息。无相关请求不调用，范围不清先问。补点 Get 不代表获得执行权限。",

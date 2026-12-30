@@ -942,6 +942,7 @@ describe("OperatorHost", () => {
       expect((await receive(choice)).receipt?.classification).toBe("related");
       expect(seen.at(-1)?.context).toContain(longChoiceReply);
       expect(runs.at(-1)).toMatchObject({source:choice.platformMessageId,review:false});
+      expect(runs.at(-1)?.context).toContain(longChoiceReply);
       const differentSender=msg("other-B","B",{senderPlatformId:"ou_colleague"});
       const outside=await receive(differentSender);
       expect(outside.batch?.status).not.toBe("replied");

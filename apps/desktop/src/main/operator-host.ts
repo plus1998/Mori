@@ -324,6 +324,9 @@ export interface OperatorHostDeps {
     singleApprovalId?: string;
     /** A bounded, authorized continuation needs Main to decide whether to engage; never force a group reply. */
     ambientReview?: boolean;
+    /** Host-verified reference-only same-requester group context; also
+     * available on a positive attention decision when the normal recent
+     * transcript would truncate the actual latest question or answer. */
     ambientContext?: string;
     batch: MessageBatchRecord;
     triageRun: TriageRunRecord;
@@ -5266,7 +5269,7 @@ export class OperatorHost {
    * grant are required; raw quotedText, other people, private topics, tools,
    * paths and attachment content are deliberately not supplied. */
   private ambientContext(batch:MessageBatchRecord,message:NormalizedInboundMessage,auth:TopicAuthority): {
-    text:string; anchor:"none"|"own_quote"|"recent_reply"|"older_reply"|"recent_pending"; sources:string[]; sentRefs:string[]; truncated?:boolean;
+    text:string; anchor:"none"|"own_quote"|"recent_reply"|"older_reply"|"recent_pending"; sources:string[]; sentRefs:string[]; truncated?:boolean; expandedRecent?:string;
   } {
     const before=Date.parse(batch.createdAt);
     // Sparse groups continue conversations after a lunch break or a work
@@ -5279,6 +5282,7 @@ export class OperatorHost {
     const seen=new Set<string>();
     const lines:string[]=[];
     const latestLines:string[]=[];
+    let latestExpanded=false;
     const sentRefs:string[]=[];
     let anchor:"none"|"own_quote"|"recent_reply"|"older_reply"|"recent_pending"="none";
     const safe=(event:InboundEventRecord|undefined) => {
@@ -5301,6 +5305,7 @@ export class OperatorHost {
       if(seen.has(event.id))return;
       seen.add(event.id);
       const text=(latest?event.textContent.trim():event.textContent.trim().slice(0,280))|| (event.attachments.length?"[含附件]":"[无文字]");
+      if(latest&&text.length>800)latestExpanded=true;
       const age=Math.max(0,Math.round((before-Date.parse(event.receivedAt))/60000));
       (latest?latestLines:lines).push(label+"（约"+age+"分钟前）："+text);
     };
@@ -5326,6 +5331,7 @@ export class OperatorHost {
       // newest exchange and preserve its ending within the bounded context.
       const sentText=out.msgType==="text"?(this.store.workGroupSentText(out)??out.contentPreview):"[已回复附件]";
       const latest=sentRefs.length===1;
+      if(latest&&sentText.length>800)latestExpanded=true;
       (latest?latestLines:lines).push("本助理在原群已送达的回复（约"+age+"分钟前）："+
         (latest?sentText:boundJevAttentionText(sentText,320)));
       if(sentRefs.length>=3)break;
@@ -5356,7 +5362,7 @@ export class OperatorHost {
     const olderBudget=Math.max(0,Math.min(2000,budget-recent.length-1));
     const older=lines.join("\n").slice(0,olderBudget);
     return {text:[recent,older].filter(Boolean).join("\n"),anchor,sources:[...seen],sentRefs,
-      ...(newest.length>budget?{truncated:true}:{})};
+      ...(newest.length>budget?{truncated:true}:{}),...(latestExpanded?{expandedRecent:recent}:{})};
   }
 
   private async executeReadyBatch(
@@ -5434,6 +5440,8 @@ export class OperatorHost {
     };
     let ambientReview=false;
     let ambientReviewContext:string|undefined;
+    let expandedPositiveContext:string|undefined;
+    let attentionContextCurrent:(()=>boolean)|undefined;
     if(ambient&&message.rawMeta.mentionedOther===true&&!singleApprovalId&&!holdControl){
       skipAmbient("ambient_quiet","addressed_elsewhere");return;
     }
@@ -5449,6 +5457,7 @@ export class OperatorHost {
         return !!source&&source.recalledAt===undefined&&["claimed","accepted","consumed"].includes(source.state)&&
           source.scopeId===batchAuth.scopeId&&source.principalId===batchAuth.principalId&&source.authorityVersion===batchAuth.authorityVersion;
       })&&context.sentRefs.every(id=>this.store.isChatReplyTarget(batch.channelId,batch.chatId,id));
+      attentionContextCurrent=contextCurrent;
       const classificationContext=[
         ...(identity?[JSON.stringify({助理:identity.name.slice(0,80),职责:identity.roleTitle.slice(0,80)})]:[]),
         context.text,
@@ -5495,6 +5504,7 @@ export class OperatorHost {
         mayReview&&concrete&&signal.status==="unavailable"?"owner_discretionary_unavailable":"not_confirmed";
       ambientReview=reason==="owner_discretionary_context"||reason==="owner_discretionary_unavailable";
       if(ambientReview)ambientReviewContext=context.text;
+      else if(mayReview&&positive(signal))expandedPositiveContext=context.expandedRecent;
       if(!positive(signal)&&!ambientReview){
         skipAmbient(reason==="classified_unrelated"?"ambient_quiet":"ambient_pending",reason,detail);return;
       }
@@ -5582,6 +5592,7 @@ export class OperatorHost {
           createdAt: startedAt,
         };
         if (!singleApprovalId&&!current()){if(ambient)skipAmbient("ambient_pending","authority_or_recall");return;}
+        if(attentionContextCurrent&&!attentionContextCurrent()){skipAmbient("ambient_pending","context_recalled");return;}
         if (!ambient || explicitReply || singleApprovalId || holdControl) this.store.appendTraceStep({
           batchId: batch.id, stage: "gate1_triage",status:"skipped",
           summary: "主人明确指向本助理，直接进入主助理。",
@@ -5599,7 +5610,7 @@ export class OperatorHost {
         const desktopSummary = await this.deps.runOwnerOperator({
           batch,
           triageRun: syntheticRun,
-          ...(ambientReview?{ambientReview:true,ambientContext:ambientReviewContext??""}:{}),
+          ...(ambientReview?{ambientReview:true,ambientContext:ambientReviewContext??""}:expandedPositiveContext?{ambientContext:expandedPositiveContext}:{}),
           ...(singleApprovalId ? { singleApprovalId } : {}),
           message,
           principal,

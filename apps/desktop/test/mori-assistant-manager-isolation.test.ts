@@ -15,6 +15,7 @@ import { FEISHU_CAPABILITIES } from "../src/main/feishu-im-adapter";
 import { MoriAssistantManager } from "../src/main/mori-assistant-manager";
 import { MoriAssistantService } from "../src/main/mori-assistant-service";
 import { MORI_ASSISTANT_CHANNELS } from "../src/shared/mori-assistant";
+import { DEFAULT_OPERATOR_POLICY_BUNDLE } from "../src/shared/im-operator";
 import { McpStore } from "../src/main/mcp-store";
 import { ConversationStore } from "../src/main/conversation-store";
 import { SchedulingStore } from "../src/main/scheduling-store";
@@ -782,6 +783,65 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
     await manager.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test("positive JEV short answer retains the entire latest verified question in Main's new decision prompt",async()=>{
+  const dataDir=makeTempDir("mori-jev-main-choice-");
+  const {manager}=createTestManager(dataDir,new Map(),{});
+  try{
+    await manager.initialize();
+    const {id}=await manager.createWorkAssistant({name:"工作助理",roleTitle:"研发"});
+    const {service,operator}=manager.requireInstance(id);
+    Object.assign(service.settings,{enabled:true,agent:"antigravity"});
+    const chatId="oc_choice",channelId=operator.defaultFeishuChannelId;
+    await configureVerifiedTestOwner(operator,chatId);
+    const longQuestion="合成项目背景："+"队列分离后的任务账本一致性。".repeat(150)+"\n方案 A 保持原账本。方案 B 拆成独立队列。你选择方案 A 还是方案 B？";
+    expect(longQuestion.length).toBeGreaterThan(1748);
+    const jevInputs:Array<{message:string;context:string}>=[];
+    operator["deps"].resolveTriageModelRoute=()=>({kind:"system_one",modelId:"jev-latest",provider:{id:"prov_jev",name:"synthetic",baseUrl:"https://fixture.invalid",requestPath:"",version:"v1",apiCompat:"system_one",apiKey:"fixture",enabled:true,defaultModel:"jev-latest",authMethod:"api_key",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}});
+    operator["deps"].triageFetcher=(async(_url,init)=>{
+      const {state}=JSON.parse(String(init?.body));jevInputs.push(state);
+      const related=state.message==="B"&&state.context.includes(longQuestion)?0.99:0.01;
+      return Response.json({answers:{attention:{type:"choice",choice:related>0.5?"engage":"ignore",confidence:Math.max(related,1-related),probabilities:{engage:related,ignore:1-related}},risk:{type:"noul",noul:0.01}}});
+    }) as typeof fetch;
+    operator.publishPolicy({bundle:{...DEFAULT_OPERATOR_POLICY_BUNDLE,triageModel:{providerId:"prov_jev",modelId:"jev-latest",candidateModelId:"cand_jev"},flowControl:{...DEFAULT_OPERATOR_POLICY_BUNDLE.flowControl,maxTriageConcurrency:4,debounceWindowMs:0}},requireTriageModel:true});
+    const mainPrompts:Array<{prompt:string;required?:boolean;ambientReview?:boolean;messageId?:string}>=[];
+    service.send=async(prompt,_source,_command,_images,options)=>{
+      const meta=options?.imMeta!;
+      mainPrompts.push({prompt:String(prompt),required:meta.requireFeishuReply,ambientReview:meta.ambientReview,messageId:meta.platformMessageId});
+      await operator.executeMoriImTool("mori_im_send_message",{channelId,chatId,chatType:"group",replyToMessageId:meta.platformMessageId,text:meta.platformMessageId==="om_choose"?longQuestion:"按 B 开始。"},meta,options?.topicAuthority);
+    };
+    service.getRunAnswerText=()=>"ok";
+    const msg=(id:string,text:string,mentionedBot:boolean,sender="owner"):NormalizedInboundMessage=>({channelId,platform:"feishu",platformEventId:"evt_"+id,platformMessageId:id,
+      address:{channelId,platform:"feishu",chatType:"group",chatId,threadKey:id,replyToMessageId:id},senderPlatformId:sender,senderType:"user",mentionedBot,text,attachments:[],rawMeta:{senderType:"user",messageType:"text",inThread:false},occurredAt:new Date().toISOString()});
+    const receive=async(m:NormalizedInboundMessage)=>{
+      await operator.handleInboundMessage(m);
+      for(let i=0;i<1000;i++){
+        const row=operator.store.findInboundEventByPlatformMessageId(channelId,m.platformMessageId);
+        const batch=row?.batchId&&operator.store.getMessageBatch(row.batchId);
+        if(batch&&["replied","ignored","failed"].includes(batch.status))return batch;
+        await Bun.sleep(5);
+      }
+      throw Error("fixture message did not settle");
+    };
+    expect((await receive(msg("om_choose","给出备选方案",true))).status).toBe("replied");
+    const question=operator.store.listRecentOutboundMessages({channelId,chatId}).find(out=>out.replyToMessageId==="om_choose")!;
+    expect(question.contentPreview.length).toBe(1200);
+    expect(question.contentPreview).not.toContain("你选择方案 A 还是方案 B？");
+    expect(operator.store.workGroupSentText(question)).toBe(longQuestion);
+    await Bun.sleep(5);
+    expect((await receive(msg("om_B_short","B",false))).status).toBe("replied");
+    expect(jevInputs.at(-1)?.context).toContain(longQuestion);
+    expect(mainPrompts.at(-1)).toMatchObject({required:true,messageId:"om_B_short"});
+    expect(mainPrompts.at(-1)?.ambientReview).toBeUndefined();
+    expect(mainPrompts.at(-1)?.prompt).toContain(longQuestion);
+    expect(mainPrompts.at(-1)?.prompt).toContain("不是新的执行授权");
+    expect(mainPrompts.at(-1)?.prompt).toContain("主人最新消息内容：\nB");
+    // A different sender must not have the owner's full exchange copied to JEV.
+    const other=await receive(msg("om_foreign_B","B",false,"other"));
+    expect(other.status).not.toBe("replied");
+    expect(mainPrompts.some(x=>x.messageId==="om_foreign_B")).toBe(false);
+  }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
 
 test("飞书截图和追问分批到达时，按原消息 ID 下载同一发件人、同一话题的图片", async () => {
