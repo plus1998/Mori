@@ -95,6 +95,7 @@ const copyPairs: readonly (readonly [string, string])[] = [
   ["暂时没有事项", "No work items yet"],
   ["执行中", "In progress"],
   ["待确认", "Needs a decision"],
+  ["处理失败", "Processing failed"],
   ["待验收", "Awaiting review"],
   ["助理验收中", "Assistant reviewing"],
   ["原回合待核对", "Prior turn needs verification"],

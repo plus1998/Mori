@@ -84,12 +84,17 @@ export function readWorkGroupFeed(inst:ManagedAssistantInstance, requestedLimit=
     if(!actor)return;
     const recalled=receipt.recalledAt!==undefined;
     const batchStatus=event.batchId?store.workGroupBatchStatus(event.batchId):undefined;
-    const quiet=batchStatus==="ignored"||receipt.classification==="ambient_quiet"||
-      receipt.classification==="ambient_pending";
+    const delivery=store.workGroupDeliveryState({channelId:event.channelId,chatId:event.chatId,messageId:event.platformMessageId,
+      inboxKey:receipt.key,scopeId:scope.id,principalId:principal.id,authorityVersion:receipt.authorityVersion});
+    // A provisional attention signal is not a terminal disposition: the
+    // authorized Main may already be running (even after low-confidence JEV).
+    // Preserve unknown delivery independently of any successful reply below.
     const status:WorkGroupMessage["status"]=recalled?"withdrawn":
-      receipt.state==="unknown"?"unknown":receipt.state==="cancelled"?"cancelled":quiet?"quiet":
-      receipt.state==="consumed"?"processed":
-      receipt.state==="claimed"||receipt.state==="accepted"?"working":"received";
+      receipt.state==="unknown"||delivery==="unknown"?"unknown":receipt.state==="cancelled"?"cancelled":
+      batchStatus==="awaiting_owner"?"awaiting_owner":
+      receipt.state==="claimed"||receipt.state==="accepted"||delivery==="pending"?"working":
+      batchStatus==="failed"||delivery==="failed"?"failed":
+      receipt.state==="consumed"?(batchStatus==="ignored"?"quiet":"processed"):"received";
     const message:WorkGroupMessage={
       key:identity,group:label(names[event.channelId+":"+event.chatId]??cfg.allowedChatNames?.[event.chatId],"飞书群（群名未同步）"),
       sender:label(actor.rawName?.trim()|| (principal.displayName!==event.senderPlatformId ? principal.displayName : ""),"群成员（姓名未同步）"),
@@ -123,7 +128,7 @@ export function readWorkGroupFeed(inst:ManagedAssistantInstance, requestedLimit=
   }
   for(const message of messages.values()){
     message.replies.sort((a,b)=>a.at.localeCompare(b.at)||a.key.localeCompare(b.key));
-    if(!message.recalled&&message.replies.some(r=>!r.recalled))message.status="replied";
+    if(!message.recalled&&message.replies.some(r=>!r.recalled)&&["received","processed","quiet"].includes(message.status))message.status="replied";
   }
   // Keep each request with its real reply even when that reply arrived later.
   // Order by the latest observed activity; all original timestamps remain intact.

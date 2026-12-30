@@ -771,6 +771,8 @@ test("工作助理收到单独的飞书 @ 时要求回复，引用及免回复�
     expect(received[2]?.prompt).toContain('"requireFeishuReply":false');
     expect(received[3]?.prompt).toContain('"requireFeishuReply":false');
     expect(received[3]?.prompt).toContain("你决定本轮是否需要回复");
+    expect(received[3]?.prompt).toContain("影响结论的重要风险和未验证范围可在同一份正文中简短说明");
+    expect(received[3]?.prompt).toContain("由你判断是否另行回报");
     expect(received[3]?.prompt).toContain('"platformMessageId":"om_ping"');
     expect(received[3]?.prompt).not.toContain("progressOnly=true");
     expect(received[3]?.prompt).not.toContain("回复要求");
@@ -1742,7 +1744,7 @@ test("owner work group message feed projects only live-authorized original group
     ]);
     Object.assign(service.settings,{enabled:true});
     Object.assign(manager.requireInstance(peer.id).service.settings,{enabled:true});
-    const make=(group:string,sender:string,id:string,body:string,chatType:"group"|"direct"="group",original?:string)=>{
+    const make=(group:string,sender:string,id:string,body:string,chatType:"group"|"direct"="group",original?:string,lifecycle?:{state:"pending"|"claimed"|"accepted"|"consumed"|"unknown";batch:import("../src/shared/im-operator").MessageBatchStatus;classification?:"ambient_pending"|"ambient_quiet"})=>{
       const principal=store.findPrincipalByIdentity(channelId,sender)!;
       const message:NormalizedInboundMessage={platform:"feishu",channelId,platformEventId:"event-"+id,platformMessageId:id,
         senderType:"user",senderPlatformId:sender,senderTenantKey:"fixture-tenant",text:body,attachments:[
@@ -1754,8 +1756,13 @@ test("owner work group message feed projects only live-authorized original group
       const r=store.stageInbound(message,{platform:"feishu",channelId,targetId:entry.id,sourceId:id,
         scopeId:auth.scopeId,principalId:principal.id,authorityVersion:auth.authorityVersion,tenantKey:"fixture-tenant"});
       store.finalizeInboundEvent(message,"accepted",{principalId:principal.id});
-      const claim=store.inbox.claim(r.key)!;store.inbox.settle(r.key,claim.attemptId!,{state:"consumed",receipt:"local-test"});
-      return {message,auth};
+      const wanted=lifecycle?.state??"consumed";
+      const claim=wanted==="pending"?undefined:store.inbox.claim(r.key)!;
+      if(claim&&wanted!=="claimed")store.inbox.settle(r.key,claim.attemptId!,{state:wanted,receipt:"local-test"});
+      const at=new Date().toISOString();
+      const batch=lifecycle&&store.saveMessageBatch({id:"batch-"+id,channelId,chatType,chatId:group,threadKey:id,principalId:principal.id,priority:0,combinedText:body,attachments:[],eventIds:[r.record.id],status:lifecycle.batch,createdAt:at,updatedAt:at});
+      if(lifecycle?.classification)store.inbox.classifySource(r.record.id,lifecycle.classification);
+      return {message,auth,claim,batch,key:r.key};
     };
     const a=make("fixture-a","u-alice","msg-a","清洗后的文字","group","@Shell 查一下订单");
     const b=make("fixture-b","u-bob","msg-b","盘点今天活动");
@@ -1832,12 +1839,34 @@ test("owner work group message feed projects only live-authorized original group
     expect(longView.some(r=>r.text===prefix&&r.previewOnly&&r.previewLength===1200)).toBe(true);
     expect(JSON.stringify(longView)).not.toMatch(/PRIVATE OUTBOX|PRIVATE LOCAL BASENAME/);
     expect(longView.some(r=>r.text==="[已发送图片]")).toBe(true);
-    make("fixture-a","u-alice","msg-quiet","群内普通消息");
-    const ambient=store.findInboundEventByPlatformMessageId(channelId,"msg-quiet")!;
-    store.inbox.classifySource(ambient.id,"ambient_pending");
-    const quiet=(await view()).messages.find(m=>m.text==="群内普通消息");
-    expect(quiet).toMatchObject({status:"quiet",replies:[]});
-    expect(renderLocalized(createElement(WorkAssistantGroupFeed,{view:await view()}),"zh-CN")).toContain("未触发回复");
+    make("fixture-a","u-alice","msg-queued","待处理消息","group",undefined,{state:"pending",batch:"queued",classification:"ambient_pending"});
+    const inFlight=make("fixture-a","u-alice","msg-running","实际正在生成汇报","group",undefined,{state:"claimed",batch:"debouncing",classification:"ambient_pending"});
+    const byText=async(text:string)=>(await view()).messages.find(m=>m.text===text);
+    expect(await byText("待处理消息")).toMatchObject({status:"received",replies:[]});
+    expect(await byText("实际正在生成汇报")).toMatchObject({status:"working",replies:[]});
+    expect(renderLocalized(createElement(WorkAssistantGroupFeed,{view:await view()}),"zh-CN")).not.toContain("未触发回复");
+    reply("fixture-a","first-progress","msg-running","已送达阶段结果");
+    expect(await byText("实际正在生成汇报")).toMatchObject({status:"working",replies:[{text:"已送达阶段结果"}]});
+    store.saveMessageBatch({...inFlight.batch!,status:"replied",updatedAt:new Date().toISOString()});
+    store.inbox.settle(inFlight.key,inFlight.claim!.attemptId!,{state:"consumed",receipt:"main-finished"});
+    expect(await byText("实际正在生成汇报")).toMatchObject({status:"replied"});
+    // A different action on the same verified source can have unknown
+    // transport state even while the first real sent reply remains visible.
+    const unknown=store.enqueueOutbox({channelId,opType:"send_message",payload:{address:{platform:"feishu",channelId,chatType:"group",chatId:"fixture-a",replyToMessageId:"msg-running"},sourceKey:"msg-running",authority:inFlight.auth,text:"另一个真实发送动作"}});
+    store.claimOutbox(unknown.id);store.updateOutboxStatus(unknown.id,"unknown",{lastError:"synthetic delivery timeout"});
+    expect(await byText("实际正在生成汇报")).toMatchObject({status:"unknown",replies:[{text:"已送达阶段结果"}]});
+    // An unauthorized/mismatched scope cannot mark another original unknown.
+    const mismatchUnknown=store.enqueueOutbox({channelId,opType:"send_message",payload:{address:{platform:"feishu",channelId,chatType:"group",chatId:"fixture-b",replyToMessageId:"msg-b"},sourceKey:"msg-b",authority:inFlight.auth,text:"CROSS UNKNOWN"}});
+    store.claimOutbox(mismatchUnknown.id);store.updateOutboxStatus(mismatchUnknown.id,"unknown");
+    expect((await view()).messages.find(m=>m.group==="运营群")?.status).toBe("replied");
+    make("fixture-a","u-alice","msg-quiet","群内普通消息","group",undefined,{state:"consumed",batch:"ignored",classification:"ambient_pending"});
+    expect(await byText("群内普通消息")).toMatchObject({status:"quiet",replies:[]});
+    make("fixture-a","u-alice","msg-confirm","真实等待授权消息","group",undefined,{state:"consumed",batch:"awaiting_owner"});
+    expect(await byText("真实等待授权消息")).toMatchObject({status:"awaiting_owner"});
+    make("fixture-a","u-alice","msg-failed","处理确定失败","group",undefined,{state:"consumed",batch:"failed"});
+    expect(await byText("处理确定失败")).toMatchObject({status:"failed"});
+    const labels=renderLocalized(createElement(WorkAssistantGroupFeed,{view:await view()}),"zh-CN");
+    expect(labels).toContain("未触发回复");expect(labels).toContain("处理状态待核对");expect(labels).toContain("待确认");expect(labels).toContain("处理失败");
     // A recalled original is a placeholder even when the previous text remains on disk.
     store.inbox.recall({platform:"feishu",channelId,targetId:entry.id,sourceId:"msg-b"},"fixture-b",[b.auth.scopeId]);
     const afterRecall=(await view()).messages.find(m=>m.group==="运营群")!;

@@ -2177,6 +2177,22 @@ export class OperatorStore {
     return (this.db.prepare("SELECT status FROM im_message_batches WHERE id=?").get(batchId) as {status:MessageBatchStatus}|undefined)?.status;
   }
 
+  /** Inspect transport status only for this exact authorized original reply.
+   * Another sent reply must not hide an unresolved independent send action. */
+  workGroupDeliveryState(input:{channelId:string;chatId:string;messageId:string;inboxKey:string;scopeId:string;principalId:string;authorityVersion:string}):"unknown"|"pending"|"failed"|undefined {
+    const row=this.db.prepare(`SELECT status FROM im_outbox WHERE channel_id=?
+      AND op_type IN ('send_message','send_card','send_image','send_file') AND status IN ('unknown','pending','sending','failed')
+      AND json_extract(payload_json,'$.address.platform')='feishu' AND json_extract(payload_json,'$.address.channelId')=?
+      AND json_extract(payload_json,'$.address.chatType')='group' AND json_extract(payload_json,'$.address.chatId')=?
+      AND json_extract(payload_json,'$.address.replyToMessageId')=?
+      AND json_extract(payload_json,'$.authority.scopeId')=? AND json_extract(payload_json,'$.authority.principalId')=?
+      AND json_extract(payload_json,'$.authority.authorityVersion')=?
+      AND (json_extract(payload_json,'$.sourceKey')=? OR json_extract(payload_json,'$.originalReplyRef')=?)
+      ORDER BY CASE status WHEN 'unknown' THEN 0 WHEN 'sending' THEN 1 WHEN 'pending' THEN 1 ELSE 2 END LIMIT 1`)
+      .get(input.channelId,input.channelId,input.chatId,input.messageId,input.scopeId,input.principalId,input.authorityVersion,input.messageId,input.inboxKey) as {status:string}|undefined;
+    return row?.status==="unknown"?"unknown":row?.status==="pending"||row?.status==="sending"?"pending":row?.status==="failed"?"failed":undefined;
+  }
+
   /** Bounded, read-only group transport rows for the owner's main message view.
    * Join Inbox by original source row so rejected/duplicate unrelated traffic
    * cannot displace legitimate requests. Caller must revalidate live authority. */
