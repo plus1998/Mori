@@ -1,3 +1,5 @@
+import { translateCatalog } from "../shared/i18n-catalogs";
+import type { AppLocale } from "../shared/locale";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { BrowserWindow, dialog, nativeImage } from "electron";
@@ -21,6 +23,7 @@ export function registerImageLibraryCommands(
   register: Register,
   store: ImageLibraryStore,
   getThread: (id: string) => { title: string } | undefined,
+  getLocale: () => AppLocale = () => "en-US",
 ) {
   const source = (item: LibraryImage): LibraryImage => {
     const thread = getThread(item.threadId);
@@ -94,8 +97,8 @@ export function registerImageLibraryCommands(
           else {
             const confirmation = await dialog.showMessageBox({
               type: "question",
-              message: `替换已有文件 ${path.basename(target)}？`,
-              buttons: ["取消", "替换"],
+              message: translateCatalog(getLocale(), "native.replaceImage", { name: path.basename(target) }),
+              buttons: [translateCatalog(getLocale(), "native.cancel"), translateCatalog(getLocale(), "native.replace")],
               defaultId: 0,
               cancelId: 0,
             });

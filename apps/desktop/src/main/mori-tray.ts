@@ -140,6 +140,7 @@ export interface MoriTrayWindowLike {
   focus(): void;
   destroy(): void;
   setBounds(bounds: MoriTrayRect): void;
+  setTitle?(title: string): void;
   getBounds(): MoriTrayRect;
   setAlwaysOnTop?(value: boolean, level?: string, relativeLevel?: number): void;
   setVisibleOnAllWorkspaces?(value: boolean, options?: { visibleOnFullScreen?: boolean; skipTransformProcessType?: boolean }): void;
@@ -160,6 +161,7 @@ export interface MoriTrayDeps {
   /** Opaque icon token produced by `loadIcon` (a NativeImage in production). */
   loadIcon(variant: MoriTrayIconVariant, unreadCount: number): unknown;
   createTray(icon: unknown): MoriTrayLike;
+  assistantLabel?(): string;
   /** Build the right-click menu on demand. Never use Tray.setContextMenu on macOS: it intercepts left clicks (electron/electron#2830). */
   buildContextMenu(handlers: { showMain(): Promise<void>; quit(): void }): unknown;
   /** Create and load the popover window (`?mori=tray`). Events are bound by the controller. */
@@ -229,7 +231,7 @@ export class MoriTrayController {
       const tray = this.deps.createTray(icon);
       this.tray = tray;
       this.iconKey = nextIconKey;
-      tray.setToolTip("Mori 助手");
+      tray.setToolTip(this.deps.assistantLabel?.() ?? "Mori Assistant");
       tray.on("click", () => {
         void this.toggle().catch(this.deps.reportError);
       });
@@ -248,6 +250,13 @@ export class MoriTrayController {
       this.iconKey = nextIconKey;
       this.tray.setImage(this.deps.loadIcon(variant, unreadCount));
     }
+  }
+
+  /** Refresh only user-facing native copy, not tray visibility or state. */
+  refreshLocale(): void {
+    const title = this.deps.assistantLabel?.() ?? "Mori Assistant";
+    if (this.tray && !this.tray.isDestroyed()) this.tray.setToolTip(title);
+    if (this.window && !this.window.isDestroyed()) this.window.setTitle?.(title);
   }
 
   /** Re-render the current tray icon (e.g. when macOS switches between light and dark mode). */

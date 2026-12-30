@@ -1,3 +1,5 @@
+import { translateCatalog } from "../shared/i18n-catalogs";
+import type { AppLocale } from "../shared/locale";
 import { currentAssistantSettingsInput } from "./mori-retired-settings";
 import { readQueueControl, readQueueEdit, readQueueReorder } from "../shared/mori-queue-control";
 import { isPromptImageAttachmentRecord, PromptImageFileStore } from "./prompt-image-file-store";
@@ -27,6 +29,7 @@ export class MoriAssistantHost {
       moriShortcutConflict(accelerator: string): void;
       preload: string;
       renderer: string;
+      getLocale?(): AppLocale;
       icon?: NativeImage;
       showMain(): Promise<void>;
       subscribeTasks(callback: (threadId: string) => void): () => void;
@@ -119,6 +122,7 @@ export class MoriAssistantHost {
     this.windows = new MoriAssistantWindows({
       preload: deps.preload,
       renderer: deps.renderer,
+      ...(deps.getLocale ? { getLocale: deps.getLocale } : {}),
       ...(deps.icon ? { icon: deps.icon } : {}),
       store: this.service.store,
       showMain: deps.showMain,
@@ -302,7 +306,7 @@ export class MoriAssistantHost {
     handle(C.petAsset, (key: string) => this.pets.asset(key));
     handle(C.petImport, async () => {
       const result = await dialog.showOpenDialog({
-        title: "选择 Codex Pets 宠物文件夹",
+        title: translateCatalog(deps.getLocale?.() ?? "en-US", "native.pickPets"),
         properties: ["openDirectory"],
       });
       if (result.canceled || !result.filePaths[0]) return undefined;

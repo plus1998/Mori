@@ -1,3 +1,5 @@
+import { translateCatalog, type I18nKey } from "../shared/i18n-catalogs";
+import type { AppLocale } from "../shared/locale";
 import {
   app, BrowserWindow, globalShortcut, Menu, type NativeImage, powerMonitor, screen, shell, Tray,
 } from "electron";
@@ -61,6 +63,7 @@ export class MoriAssistantWindows {
     private readonly options: {
       preload: string;
       renderer: string;
+      getLocale?(): AppLocale;
       icon?: NativeImage;
       store: MoriAssistantStore;
       showMain(): Promise<void>;
@@ -68,6 +71,27 @@ export class MoriAssistantWindows {
       reportError(error: unknown): void;
     },
   ) {}
+
+  private text(key: I18nKey): string {
+    return translateCatalog(this.options.getLocale?.() ?? "en-US", key);
+  }
+
+  /** Locale switch updates native titles/menu, without recreating windows or touching shortcuts. */
+  refreshLocale(): void {
+    const title = this.text("native.trayTitle");
+    for (const window of [this.ball, this.panel, this.noticeWindow]) {
+      if (window && !window.isDestroyed()) window.setTitle(title);
+    }
+    if (this.tray && !this.tray.isDestroyed()) {
+      this.tray.setToolTip(title);
+      this.tray.setContextMenu(Menu.buildFromTemplate([
+        { label: this.text("native.trayTalk"), click: () => void this.showPanel().catch(this.options.reportError) },
+        { label: this.text("native.trayOpen"), click: () => void this.options.showMain().catch(this.options.reportError) },
+        { type: "separator" },
+        { label: this.text("native.trayQuit"), click: () => app.quit() },
+      ]));
+    }
+  }
 
   async setShortcutSuspended(suspended: boolean, settings: MoriAssistantSettings): Promise<string | undefined> {
     this.shortcutSuspended = suspended;
@@ -92,25 +116,7 @@ export class MoriAssistantWindows {
     if (settings.enabled && settings.backgroundEnabled && process.platform !== "darwin" && !this.tray) {
       if (!this.options.icon) throw new Error("应用图标不可用，暂时无法启用后台运行。");
       this.tray = new Tray(this.options.icon.resize({ width: 18, height: 18 }));
-      this.tray.setToolTip("Mori 助手");
-      this.tray.setContextMenu(
-        Menu.buildFromTemplate([
-          {
-            label: "与 Mori 对话",
-            click: () => {
-              void this.showPanel().catch(this.options.reportError);
-            },
-          },
-          {
-            label: "打开 Mori",
-            click: () => {
-              void this.options.showMain().catch(this.options.reportError);
-            },
-          },
-          { type: "separator" },
-          { label: "退出 Mori", click: () => app.quit() },
-        ]),
-      );
+      this.refreshLocale();
       this.tray.on("click", () => {
         void this.showPanel().catch(this.options.reportError);
       });
@@ -142,7 +148,7 @@ export class MoriAssistantWindows {
       minWidth: mode === "ball" ? MORI_PET_SIZE_MIN : mode === "notice" ? 280 : 360,
       minHeight: mode === "ball" ? MORI_PET_SIZE_MIN : mode === "notice" ? 96 : 420,
       show: false,
-      title: "Mori 助手",
+      title: this.text("native.trayTitle"),
       ...(this.options.icon ? { icon: this.options.icon } : {}),
       webPreferences: {
         preload: this.options.preload,

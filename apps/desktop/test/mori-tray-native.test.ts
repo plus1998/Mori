@@ -45,6 +45,8 @@ class FakeWindow extends EventEmitter {
   focused = false;
   focusCalls = 0;
   hideCalls = 0;
+  title = "";
+  setTitle(title: string) { this.title = title; }
   throwOnSetBounds = false;
   workspaceVisibilityCalls: Array<{ value: boolean; options?: { visibleOnFullScreen?: boolean; skipTransformProcessType?: boolean } }> = [];
   setVisibleOnAllWorkspaces(value: boolean, options?: { visibleOnFullScreen?: boolean; skipTransformProcessType?: boolean }) {
@@ -76,7 +78,8 @@ class FakeTray extends EventEmitter {
   constructor(public bounds: MoriTrayRect) { super(); }
   isDestroyed() { return this.destroyed; }
   setImage(image: unknown) { this.images.push(image); }
-  setToolTip() {}
+  tooltip = "";
+  setToolTip(tooltip: string) { this.tooltip = tooltip; }
   getBounds() { return this.bounds; }
   popUpContextMenu(menu: unknown) { this.popups.push(menu); }
   destroy() { this.destroyed = true; }
@@ -242,6 +245,27 @@ describe("shouldShowMoriTray / icon variant", () => {
 });
 
 describe("MoriTrayController", () => {
+  test("locale refresh updates the actual tray and open popover without changing visibility", async () => {
+    let title = "Mori Assistant";
+    const { controller, trays, windows } = setup({ assistantLabel: () => title });
+    controller.setState(makeState());
+    expect(trays[0]?.tooltip).toBe("Mori Assistant");
+    await controller.toggle();
+    expect(windows[0]?.visible).toBe(true);
+    title = "Mori 助理";
+    controller.refreshLocale();
+    expect(trays).toHaveLength(1);
+    expect(windows).toHaveLength(1);
+    expect(trays[0]?.tooltip).toBe(title);
+    expect(windows[0]?.title).toBe(title);
+    expect(windows[0]?.visible).toBe(true);
+    title = "Mori Assistant";
+    controller.refreshLocale();
+    expect(windows[0]?.title).toBe(title);
+    expect(trays[0]?.tooltip).toBe(title);
+    controller.close();
+  });
+
   test("creates one tray, updates icon on unread change, destroys when disabled", () => {
     const { controller, trays } = setup();
     controller.setState(makeState());

@@ -1633,11 +1633,12 @@ function createMoriTrayController(): MoriTrayController {
     platform: process.platform,
     loadIcon: loadMoriTrayIcon,
     createTray: (icon) => new Tray(icon as NativeImage),
+    assistantLabel: () => mainText("native.trayTitle"),
     buildContextMenu: (handlers) =>
       Menu.buildFromTemplate([
-        { label: "打开 Mori", click: () => void handlers.showMain().catch((error) => logEcoDiag("mori-tray.error", { error: errorMessage(error) })) },
+        { label: mainText("native.trayOpen"), click: () => void handlers.showMain().catch((error) => logEcoDiag("mori-tray.error", { error: errorMessage(error) })) },
         { type: "separator" },
-        { label: "退出 Mori", click: () => handlers.quit() },
+        { label: mainText("native.trayQuit"), click: () => handlers.quit() },
       ]),
     createWindow: async () => {
       const window = new BrowserWindow({
@@ -1654,7 +1655,7 @@ function createMoriTrayController(): MoriTrayController {
         minimizable: false,
         maximizable: false,
         show: false,
-        title: "Mori 助手",
+        title: mainText("native.trayTitle"),
         ...(appIcon ? { icon: appIcon } : {}),
         webPreferences: {
           preload: path.join(__dirname, "../preload/index.cjs"),
@@ -1862,6 +1863,7 @@ function applyApplicationShortcuts(bindings: ShortcutBindings): void {
         },
         bindings,
         getMainWindow,
+        currentAppLocale(),
       ),
     ),
   );
@@ -3421,7 +3423,7 @@ async function createMainWindow(
       void displayControl.toggle(displayShortcut[1]).catch((error) => {
         void dialog.showMessageBox(window, {
           type: "error",
-          title: "屏幕控制失败",
+          title: mainText("native.screenControlFailed"),
           message: errorMessage(error),
         });
       });
@@ -6182,8 +6184,8 @@ app
     });
     try {
       dialog.showErrorBox(
-        "Mori 启动失败",
-        `${startupError.message}\n\n详细日志：${getUpstreamLogFilePath()}`,
+        mainText("native.startupFailed"),
+        `${startupError.message}\n\n${mainText("native.startupLog", { path: getUpstreamLogFilePath() })}`,
       );
     } finally {
       app.quit();
@@ -8451,12 +8453,12 @@ async function notifyMoriSchedule(threadId: string, target: import("../shared/mo
   }
   if (!isThreadActivelyViewedInAnyWindow(threadId)) {
     getPersonalAssistantHost()?.windows.showNotice(
-      { title: "Mori 定时提醒", body: text.slice(0, 240), threadId },
+      { title: mainText("native.scheduleReminder"), body: text.slice(0, 240), threadId },
       "reminder",
     );
   }
   if (!Notification.isSupported()) throw new Error("当前系统不支持桌面通知。");
-  const notification = new Notification({ title: "Mori 定时提醒", body: text, ...(appIcon ? { icon: appIcon } : {}) });
+  const notification = new Notification({ title: mainText("native.scheduleReminder"), body: text, ...(appIcon ? { icon: appIcon } : {}) });
   notification.on("click", () => { void openThreadFromDesktopNotification(threadId).catch(error => logEcoDiag("mori.schedule.open.failed", { error: errorMessage(error) })); });
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new MoriNotificationUncertainError("系统未确认桌面通知已展示，请检查通知权限；重发可能产生重复提醒。")), 8000);
@@ -10114,6 +10116,9 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.appSetLocale, async (payload: unknown) => {
     appLocalePreference = normalizeLocalePreference(payload);
     openaiAccountAssistant?.refreshTitles();
+    if (currentShortcutBindings) applyApplicationShortcuts(currentShortcutBindings);
+    moriTrayController?.refreshLocale();
+    getPersonalAssistantHost()?.windows.refreshLocale();
     return { localePreference: appLocalePreference };
   });
 
@@ -13117,6 +13122,7 @@ async function registerIpcHandlers(): Promise<void> {
         moriShortcutConflict: (accelerator) => recordKeyboardShortcutConflict("mori-floating", accelerator),
         preload: path.join(__dirname, "../preload/index.cjs"),
         renderer: path.join(__dirname, "../renderer/index.html"),
+        getLocale: currentAppLocale,
         ...(appIcon ? { icon: appIcon } : {}),
         showMain: async () => {
           const window = getMainWindow() ?? (await createMainWindow());
@@ -13151,7 +13157,7 @@ async function registerIpcHandlers(): Promise<void> {
       },
       pickPetDirectory: async () => {
         const result = await dialog.showOpenDialog({
-          title: "选择 Codex Pets 宠物文件夹",
+          title: mainText("native.pickPets"),
           properties: ["openDirectory"],
         });
         return result.canceled ? undefined : result.filePaths[0];
@@ -15268,7 +15274,7 @@ async function registerIpcHandlers(): Promise<void> {
       throw new Error("没有可导出的 SubAgents 模板。");
     }
     const result = await dialog.showSaveDialog({
-      title: "导出 SubAgents 模板",
+      title: mainText("native.exportAgentTemplates"),
       defaultPath: `eco-agent-templates-${new Date().toISOString().slice(0, 10)}.json`,
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
@@ -15290,7 +15296,7 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.agentTemplateImport, async () => {
     const result = await dialog.showOpenDialog({
-      title: "导入 SubAgents 模板",
+      title: mainText("native.importAgentTemplates"),
       properties: ["openFile"],
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
@@ -16008,13 +16014,13 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.ttsCreate, (payload: unknown) => runDirectGeneration("speech", payload));
   registerDesktopCommand(IPC_CHANNELS.imageGenerationPickInputs, async () => {
     const result = await dialog.showOpenDialog({
-      title: "选择参考图片",
+      title: mainText("native.pickReferenceImages"),
       properties: ["openFile", "multiSelections"],
-      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] }],
+      filters: [{ name: mainText("native.imageFilter"), extensions: ["png", "jpg", "jpeg", "webp"] }],
     });
     return result.canceled ? [] : result.filePaths;
   });
-  registerImageLibraryCommands(registerDesktopCommand, imageLibraryStore, id => conversationStore.getThread(id));
+  registerImageLibraryCommands(registerDesktopCommand, imageLibraryStore, id => conversationStore.getThread(id), currentAppLocale);
   registerDesktopCommand(IPC_CHANNELS.imageGenerationArtifactsList, async (payload: unknown) => {
     if (!isRecord(payload) || typeof payload.threadId !== "string") throw new Error("threadId 无效。");
     return imageGenerationStore.listArtifacts(payload.threadId);
