@@ -1,5 +1,5 @@
 import { ArrowDownLeft, ArrowUpRight, MessagesSquare } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorkGroupFeed, WorkGroupMessage } from "../shared/work-group-feed";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { WorkGroupMarkdown } from "./WorkGroupMarkdown";
@@ -8,12 +8,22 @@ import "./work-assistant-group-feed.css";
 const initialLimit=24;
 export function useWorkAssistantGroupFeed(assistantId:string|undefined,surface:"desktop"|"tray"="desktop") {
   const [view,setView]=useState<WorkGroupFeed>();
+  const scope=useRef({assistantId,epoch:0});
+  if(scope.current.assistantId!==assistantId)scope.current={assistantId,epoch:scope.current.epoch+1};
+  const epoch=scope.current.epoch;
+  const [initial,setInitial]=useState<{assistantId:string;epoch:number;ready:boolean;error:string}>();
+  const retryRef=useRef<(()=>void)|undefined>(undefined);
+  const [retry,setRetry]=useState(0);
+  const reload=useCallback(()=>{if(retryRef.current)retryRef.current();else setRetry(n=>n+1);},[]);
   const [limit,setLimit]=useState({assistantId,count:initialLimit});
   const count=limit.assistantId===assistantId?limit.count:initialLimit;
   useEffect(()=>{
     const api=window.eco;
     const read=surface==="tray"?api?.moriTrayWorkGroupFeed:api?.moriWorkGroupFeed;
-    if(!assistantId||!api||!read){setView(undefined);return;}
+    if(!assistantId){setView(undefined);return;}
+    if(!api||!read){setView(undefined);setInitial({assistantId,epoch,ready:false,error:"无法加载已授权群消息，请重试。"});return;}
+    const finish=(error="")=>setInitial(previous=>({assistantId,epoch,ready:!error||Boolean(previous?.assistantId===assistantId&&previous.epoch===epoch&&previous.ready),error}));
+    setInitial(previous=>previous?.assistantId===assistantId&&previous.epoch===epoch?previous:{assistantId,epoch,ready:false,error:""});
     let disposed=false;
     let timer:number|undefined;
     let revision=0;
@@ -22,12 +32,16 @@ export function useWorkAssistantGroupFeed(assistantId:string|undefined,surface:"
       if(surface==="tray"&&document.visibilityState!=="visible"){setView(undefined);return;}
       try{
         const next=await read(assistantId,count);
-        if(!disposed&&seq===revision)setView(next.assistantId===assistantId?next:undefined);
+        if(!disposed&&seq===revision){
+          if(next.assistantId!==assistantId)throw Error("当前助理群消息尚未确认。");
+          setView(next);finish();
+        }
       }catch{
         // Never keep a previously authorized group's stale content on failure.
-        if(!disposed&&seq===revision)setView(undefined);
+        if(!disposed&&seq===revision){setView(undefined);finish("无法加载已授权群消息，请重试。");}
       }
     };
+    retryRef.current=()=>{setInitial(previous=>previous?.assistantId===assistantId&&previous.epoch===epoch?{...previous,error:""}:{assistantId,epoch,ready:false,error:""});void refresh();};
     const refreshSoon=()=>{
       ++revision; // an older in-flight result must not overwrite the refreshed grant
       if(timer!==undefined)window.clearTimeout(timer);
@@ -52,10 +66,12 @@ export function useWorkAssistantGroupFeed(assistantId:string|undefined,surface:"
     };
     document.addEventListener("visibilitychange",visibility);
     void refresh();
-    return()=>{disposed=true;offOperator?.();offAssistant?.();document.removeEventListener("visibilitychange",visibility);if(timer!==undefined)window.clearTimeout(timer);};
-  },[assistantId,count,surface]);
-  const current=view?.assistantId===assistantId?view:undefined;
-  return {view:current, canShowMore:Boolean(current?.more&&count<100),
+    return()=>{disposed=true;retryRef.current=undefined;offOperator?.();offAssistant?.();document.removeEventListener("visibilitychange",visibility);if(timer!==undefined)window.clearTimeout(timer);};
+  },[assistantId,count,surface,epoch,retry]);
+  const current=view?.assistantId===assistantId&&initial?.epoch===epoch?view:undefined;
+  return {view:current,ready:!assistantId||Boolean(initial?.assistantId===assistantId&&initial.epoch===epoch&&initial.ready),
+    error:initial&&initial.assistantId===assistantId&&initial.epoch===epoch?initial.error:"",reload,
+    canShowMore:Boolean(current?.more&&count<100),
     showMore:()=>setLimit({assistantId,count:Math.min(100,count+initialLimit)})};
 }
 

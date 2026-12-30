@@ -12,6 +12,7 @@ import { assertSidebarHeaderPinned } from "./topic-sidebar-scroll-dev-scenario";
 import { runNativeTopicScenario } from "./topic-native-dev-scenario";
 import {seedWorkGroupFixture,runWorkGroupScenario} from "./topic-work-group-dev-scenario";
 import {runTrayPrimaryScenario} from "./topic-tray-primary-dev-scenario";
+import {initialLoadGate,seedInitialLoad,runInitialLoadScenario} from "./topic-initial-loading-dev-scenario";
 import {runActivityNavigationScenario} from "./topic-activity-navigation-dev-scenario";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -53,6 +54,7 @@ const modelComposer=process.argv.includes("--composer-model");
 const workGroupMode=process.argv.includes("--work-group");
 const trayPrimaryMode=process.argv.includes("--tray-primary");
 const activityNavigationMode=process.argv.includes("--activity-navigation");
+const initialLoadingMode=process.argv.includes("--initial-loading");
 const webSidebarMode=process.argv.includes("--web-sidebar");
 const topicOverlayMode=process.argv.includes("--topic-overlay");
 const branchControls=process.argv.includes("--branch-controls");
@@ -296,7 +298,8 @@ const markdownProbe=workGroupMode?createHttpServer((req,res)=>{markdownProbeRequ
 if(markdownProbe){await new Promise<void>((resolve,reject)=>markdownProbe.once("error",reject).listen(0,"127.0.0.1",resolve));markdownProbe.unref();}
 const markdownProbeAddress=markdownProbe?.address();
 const markdownProbeUrl=markdownProbeAddress&&typeof markdownProbeAddress!=="string"?`http://127.0.0.1:${markdownProbeAddress.port}`:undefined;
-const groupFixture=(workGroupMode||webSidebarMode||trayPrimaryMode||activityNavigationMode)?await seedWorkGroupFixture(profile,home,markdownProbeUrl):undefined;
+const groupFixture=(workGroupMode||webSidebarMode||trayPrimaryMode||activityNavigationMode||initialLoadingMode)?await seedWorkGroupFixture(profile,home,markdownProbeUrl):undefined;
+const loadingFixture=initialLoadingMode&&groupFixture?await seedInitialLoad(profile,home,threadId,groupFixture):undefined;
 const fake = path.join(root, "codex-fixture.cjs");
 if (nativeRounds||trayPrimaryMode) {
   await fs.copyFile(path.join(desktop, "test/fixtures/mori-topic-codex-gui.cjs"), fake);
@@ -341,7 +344,7 @@ const boot = path.join(root, "boot.cjs"),
   sandbox = path.join(root, "smoke.sb");
 await fs.writeFile(
   boot,
-  `const {app,Tray}=require("electron");${trayPrimaryMode?'const on=Tray.prototype.on;Tray.prototype.on=function(event,...args){if(event==="click")globalThis.__moriIsolatedNativeTray=this;return on.call(this,event,...args);};':''}app.setPath("home",${JSON.stringify(home)});app.setPath("appData",${JSON.stringify(path.join(root, "appData"))});app.setPath("userData",${JSON.stringify(base)});app.setAppLogsPath(${JSON.stringify(path.join(root, "logs"))});app.setAppPath(${JSON.stringify(desktop)});require(${JSON.stringify(path.join(desktop, "dist/main/index.js"))});`,
+  `const {app,Tray}=require("electron");${initialLoadingMode&&groupFixture?initialLoadGate(groupFixture.assistantId):""}${trayPrimaryMode?'const on=Tray.prototype.on;Tray.prototype.on=function(event,...args){if(event==="click")globalThis.__moriIsolatedNativeTray=this;return on.call(this,event,...args);};':''}app.setPath("home",${JSON.stringify(home)});app.setPath("appData",${JSON.stringify(path.join(root, "appData"))});app.setPath("userData",${JSON.stringify(base)});app.setAppLogsPath(${JSON.stringify(path.join(root, "logs"))});app.setAppPath(${JSON.stringify(desktop)});require(${JSON.stringify(path.join(desktop, "dist/main/index.js"))});`,
 );
 // Real user credentials/profile cannot be read even if an optional integration attempts auto-discovery.
 const userHome = os.homedir();
@@ -461,7 +464,9 @@ try {
   }
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
-  if(activityNavigationMode&&groupFixture){
+  if(initialLoadingMode&&groupFixture&&loadingFixture){
+    await runInitialLoadScenario(app!,page,root,profile,groupFixture,loadingFixture);
+  }else if(activityNavigationMode&&groupFixture){
     await runActivityNavigationScenario(app!,page,root,threadId,groupFixture);
   }else if(trayPrimaryMode&&groupFixture){
     await runTrayPrimaryScenario(app!,page,root,profile,groupFixture,await allocatePort());

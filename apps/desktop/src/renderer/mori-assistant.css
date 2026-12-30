@@ -3873,3 +3873,10 @@
 .mori-topic-history-message header {display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:8px;}
 .mori-topic-history-message header strong {font-size:13px;}
 .mori-topic-history-message time,.mori-topic-history-message small {font-size:11px;color:var(--text-muted);}
+
+/* One stable initial placeholder. No stale assistant feed or composer is
+ * mounted until the current assistant's initial facts are ready. */
+.mori-initial-loading{flex:1;min-height:120px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;color:var(--text-secondary);font-size:13px;box-sizing:border-box;text-align:center}
+.mori-initial-loading-spinner{animation:mori-initial-load-spin 1s linear infinite}
+@keyframes mori-initial-load-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.mori-initial-loading-spinner{animation:none}}

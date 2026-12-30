@@ -175,116 +175,93 @@ function AssistantWelcomePortrait({ personal, settings }: { personal: boolean; s
 }
 
 function useAssistantsRegistry() {
-  const [assistants, setAssistants] = useState<AssistantProfileSummary[]>([]);
-  const [activeId, setActiveId] = useState<string>(PERSONAL_ASSISTANT_ID);
-  const refreshRegistry = useCallback(async () => {
-    if (typeof window.eco?.moriAssistantsList !== "function") return;
-    try {
-      const [list, active] = await Promise.all([
-        window.eco.moriAssistantsList(),
-        window.eco.moriAssistantsActiveGet?.() ?? Promise.resolve(PERSONAL_ASSISTANT_ID),
-      ]);
-      setAssistants(list);
-      if (active) setActiveId(active);
-    } catch {
-      // Ignore if registry IPC is not yet initialized
-    }
-  }, []);
-  useEffect(() => {
+  const [data,setData]=useState<{assistants:AssistantProfileSummary[];activeId:string}>();
+  const [error,setError]=useState("");
+  const generation=useRef(0);
+  const flight=useRef<{seq:number;again:boolean;invalidated:boolean;done:Promise<void>;finish:()=>void}|undefined>(undefined);
+  const refreshRegistry=useCallback(async(invalidate=false)=>{
+    if(flight.current){flight.current.again=true;flight.current.invalidated||=invalidate;return flight.current.done;}
+    let finish!:()=>void;const done=new Promise<void>(resolve=>{finish=resolve;});
+    const current={seq:++generation.current,again:false,invalidated:false,done,finish};flight.current=current;
+    try{
+      do{
+        current.again=false;current.invalidated=false;
+        const api=desktopApi();
+        const [assistants,activeId]=await Promise.all([api.moriAssistantsList(),api.moriAssistantsActiveGet()]);
+        if(current.seq!==generation.current)return;
+        if(!current.invalidated){
+          if(!activeId||!assistants.some(a=>a.id===activeId))throw Error("当前助理尚未确认。");
+          setData({assistants,activeId});setError("");
+        }
+      }while(current.again);
+    }catch(caught){
+      if(current.seq===generation.current)setError(caught instanceof Error?caught.message:String(caught));
+    }finally{current.finish();if(flight.current===current)flight.current=undefined;}
+  },[]);
+  useEffect(()=>{
     void refreshRegistry();
-    const off = window.eco?.onMoriAssistantsChanged?.(() => {
-      void refreshRegistry();
-    });
-    return () => off?.();
-  }, [refreshRegistry]);
-  return { assistants, activeId, setActiveId, refreshRegistry };
+    const off=window.eco?.onMoriAssistantsChanged?.(evt=>void refreshRegistry(evt.reason==="registry"));
+    return()=>{++generation.current;flight.current=undefined;off?.();};
+  },[refreshRegistry]);
+  return {assistants:data?.assistants??[],activeId:data?.activeId,registryReady:!!data,registryError:error,refreshRegistry};
 }
 
-function useAssistant(includeFeed = false, assistantId: string = PERSONAL_ASSISTANT_ID) {
-  const [snapshot, setSnapshot] = useState<MoriAssistantSnapshot>();
-  const [error, setError] = useState("");
-  const targetRef = useRef({ assistantId, includeFeed });
-  targetRef.current = { assistantId, includeFeed };
-  const requestSeqRef = useRef(0);
-  const inFlightForTargetRef = useRef<string | null>(null);
-  const pendingRefetchRef = useRef(false);
-
-  const refresh = useCallback(async () => {
-    const targetKey = `${assistantId}::${includeFeed ? "1" : "0"}`;
-    if (inFlightForTargetRef.current === targetKey) {
-      pendingRefetchRef.current = true;
-      return;
-    }
-    inFlightForTargetRef.current = targetKey;
-    pendingRefetchRef.current = false;
-    const seq = ++requestSeqRef.current;
-    try {
-      while (true) {
-        const next = await desktopApi().moriAssistantSnapshot(undefined, includeFeed, assistantId);
-        const stillCurrent =
-          seq === requestSeqRef.current &&
-          targetRef.current.assistantId === assistantId &&
-          targetRef.current.includeFeed === includeFeed;
-        if (!stillCurrent) return;
-        if (!next.assistantId || next.assistantId === assistantId) {
-          setSnapshot(next);
-          setError("");
-        }
-        if (!pendingRefetchRef.current) break;
-        pendingRefetchRef.current = false;
-      }
-    } catch (caught) {
-      if (
-        seq === requestSeqRef.current &&
-        targetRef.current.assistantId === assistantId &&
-        targetRef.current.includeFeed === includeFeed
-      ) {
-        setError(caught instanceof Error ? caught.message : String(caught));
-      }
-    } finally {
-      if (inFlightForTargetRef.current === targetKey) {
-        inFlightForTargetRef.current = null;
-      }
-    }
-  }, [includeFeed, assistantId]);
-
-  useEffect(() => {
-    // Immediately invalidate any previous assistant's in-flight request and stale snapshot
-    requestSeqRef.current += 1;
-    inFlightForTargetRef.current = null;
-    pendingRefetchRef.current = false;
-    setSnapshot((curr) =>
-      curr && curr.assistantId && curr.assistantId !== assistantId ? undefined : curr,
-    );
-    setError("");
-    void refresh();
-
-    const offMulti = window.eco?.onMoriAssistantsChanged?.((evt) => {
-      if (evt.reason === "registry") return;
-      if (!evt.assistantId || evt.assistantId === assistantId) {
-        void refresh();
-      }
+type AssistantRead={key:string;snapshot?:MoriAssistantSnapshot;error:string;initialLoading:boolean};
+function useAssistant(includeFeed = false, assistantId: string = PERSONAL_ASSISTANT_ID, enabled=true) {
+  const requested=enabled?assistantId+"::"+(includeFeed?"feed":"settings"):"disabled";
+  const scope=useRef({requested,generation:0});
+  if(scope.current.requested!==requested)scope.current={requested,generation:scope.current.generation+1};
+  const key=requested+"::"+scope.current.generation;
+  const [state,setState]=useState<AssistantRead>();
+  const target=useRef(key);target.current=key;
+  const flight=useRef<{key:string;seq:number;again:boolean}|undefined>(undefined);
+  const generation=useRef(0);
+  const refresh=useCallback(async()=>{
+    if(!enabled||target.current!==key)return;
+    if(flight.current?.key===key){flight.current.again=true;return;}
+    const current={key,seq:++generation.current,again:false};
+    flight.current=current;
+    setState(before=>before?.key===key&&before.snapshot?before:{key,error:"",initialLoading:true});
+    const valid=()=>flight.current===current&&target.current===key&&generation.current===current.seq;
+    try{
+      do{
+        current.again=false;
+        const next=await desktopApi().moriAssistantSnapshot(undefined,includeFeed,assistantId);
+        if(!valid())return;
+        if(next.assistantId!==assistantId)throw Error("助理已变化，请重试。");
+        setState({key,snapshot:next,error:"",initialLoading:false});
+      }while(current.again);
+    }catch(caught){
+      if(valid())setState(before=>({key,...(before?.key===key&&before.snapshot?{snapshot:before.snapshot}:{}),
+        error:caught instanceof Error?caught.message:String(caught),initialLoading:false}));
+    }finally{if(flight.current===current)flight.current=undefined;}
+  },[enabled,key,assistantId,includeFeed]);
+  useEffect(()=>{
+    ++generation.current;flight.current=undefined;
+    if(!enabled)return;
+    const offMulti=window.eco?.onMoriAssistantsChanged?.(evt=>{
+      if(evt.reason!=="registry"&&(!evt.assistantId||evt.assistantId===assistantId))void refresh();
     });
-    const offLegacy = offMulti
-      ? undefined
-      : desktopApi().onMoriAssistantChanged(() => {
-          void refresh();
-        });
-    const onFocus = () => {
-      void refresh();
-    };
-    window.addEventListener("focus", onFocus);
-    return () => {
-      requestSeqRef.current += 1;
-      offMulti?.();
-      offLegacy?.();
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [assistantId, includeFeed, refresh]);
+    const offLegacy=offMulti?undefined:window.eco?.onMoriAssistantChanged?.(()=>void refresh());
+    const onFocus=()=>void refresh();
+    window.addEventListener("focus",onFocus);void refresh();
+    return()=>{++generation.current;flight.current=undefined;offMulti?.();offLegacy?.();window.removeEventListener("focus",onFocus);};
+  },[enabled,key,assistantId,refresh]);
+  const matched=enabled&&state?.key===key?state:undefined;
+  const setError=useCallback((error:string)=>{
+    if(target.current!==key)return;
+    setState(before=>before?.key===key?{...before,error}:{key,error,initialLoading:false});
+  },[key]);
+  return {snapshot:matched?.snapshot,error:matched?.error??"",initialLoading:!matched||matched.initialLoading,setError,refresh};
+}
 
-  const matchedSnapshot =
-    snapshot && snapshot.assistantId && snapshot.assistantId !== assistantId ? undefined : snapshot;
-  return { snapshot: matchedSnapshot, error, setError, refresh };
+function MoriInitialLoading({error,onRetry}:{error?:string;onRetry:()=>void}){
+  const {t}=useTranslation();
+  return <div className="mori-initial-loading" role={error?"alert":"status"} aria-busy={!error}>
+    {!error?<LoaderCircle className="mori-initial-loading-spinner" size={22} aria-hidden/>:null}
+    <span>{t(error?"moriUi.moriAssistant.initialLoadFailed":"moriUi.moriAssistant.loading")}</span>
+    {error?<SettingsButton type="button" variant="secondary" onClick={onRetry}>{t("moriUi.moriAssistant.retryLoad")}</SettingsButton>:null}
+  </div>;
 }
 
 function useOperatorSnapshot(assistantId: string) {
@@ -1495,6 +1472,7 @@ const FLOATING_WINDOW_LAYOUT: ConversationWorkspaceLayoutOptions = {
 
 export function MoriAssistantPanel({
   assistantId: controlledAssistantId,
+  assistantSelectionPending=false,
   onActiveAssistantChange,
   floating = false,
   layout = FLOATING_WINDOW_LAYOUT,
@@ -1513,6 +1491,7 @@ export function MoriAssistantPanel({
   onChatRequestConsumed,
 }: {
   assistantId?: string;
+  assistantSelectionPending?:boolean;
   onActiveAssistantChange?: (assistantId: string) => void;
   floating?: boolean;
   layout?: ConversationWorkspaceLayoutOptions;
@@ -1533,7 +1512,7 @@ export function MoriAssistantPanel({
 }) {
   const { t } = useTranslation();
   useKeyboardShortcuts();
-  const { assistants, activeId: registryActiveId, refreshRegistry } = useAssistantsRegistry();
+  const { assistants, activeId: registryActiveId, registryReady, registryError, refreshRegistry } = useAssistantsRegistry();
   const activeAssistantId = floating
     ? PERSONAL_ASSISTANT_ID
     : (controlledAssistantId ?? registryActiveId ?? PERSONAL_ASSISTANT_ID);
@@ -1542,6 +1521,11 @@ export function MoriAssistantPanel({
     [assistants, activeAssistantId],
   );
   const isPersonalAssistant = activeAssistantId === PERSONAL_ASSISTANT_ID;
+  const selectionEpoch=useRef(0);
+  const [selection,setSelection]=useState<{assistantId:string;pending:boolean;error?:string}>();
+  const pendingSelection=selection?.assistantId===activeAssistantId?selection:undefined;
+  const selectionReady=floating||(!assistantSelectionPending&&registryReady&&(!pendingSelection||!pendingSelection.pending&&!pendingSelection.error));
+
   // One navigation choice for the sidebar and main pane, scoped to the selected
   // assistant. The old home/groups default was not persisted; an absent or
   // previous-assistant choice always lands on Activity and its conversation.
@@ -1568,14 +1552,18 @@ export function MoriAssistantPanel({
   }, [activeAssistantId]);
   const selectAssistant = useCallback(
     async (nextId: string) => {
-      if (floating || nextId === activeAssistantId) return;
-      setNavigation({ assistantId: nextId, tab: "topics" });
+      if(floating)return;
+      const seq=++selectionEpoch.current;
+      setSelection({assistantId:nextId,pending:true});
+      setNavigation({assistantId:nextId,tab:"topics"});
       onActiveAssistantChange?.(nextId);
-      try {
-        await window.eco?.moriAssistantsActiveSet?.(nextId);
-        await window.eco?.moriAssistantOpenMainConversation?.(nextId);
-      } catch {
-        // Still keep local switch if persistence fails transiently
+      try{
+        const confirmed=await desktopApi().moriAssistantsActiveSet(nextId);
+        if(seq!==selectionEpoch.current)return;
+        if(confirmed!==nextId)throw Error("未能确认所选助理。");
+        setSelection({assistantId:nextId,pending:false});
+      }catch(caught){
+        if(seq===selectionEpoch.current)setSelection({assistantId:nextId,pending:false,error:caught instanceof Error?caught.message:String(caught)});
       }
     },
     [floating, activeAssistantId, onActiveAssistantChange],
@@ -1601,7 +1589,7 @@ export function MoriAssistantPanel({
     void refreshRegistry().then(()=>selectAssistant(id));
   };
 
-  const { snapshot, error, setError, refresh } = useAssistant(true, activeAssistantId);
+  const { snapshot, error, setError, refresh } = useAssistant(true, activeAssistantId, selectionReady);
   const workspaceId = snapshot?.assistantId ?? PERSONAL_ASSISTANT_ID;
   const workspacePath = snapshot?.workspacePath;
   useLayoutEffect(() => {
@@ -1688,6 +1676,8 @@ export function MoriAssistantPanel({
   const draftDirty = useRef(false);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const draftWrite = useRef<Promise<void>>(Promise.resolve());
+  const draftScope=useRef({assistantId:activeAssistantId,epoch:0});
+  if(draftScope.current.assistantId!==activeAssistantId)draftScope.current={assistantId:activeAssistantId,epoch:draftScope.current.epoch+1};
   const end = useRef<HTMLDivElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const [feedContainer, setFeedContainer] = useState<HTMLDivElement | null>(null);
@@ -2019,16 +2009,22 @@ export function MoriAssistantPanel({
     setAttachments(attachmentsRef.current);
   };
   useEffect(() => {
+    // Previous effect cleanup persisted the former assistant's scoped draft.
+    // Nothing from that composer may survive into the next ready snapshot.
+    draftDirty.current=false;editorFocused.current=false;latestDraft.current="";draftWrite.current=Promise.resolve();
+    setDraft("");clearAttachments();setAnswer("");setEditingFollowUpId(undefined);setSending(false);
+    setStopping(false);setAnswering(false);setRoutePending(false);setSessionBusy(false);
     const blur = () => {
       editorFocused.current = false;
     };
     window.addEventListener("blur", blur);
     return () => {
       window.removeEventListener("blur", blur);
-      if (draftTimer.current) clearTimeout(draftTimer.current);
-      if (draftDirty.current) void desktopApi().moriAssistantSetDraft(latestDraft.current, activeAssistantId);
+      if(draftTimer.current)clearTimeout(draftTimer.current);
+      const text=latestDraft.current,write=draftWrite.current;
+      if(draftDirty.current)void write.catch(()=>{}).then(()=>desktopApi().moriAssistantSetDraft(text,activeAssistantId)).catch(()=>{});
     };
-  }, [activeAssistantId]);
+  }, [activeAssistantId,clearAttachments]);
   const perform = async (callback: () => Promise<unknown>) => {
     setError("");
     try {
@@ -2039,19 +2035,19 @@ export function MoriAssistantPanel({
     }
   };
   const changeDraft = (text: string) => {
+    if(!snapshot||!selectionReady)return;
     setDraft(text);
     latestDraft.current = text;
     if (editingFollowUpId) return;
     draftDirty.current = true;
     if (draftTimer.current) clearTimeout(draftTimer.current);
-    draftTimer.current = setTimeout(() => {
-      draftWrite.current = desktopApi()
-        .moriAssistantSetDraft(text, activeAssistantId)
-        .then(() => {
-          if (latestDraft.current === text) draftDirty.current = false;
-        })
-        .catch((error) => setError(String(error)));
-    }, 180);
+    const scope=draftScope.current;
+    draftTimer.current=setTimeout(()=>{
+      if(draftScope.current!==scope)return;
+      draftWrite.current=draftWrite.current.catch(()=>{}).then(()=>desktopApi().moriAssistantSetDraft(text,scope.assistantId)).then(()=>{
+        if(draftScope.current===scope&&latestDraft.current===text)draftDirty.current=false;
+      }).catch(caught=>{if(draftScope.current===scope)setError(String(caught));});
+    },180);
   };
   const attachBrowser = useEffectEvent((id: string, selectedText?: string) => {
     if (!snapshot?.settings.enabled) return;
@@ -2194,6 +2190,7 @@ export function MoriAssistantPanel({
     )
       return;
     const text = draft;
+    const sendScope=draftScope.current;
     attachmentRevision.current += 1;
     const images = toPromptImageAttachments(attachmentsRef.current);
     const deliveryMode = deliveryOverride ?? followUpDeliveryMode;
@@ -2203,6 +2200,7 @@ export function MoriAssistantPanel({
     try {
       await draftWrite.current;
       await desktopApi().moriAssistantSend(text, crypto.randomUUID(), images, deliveryMode, activeAssistantId);
+      if(draftScope.current!==sendScope)return;
       clearAttachments();
       if (latestDraft.current === text) {
         setDraft("");
@@ -2216,15 +2214,16 @@ export function MoriAssistantPanel({
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
     } finally {
-      setSending(false);
+      if(draftScope.current===sendScope)setSending(false);
     }
   };
   const flushDraft = async () => {
     if (draftTimer.current) clearTimeout(draftTimer.current);
-    await draftWrite.current;
-    if (draftDirty.current) {
-      await desktopApi().moriAssistantSetDraft(latestDraft.current, activeAssistantId);
-      draftDirty.current = false;
+    const scope=draftScope.current,text=latestDraft.current,dirty=draftDirty.current,write=draftWrite.current;
+    await write;
+    if(dirty){
+      await desktopApi().moriAssistantSetDraft(text,scope.assistantId);
+      if(draftScope.current===scope&&latestDraft.current===text)draftDirty.current=false;
     }
   };
   const openSettings = () => void perform(async()=>{
@@ -2379,7 +2378,10 @@ export function MoriAssistantPanel({
   const activeAccountName = activeAccountId
     ? snapshot?.accounts.find((account) => account.id === activeAccountId)?.name
     : undefined;
-  const workGroupFeed=useWorkAssistantGroupFeed(isPersonalAssistant?undefined:activeAssistantId);
+  const workGroupFeed=useWorkAssistantGroupFeed(isPersonalAssistant||!selectionReady?undefined:activeAssistantId);
+  const panelReady=!!snapshot&&selectionReady&&(floating||!!activeAssistantProfile)&&(isPersonalAssistant||workGroupFeed.ready);
+  const initialError=!floating&&(!registryReady||!activeAssistantProfile)?registryError:pendingSelection?.error??(!snapshot?error:!workGroupFeed.ready?workGroupFeed.error:"");
+  const retryInitial=()=>{if(!floating&&(!registryReady||!activeAssistantProfile))void refreshRegistry();else if(pendingSelection?.error)void selectAssistant(activeAssistantId);else if(!snapshot)void refresh();else workGroupFeed.reload();};
   const hasWorkGroupMessages=Boolean(workGroupFeed.view?.messages.length);
   // Keep the newest actual communication nearest the single desktop input.
   // Groups are a separate read projection; neither aggregate group history nor
@@ -2404,6 +2406,7 @@ export function MoriAssistantPanel({
       <div className="activity-messages-shell">
         <div className="activity-messages mori-messages" ref={setFeedRef} tabIndex={0}>
           <div className="activity-feed-content" data-markdown-workspace={workspacePath}>
+            {workGroupFeed.ready&&workGroupFeed.error?<p role="status">{moriOperatorUiText(workGroupFeed.error)} <SettingsButton type="button" variant="ghost" onClick={workGroupFeed.reload}>{t("moriUi.moriAssistant.retryLoad")}</SettingsButton></p>:null}
             {!snapshot && !error ? <p role="status">{t("moriUi.moriAssistant.loading")}</p> : null}
             {!groupAfterDesktop&&groupSection}
             {hasFeedContent&&hasWorkGroupMessages&&<div className="work-group-feed-desktop-divider">{moriOperatorUiText("你与助理的桌面对话")}</div>}
@@ -2585,11 +2588,8 @@ export function MoriAssistantPanel({
               </Suspense>
             ) : null}
             {groupAfterDesktop&&groupSection}
-            {error || snapshot?.error ? (
-              <p className="mori-error mori-chat-error" role="alert">
-                {error || snapshot?.error}
-              </p>
-            ) : null}
+            {snapshot?.error?<p className="mori-error mori-chat-error" role="alert">{snapshot.error}</p>:null}
+            {error&&error!==snapshot?.error?<p className="mori-error mori-chat-error" role="alert">{error}</p>:null}
             <div ref={end} className="activity-scroll-anchor" aria-hidden />
           </div>
         </div>
@@ -2995,8 +2995,8 @@ export function MoriAssistantPanel({
       });
     return (
       <div className="codex-main mori-panel mori-floating-window">
-        {customizationDialog}
-      {historyDialog}
+        {panelReady?customizationDialog:null}
+        {panelReady?historyDialog:null}
         {floatingFile ? (
           <div className="mori-embedded-settings">
             <div className="mori-embedded-settings-bar">
@@ -3095,12 +3095,12 @@ export function MoriAssistantPanel({
                 </button>
               </div>
             }
-            composer={conversationComposer}
+            composer={panelReady?conversationComposer:null}
           >
-            <div className="codex-feed-stack">{conversationFeedContent}</div>
+            <div className="codex-feed-stack">{panelReady?conversationFeedContent:<MoriInitialLoading error={initialError} onRetry={retryInitial}/>}</div>
           </FloatingConversationShell>
         )}
-        {historyOpen && !customization ? (
+        {panelReady && historyOpen && !customization ? (
           <div className="mori-history" id="mori-floating-history" ref={historyRef}>
             <div className="mori-history-heading">
               <strong>{t("moriUi.moriAssistant.conversation")}</strong>
@@ -3207,13 +3207,13 @@ export function MoriAssistantPanel({
 
   return (
     <>
-      {customizationDialog}
-      {historyDialog}
+      {panelReady?customizationDialog:null}
+      {panelReady?historyDialog:null}
       {creatingAssistant?<NewWorkAssistant onClose={()=>setCreatingAssistant(false)} onCreated={createdAssistant}/>:null}
-      {removalTarget===activeAssistantId&&activeAssistantProfile?.kind==="work"?<MoriAssistantRemovalDialog assistant={activeAssistantProfile} onClose={()=>setRemovalTarget(undefined)} onRemoved={removedAssistant}/>:null}
+      {panelReady&&removalTarget===activeAssistantId&&activeAssistantProfile?.kind==="work"?<MoriAssistantRemovalDialog assistant={activeAssistantProfile} onClose={()=>setRemovalTarget(undefined)} onRemoved={removedAssistant}/>:null}
       {cardsTarget &&
         createPortal(
-          <MoriAssistantSidebar
+          panelReady?<MoriAssistantSidebar
             assistant={activeDockAssistant}
             isPersonal={isPersonalAssistant}
             mood={activeMood}
@@ -3235,7 +3235,7 @@ export function MoriAssistantPanel({
             onRemoveAssistant={openAssistantRemoval}
             browserEnabled={browserEnabled}
             onOpenBrowser={onOpenAssistantBrowser}
-          />,
+          />:<MoriInitialLoading error={initialError} onRetry={retryInitial}/>,
           cardsTarget,
         )}
       <ConversationWorkspaceLayout
@@ -3245,7 +3245,7 @@ export function MoriAssistantPanel({
         inert={browserFullscreen}
         topbar={!cardsOpen ? "clear" : "solid"}
         overlay={
-          !cardsOpen ? (
+          !cardsOpen && registryReady && !assistantSelectionPending ? (
             <MoriAssistantDock
               assistants={dockAssistants}
               activeAssistantId={activeAssistantId}
@@ -3278,7 +3278,7 @@ export function MoriAssistantPanel({
               ) : null}
             </div>
             <div className="codex-main-topbar-actions">
-              {cardsOpen ? (
+              {cardsOpen && registryReady && !assistantSelectionPending ? (
                 <MoriHeaderAssistantSwitcher
                   assistants={dockAssistants}
                   activeAssistantId={activeAssistantId}
@@ -3294,8 +3294,8 @@ export function MoriAssistantPanel({
         }
       >
           <ConversationChatShell style={composerInputOverlaysStyle}>
-            <div className="codex-feed-stack">{conversationFeedContent}</div>
-            {conversationComposer}
+            <div className="codex-feed-stack">{panelReady?conversationFeedContent:<MoriInitialLoading error={initialError} onRetry={retryInitial}/>}</div>
+            {panelReady?conversationComposer:null}
           </ConversationChatShell>
       </ConversationWorkspaceLayout>
     </>

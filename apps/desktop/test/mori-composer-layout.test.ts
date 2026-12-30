@@ -38,7 +38,7 @@ test("Mori session controls and its scoped Web tab share one sidebar portal", ()
   const mori = source("MoriAssistant.tsx");
   const app = source("App.tsx");
   const sidebar = source("MoriAssistantDock.tsx");
-  expect(mori).toMatch(/cardsTarget &&\s*createPortal\(\s*<MoriAssistantSidebar[\s\S]*?cardsTarget,/);
+  expect(mori).toMatch(/cardsTarget &&\s*createPortal\(\s*panelReady\?<MoriAssistantSidebar[\s\S]*?cardsTarget,/);
   expect(sidebar).not.toContain("onSwitchSession");
   expect(sidebar).toContain("onClick={()=>onOpenSession(s)}");
   expect(sidebar).toContain("moriAssistantTopicSidebar(assistantId)");

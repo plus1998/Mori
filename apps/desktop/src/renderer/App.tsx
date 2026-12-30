@@ -1424,15 +1424,28 @@ function App() {
   // Monotonic nonce: never reset by clearing the request, so a second open
   // for the same assistant always carries a fresh nonce.
   const moriChatRequestNonceRef = useRef(0);
-  const [activeMoriAssistantId, setActiveMoriAssistantId] = useState<string>("personal");
+  // Do not treat the personal fallback used for workspace layout as a
+  // verified active assistant. A late registry read cannot overwrite a
+  // newer manual or tray selection.
+  const [activeMoriAssistantChoice,setActiveMoriAssistantChoice]=useState<string>();
+  const activeMoriAssistantId=activeMoriAssistantChoice??"personal";
+  const [moriActiveLoading,setMoriActiveLoading]=useState(true);
+  const moriSelectionEpoch=useRef(0);
+  const setActiveMoriAssistantId=useCallback((id:string)=>{
+    ++moriSelectionEpoch.current;setActiveMoriAssistantChoice(id);setMoriActiveLoading(false);
+  },[]);
+  const refreshMoriActive=useCallback(async()=>{
+    const seq=++moriSelectionEpoch.current;setMoriActiveLoading(true);
+    try{
+      const id=await window.eco?.moriAssistantsActiveGet?.();
+      if(seq===moriSelectionEpoch.current&&typeof id==="string"&&id.trim())setActiveMoriAssistantChoice(id);
+    }catch{/* The assistant panel presents the real retryable registry load state. */}
+    finally{if(seq===moriSelectionEpoch.current)setMoriActiveLoading(false);}
+  },[]);
   const [moriCardsTarget, setMoriCardsTarget] = useState<HTMLDivElement | null>(null);
   const [moriWorkspace, setMoriWorkspace] = useState<{ id: string; path: string }>();
   const [moriBrowserEnabled, setMoriBrowserEnabled] = useState(false);
-  useEffect(() => {
-    void window.eco?.moriAssistantsActiveGet?.().then((id) => {
-      if (typeof id === "string" && id.trim()) setActiveMoriAssistantId(id);
-    }).catch(() => {});
-  }, []);
+  useEffect(()=>{void refreshMoriActive();},[refreshMoriActive]);
   const moriOpenRef = useRef(false);
   useLayoutEffect(() => { moriOpenRef.current = moriOpen; }, [moriOpen]);
   const moriProjectOpenRef = useRef<(projectPath: string) => void>(() => {});
@@ -1446,9 +1459,7 @@ function App() {
       setMoriOpen(true);
       setSettingsOpen(false);
       setSchedulingOpen(false);
-      void window.eco?.moriAssistantsActiveGet?.().then((id) => {
-        if (id) setActiveMoriAssistantId(id);
-      }).catch((error) => setError(errorMessage(error)));
+      void refreshMoriActive();
     });
     const offTask = window.eco?.onThreadOpenRequested?.(() => setMoriOpen(false));
     const offProject = window.eco?.onMoriAssistantProjectOpenRequested?.(path => moriProjectOpenRef.current(path));
@@ -17329,7 +17340,8 @@ function App() {
           >
             {moriOpen ? (
               <MoriAssistantPanel
-                assistantId={activeMoriAssistantId}
+                {...(activeMoriAssistantChoice?{assistantId:activeMoriAssistantChoice}:{})}
+                assistantSelectionPending={moriActiveLoading}
                 {...(moriChatRequest ? { chatRequest: moriChatRequest } : {})}
                 onChatRequestConsumed={(nonce) => setMoriChatRequest((curr) => (curr?.nonce === nonce ? null : curr))}
                 onActiveAssistantChange={setActiveMoriAssistantId}

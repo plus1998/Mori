@@ -836,6 +836,7 @@ export class MoriAssistantService {
   private readonly queuedTurns: AssistantQueuedTurn[] = [];
   private followUpQueuePaused = false;
   private recoveringBodyQueue=false;
+  private readonly unidentifiedStartupQueue=new Map<string,Set<string>>();
   private emitTimer: ReturnType<typeof setTimeout> | undefined;
   private models: MoriAssistantSnapshot["models"] = [];
   private closed = false;
@@ -1081,10 +1082,13 @@ export class MoriAssistantService {
 
   async openMainDesktopConversation(): Promise<void> {
     const state=this.store.state,primary=this.primaryDesktopThreadId();
+    if(state.currentThreadId===primary&&state.primaryDesktopThreadId===primary&&
+       (primary?state.primaryDesktopEntryVersion===1:state.primaryDesktopEntryVersion===undefined))return;
     if(primary){state.primaryDesktopThreadId=primary;state.primaryDesktopEntryVersion=1;state.currentThreadId=primary;}
     else{delete state.primaryDesktopThreadId;delete state.primaryDesktopEntryVersion;delete state.currentThreadId;}
     await this.store.save();
-    this.error=undefined;
+    // Returning to the primary conversation is navigation, not evidence
+    // that an execution error or a retained request has been resolved.
     this.emit();
   }
 
@@ -1521,8 +1525,13 @@ export class MoriAssistantService {
       }
       if(this.inbox?.bodyQueueByMessage(message.messageId))continue;
       const source=this.store.state.sourceByMessage[message.messageId];
-      if((source==="desktop"||source==="wechat")&&await this.recoverLegacyBodyQueue(message,source))continue;
-      if(this.topicStore){this.error="上次退出留下未确认的执行请求，已保留记录，避免重复执行。";continue;}
+      if((source==="desktop"||source==="wechat")&&await this.withLane(message.conversationId,()=>this.recoverLegacyBodyQueue(message,source)))continue;
+      if(this.topicStore){
+        // The warning belongs to its original conversation, not whichever
+        // desktop conversation happened to be selected during startup.
+        const pending=this.unidentifiedStartupQueue.get(message.conversationId)??new Set<string>();
+        pending.add(message.messageId);this.unidentifiedStartupQueue.set(message.conversationId,pending);continue;
+      }
       this.deps.conversations.conversationV2().appendRuntime({
         conversationId: message.conversationId,eventId:`evt_${randomUUID()}`,type:"message.finalized",
         messageId:message.messageId,turnId:message.turnId,occurredAt:new Date().toISOString(),payload:{status:"cancelled"},
@@ -1775,6 +1784,12 @@ export class MoriAssistantService {
       trayStatus="idle";trayError=undefined;trayActivity=undefined;
     }
     const primaryDesktopThreadId=this.topicStore?this.primaryDesktopThreadId():undefined;
+    const unresolved=id&&[...(this.unidentifiedStartupQueue.get(id)??[])].some(messageId=>
+      this.deps.conversations.conversationV2().getMessage(id,messageId)?.status==="queued"&&
+      !this.inbox?.bodyQueueByMessage(messageId));
+    // This is an independently verified, still-unconfirmed request. Opening
+    // the assistant or completing an unrelated turn must not dismiss it.
+    if(unresolved){const warning="上次退出留下未确认的执行请求，已保留记录，避免重复执行。";if(!trayError?.includes(warning))trayError=trayError?trayError+"\n"+warning:warning;}
     return {
       assistantId: this.assistantId,
       assistantKind: this.assistantKind,

@@ -253,7 +253,13 @@ export class MoriAssistantManager {
   }
 
   initialize(): Promise<void> {
-    this.readyPromise ??= this.initializeOnce();
+    if(!this.readyPromise){
+      this.readyPromise=this.initializeOnce();
+      // Register while initialization is pending. Each handler awaits this
+      // exact readiness promise instead of returning a partial snapshot or
+      // a transient "no handler registered" error to a newly opened window.
+      this.registerIpcHandlers();
+    }
     return this.readyPromise;
   }
 
@@ -265,7 +271,6 @@ export class MoriAssistantManager {
     }
     for(const instance of this.instances.values())this.collaboration?.restore(instance);
     this.baselineTraySeen();
-    this.registerIpcHandlers();
     this.emitTrayStateIfChanged();
   }
 
