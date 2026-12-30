@@ -12,7 +12,7 @@ import type { TopicActivityCommand, TopicActivityRuntimeFacts, TopicActivityBran
 import {inboxKey as inboxIdentityKey,type MoriAssistantInbox,type BodyQueueCommand,type BodyQueueRow,type QueueImageRef} from "./mori-assistant-inbox";
 import {SessionResourceBusy} from "./session-execution-resources";
 import type { SessionEndpointBus, SessionEndpointCommand, SessionEndpointAck, SessionEndpointAttempt, SessionEndpointReceipt } from "./session-endpoint";
-import {topicExecutionReadyForReview} from "../shared/mori-topic-business-state";
+import {topicExecutionReadyForReview,topicExecutionKnownTerminal} from "../shared/mori-topic-business-state";
 import { MORI_TOPIC_TOOLS, MORI_TOPIC_TOOL_NAMES } from "./mori-assistant-topic-tools";
 import { mkdir, realpath, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -4218,8 +4218,7 @@ export class MoriAssistantService {
     if(!item||item.topicId!==action.topicId||item.specRevision!==action.expectedSpecRevision||
        !receipt?.registered||receipt.occurrenceKey!==sourceKey||!["desktop","wechat","feishu"].includes(receipt.channel??""))
       throw Error("原巡检事项目标版本或通知许可已改变。");
-    const observationOnly=store.readExecutionFacts(item.id,item.topicId,auth).some(f=>!f.superseded&&
-      ["unknown","interrupted","running","queued","blocked"].includes(f.state));
+    const observationOnly=store.readExecutionFacts(item.id,item.topicId,auth).some(f=>!f.superseded&&!topicExecutionKnownTerminal(f));
     return {item,auth,sourceKey,channel:receipt.channel!,subscriptionId:receipt.subscriptionId,observationOnly};
   }
 

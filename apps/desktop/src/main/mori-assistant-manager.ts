@@ -1,3 +1,4 @@
+import {topicExecutionKnownTerminal} from "../shared/mori-topic-business-state";
 import { currentAssistantSettingsInput } from "./mori-retired-settings";
 import { readQueueControl, readQueueEdit, readQueueReorder } from "../shared/mori-queue-control";
 import {listMoriFollowUps,actOnMoriFollowUp} from "./mori-follow-ups";
@@ -801,7 +802,7 @@ export class MoriAssistantManager {
               // A due inspection is not a retry of the execution. The Agent
               // may observe current work and report; unresolved effects remain
               // fenced at the original execution/tool boundary.
-              observationOnly=facts.some(f=>!f.superseded&&["unknown","interrupted","running","queued","blocked"].includes(f.state));
+              observationOnly=facts.some(f=>!f.superseded&&!topicExecutionKnownTerminal(f));
             }catch{noteBlocked(entry.item,"原事项执行事实或授权待核对，未自动巡检。");continue;}
           }
           const key=entry.item.id;

@@ -2358,7 +2358,7 @@ test("cold startup restores only proved original personal owner reminders and ke
   }finally{await host.manager.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
 
-test("due Topic checks still wake Main for running, blocked and unknown original executions without redispatch",async()=>{
+test("due Topic checks still wake Main for active or unresolved original executions without redispatch",async()=>{
   const dir=makeTempDir("followup-observe-active-");
   const {manager,conversations}=createTestManager(dir,new Map(),{});
   try{
@@ -2368,14 +2368,14 @@ test("due Topic checks still wake Main for running, blocked and unknown original
     const base=await service["acceptMessage"]("设置几个独立到期检查","desktop","followup-actual-owner",undefined,[]);
     const auth=service.resolveDesktopTopicAuthorityForMigration(base.threadId)!,scope=store.topics.getScope(auth.scopeId)!;
     const due=new Date(Date.now()-10000).toISOString(),ids:string[]=[];
-    for(const state of ["running","blocked","unknown"] as const){
+    for(const state of ["running","blocked","unknown","failed"] as const){
       const topic=store.topics.createTopic({scopeId:auth.scopeId,title:state,auth});
       const item=store.createTopicWorkItem({topicId:topic.id,title:state,objective:"仅核查原执行进展",auth,sourceKey:state,actionKey:"create",
         reply:{requestRef:"owner:"+state,address:{platform:"desktop",channelId:scope.channelId,chatId:scope.chatId,threadKey:scope.threadKey}}});
       store.topics.updateWorkFollowUp({topicId:topic.id,itemId:item.id,auth,expectedRevision:item.revision,expectedSpecRevision:1,nextFollowUpAt:due,
         sourceKey:state,actionKey:"time"});
       store.topics.registerExecution({topicId:topic.id,itemId:item.id,specRevision:1,executionKey:"actual-"+state,attempt:"original",auth,execution:{key:"actual-"+state,status:"queued"}});
-      store.topics.recordExecution({topicId:topic.id,itemId:item.id,specRevision:1,executionKey:"actual-"+state,attempt:"original",auth,state});
+      store.topics.recordExecution({topicId:topic.id,itemId:item.id,specRevision:1,executionKey:"actual-"+state,attempt:"original",auth,state,...(state==="failed"?{receipt:{needsReconciliation:true}}:{})});
       ids.push(item.id);
     }
     const seen:string[]=[];
@@ -2393,7 +2393,7 @@ test("due Topic checks still wake Main for running, blocked and unknown original
     const result=await inst.operator.runDueWorkFollowUpSweep("scheduled_scan");
     expect(new Set(result.itemIds)).toEqual(new Set(ids));
     expect(new Set(seen)).toEqual(new Set(ids));
-    expect(ids.map(id=>store.topics.readExecutionFacts(id,store.getWorkItem(id)!.topicId!,auth)[0]?.state)).toEqual(["running","blocked","unknown"]);
+    expect(ids.map(id=>store.topics.readExecutionFacts(id,store.getWorkItem(id)!.topicId!,auth)[0]?.state)).toEqual(["running","blocked","unknown","failed"]);
     expect(conversations.getThread(base.threadId)).toBeTruthy();
   }finally{await manager.close();fs.rmSync(dir,{recursive:true,force:true});}
 });

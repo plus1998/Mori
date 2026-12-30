@@ -8004,7 +8004,7 @@ test("foreground actual long Bash is active beyond previous wall limit, not trea
   }finally{now.mockRestore();await f.close();}
 },35000);
 
-test("scheduled topic checks an unresolved execution, explicit Agent notice alone creates one desktop intent",async()=>{
+test.each(["unknown","failed"] as const)("scheduled topic checks an unresolved execution (%s), explicit Agent notice alone creates one desktop intent",async(state)=>{
   const notices:unknown[][]=[];
   const f=await scopedWorkerFixture({assistantKind:"personal",notifyPersonalReply:(...args)=>notices.push(args)});
   try{
@@ -8015,7 +8015,7 @@ test("scheduled topic checks an unresolved execution, explicit Agent notice alon
     f.operator.createTopicWorkItem({topicId,title:"另一个事项",objective:"不可碰",auth,sourceKey:"other",actionKey:"create"});
     const sub=store.listReplySubscriptions(item.id,topicId,auth)[0]!;
     store.registerExecution({itemId:item.id,topicId,executionKey:"old-unknown",specRevision:1,attempt:"original",auth,execution:{key:"old-unknown",status:"queued"}});
-    store.recordExecution({itemId:item.id,topicId,executionKey:"old-unknown",specRevision:1,attempt:"original",auth,state:"unknown"});
+    store.recordExecution({itemId:item.id,topicId,executionKey:"old-unknown",specRevision:1,attempt:"original",auth,state,...(state==="failed"?{receipt:{needsReconciliation:true}}:{})});
     const send=async(key:string,notify:boolean)=>{
       const sourceKey="occurrence-"+key,action=store.commitAction({scopeId:auth.scopeId,sourceKey,actionKey:"registered_followup_wake",
         topicId,itemId:item.id,expectedSpecRevision:1,intent:"register_followup_wake",targetRef:item.id,payload:{occurrence:key,channel:"desktop",subscriptionId:sub.id},auth});
@@ -8030,7 +8030,7 @@ test("scheduled topic checks an unresolved execution, explicit Agent notice alon
     expect(notices).toHaveLength(1);
     expect(notices[0]).toEqual([f.threadId,"已有运行尚未确认，继续观察。",true]);
     expect(store.readExecutionFacts(item.id,topicId,auth)).toHaveLength(1);
-    expect(store.readExecutionFacts(item.id,topicId,auth)[0]?.state).toBe("unknown");
+    expect(store.readExecutionFacts(item.id,topicId,auth)[0]?.state).toBe(state);
     expect(f.service["subtasks"].list()).toHaveLength(0);
     expect(store.findActionForSource(auth.scopeId,"occurrence-yes-notice","notice",auth)?.receipt).toEqual({requested:true,deliveryConfirmed:false});
   }finally{await f.close();}
