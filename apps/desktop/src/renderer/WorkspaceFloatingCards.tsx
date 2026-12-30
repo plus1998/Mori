@@ -1459,7 +1459,7 @@ export function WorkspaceFloatingCards({
         {hasActiveThread && enabledMcpServers.length > 0 && composerMcpSettings ? (
           <WorkspacePanelSection
             id="workspace-mcp"
-            title={t("settings.mcp.title")}
+            title={t("workspaceCards.mcp")}
             defaultExpanded={defaultConfigSectionExpanded(enabledMcpServers.length)}
             summary={
               <>

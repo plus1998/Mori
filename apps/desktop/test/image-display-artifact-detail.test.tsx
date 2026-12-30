@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import "../src/renderer/i18n";
-import { ImageDisplayArtifactDetail } from "../src/renderer/SubagentTaskDrawer";
+import {
+  ImageDisplayArtifactDetail,
+  shouldAutoFocusImageDisplayDetail,
+} from "../src/renderer/SubagentTaskDrawer";
 import type { ImageDisplayArtifact } from "../src/shared/image-display";
 
 function makeArtifact(id: string, title: string, mimeType = "image/png"): ImageDisplayArtifact {
@@ -88,4 +91,90 @@ test("hides navigation for a single item or when navigation callback is absent",
     }),
   );
   expect(noCallbackMarkup).not.toContain('class="image-artifact-nav"');
+});
+
+test("auto-focuses displayed media detail when opened from non-input triggers and respects focus guards", () => {
+  const detailChild = { closest: () => null } as unknown as Element;
+  const detail = {
+    contains: (node: Node | null) => node === (detail as unknown as Node) || node === detailChild,
+  } as unknown as HTMLElement;
+  const cardTriggerButton = {
+    closest: () => null,
+  } as unknown as Element;
+  const composerTextbox = {
+    closest: (selector: string) => (selector.includes('[role="textbox"]') ? composerTextbox : null),
+  } as unknown as Element;
+  const activeDialog = {
+    closest: (selector: string) => (selector.includes('[role="dialog"]') ? activeDialog : null),
+  } as unknown as Element;
+
+  expect(
+    shouldAutoFocusImageDisplayDetail({
+      canNavigate: true,
+      surfaceActive: true,
+      lightboxOpen: false,
+      detail,
+      activeElement: cardTriggerButton,
+    }),
+  ).toBe(true);
+
+  expect(
+    shouldAutoFocusImageDisplayDetail({
+      canNavigate: true,
+      surfaceActive: true,
+      lightboxOpen: false,
+      detail,
+      activeElement: detailChild,
+    }),
+  ).toBe(false);
+
+  expect(
+    shouldAutoFocusImageDisplayDetail({
+      canNavigate: true,
+      surfaceActive: true,
+      lightboxOpen: false,
+      detail,
+      activeElement: composerTextbox,
+    }),
+  ).toBe(false);
+
+  expect(
+    shouldAutoFocusImageDisplayDetail({
+      canNavigate: true,
+      surfaceActive: true,
+      lightboxOpen: false,
+      detail,
+      activeElement: activeDialog,
+    }),
+  ).toBe(false);
+
+  expect(
+    shouldAutoFocusImageDisplayDetail({
+      canNavigate: false,
+      surfaceActive: true,
+      lightboxOpen: false,
+      detail,
+      activeElement: cardTriggerButton,
+    }),
+  ).toBe(false);
+
+  expect(
+    shouldAutoFocusImageDisplayDetail({
+      canNavigate: true,
+      surfaceActive: false,
+      lightboxOpen: false,
+      detail,
+      activeElement: cardTriggerButton,
+    }),
+  ).toBe(false);
+
+  expect(
+    shouldAutoFocusImageDisplayDetail({
+      canNavigate: true,
+      surfaceActive: true,
+      lightboxOpen: true,
+      detail,
+      activeElement: cardTriggerButton,
+    }),
+  ).toBe(false);
 });
