@@ -5558,6 +5558,7 @@ export class MoriAssistantService {
       });
       if(new Set(ids).size===1){
         const live=resolver(meta,auth,ids[0]!);
+        if(live&&live.contentVersion!==1)throw new Error("旧任务的原业务消息版本已改变，无法核实执行时的原回复位置，结果待核对。");
         if(live)return {...meta,topicResultReply:true,topicResultReplyId:resultId,businessReplyTarget:live};
       }
     }
