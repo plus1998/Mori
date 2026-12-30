@@ -250,8 +250,14 @@ describe("mori-tray manager", () => {
       const lane = (personal.service as unknown as { laneFor(id: string): Record<string, unknown> }).laneFor("thr_desktop_a");
       lane.pendingInput = { id: "q1", kind: "question", title: "确认？" };
       lane.activeThreadId = "thr_desktop_a";
-      expect((await manager.traySnapshot(PERSONAL_ASSISTANT_ID, "thr_desktop_a")).pendingInput?.id).toBe("q1");
-      expect((await manager.traySnapshot(PERSONAL_ASSISTANT_ID, "thr_desktop_b")).pendingInput).toBeUndefined();
+      // A is a genuine but read-only old conversation. An outstanding question
+      // from its lane must never become an authorization button in history.
+      expect((await manager.traySnapshot(PERSONAL_ASSISTANT_ID, "thr_desktop_a")).pendingInput).toBeUndefined();
+      expect((await manager.traySnapshot(PERSONAL_ASSISTANT_ID)).pendingInput).toBeUndefined();
+      const primaryLane=(personal.service as unknown as {laneFor(id:string):Record<string,unknown>}).laneFor("thr_desktop_b");
+      primaryLane.activeThreadId="thr_desktop_b";primaryLane.pendingInput={id:"primary-q",kind:"question",title:"当前问题"};
+      expect((await manager.traySnapshot(PERSONAL_ASSISTANT_ID)).pendingInput?.id).toBe("primary-q");
+      primaryLane.pendingInput=undefined;primaryLane.activeThreadId=undefined;
       lane.pendingInput = undefined;
       lane.activeThreadId = undefined;
     } finally {
@@ -482,7 +488,7 @@ describe("mori-tray manager", () => {
       lane.activity = "其他会话活动";
       lane.error = "其他会话错误";
       personal.service.store.state.imMessageMetaByMessage = { im1: { platform: "feishu", chatType: "group", chatName: "测试群" } };
-      personal.service.store.state.sourceByMessage = { im1: "feishu" };
+      personal.service.store.state.sourceByMessage = {...personal.service.store.state.sourceByMessage,im1: "feishu" };
       const snap = await manager.traySnapshot(PERSONAL_ASSISTANT_ID, "thr_desktop_a");
       expect(snap.imMessageMetaByMessage?.im1).toBeUndefined();
       expect(snap.sourceByMessage.im1).toBeUndefined();

@@ -6,20 +6,22 @@ import { WorkGroupMarkdown } from "./WorkGroupMarkdown";
 import "./work-assistant-group-feed.css";
 
 const initialLimit=24;
-export function useWorkAssistantGroupFeed(assistantId:string|undefined) {
+export function useWorkAssistantGroupFeed(assistantId:string|undefined,surface:"desktop"|"tray"="desktop") {
   const [view,setView]=useState<WorkGroupFeed>();
   const [limit,setLimit]=useState({assistantId,count:initialLimit});
   const count=limit.assistantId===assistantId?limit.count:initialLimit;
   useEffect(()=>{
     const api=window.eco;
-    if(!assistantId||!api?.moriWorkGroupFeed){setView(undefined);return;}
+    const read=surface==="tray"?api?.moriTrayWorkGroupFeed:api?.moriWorkGroupFeed;
+    if(!assistantId||!api||!read){setView(undefined);return;}
     let disposed=false;
     let timer:number|undefined;
     let revision=0;
     const refresh=async()=>{
       const seq=++revision;
+      if(surface==="tray"&&document.visibilityState!=="visible"){setView(undefined);return;}
       try{
-        const next=await api.moriWorkGroupFeed(assistantId,count);
+        const next=await read(assistantId,count);
         if(!disposed&&seq===revision)setView(next.assistantId===assistantId?next:undefined);
       }catch{
         // Never keep a previously authorized group's stale content on failure.
@@ -34,16 +36,24 @@ export function useWorkAssistantGroupFeed(assistantId:string|undefined) {
     const offOperator=api.onMoriOperatorChanged?.(id=>{
       if(id&&id!==assistantId)return;
       // Revalidate immediately; the host does not use cached permission grants.
-      // Keeping already displayed cards during the local read prevents a flicker on every receipt.
+      // The tray is frequently hidden/reopened. Discard its cached group
+      // cards before revalidating an operator event rather than briefly
+      // displaying a grant that may just have been revoked.
+      if(surface==="tray")setView(undefined);
       void refresh();
     });
     const offAssistant=api.onMoriAssistantsChanged?.(event=>{
       if(event.assistantId&&event.assistantId!==assistantId&&event.reason!=="registry")return;
       if(event.reason==="registry"){setView(undefined);refreshSoon();}
     });
+    const visibility=()=>{if(surface!=="tray")return;
+      if(document.visibilityState==="visible")void refresh();
+      else {++revision;setView(undefined);}
+    };
+    document.addEventListener("visibilitychange",visibility);
     void refresh();
-    return()=>{disposed=true;offOperator?.();offAssistant?.();if(timer!==undefined)window.clearTimeout(timer);};
-  },[assistantId,count]);
+    return()=>{disposed=true;offOperator?.();offAssistant?.();document.removeEventListener("visibilitychange",visibility);if(timer!==undefined)window.clearTimeout(timer);};
+  },[assistantId,count,surface]);
   const current=view?.assistantId===assistantId?view:undefined;
   return {view:current, canShowMore:Boolean(current?.more&&count<100),
     showMore:()=>setLimit({assistantId,count:Math.min(100,count+initialLimit)})};

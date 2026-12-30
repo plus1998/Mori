@@ -1651,9 +1651,9 @@ test("saving personal identity via the one settings IPC keeps registry and servi
 test("owner work group message feed projects only live-authorized original group traffic and actual same-group reply receipts",async()=>{
   const dataDir=makeTempDir("mori-work-group-feed-");
   const handlers=new Map<string,(e:unknown,...args:unknown[])=>unknown>();
-  const owner={owner:true};
+  const owner={owner:true},tray={tray:true};
   const {manager}=createTestManager(dataDir,new Map(),{},false,{
-    isOwnerDesktopFrame:e=>e===owner,
+    isOwnerDesktopFrame:e=>e===owner,isOwnerTrayFrame:e=>e===tray,trayPlatform:"darwin",
     ipcMain:{handle:(k,cb)=>{handlers.set(k,cb)},removeHandler:k=>{handlers.delete(k)}}
   });
   try {
@@ -1676,6 +1676,8 @@ test("owner work group message feed projects only live-authorized original group
       {platformUserId:"u-bad",rawName:"未授权人",sourceChatIds:["denied"],isExternalTenant:false,tenantKey:"fixture-tenant"},
       {platformUserId:"u-private",rawName:"私聊人",sourceChatIds:[],isExternalTenant:false,tenantKey:"fixture-tenant"},
     ]);
+    Object.assign(service.settings,{enabled:true});
+    Object.assign(manager.requireInstance(peer.id).service.settings,{enabled:true});
     const make=(group:string,sender:string,id:string,body:string,chatType:"group"|"direct"="group",original?:string)=>{
       const principal=store.findPrincipalByIdentity(channelId,sender)!;
       const message:NormalizedInboundMessage={platform:"feishu",channelId,platformEventId:"event-"+id,platformMessageId:id,
@@ -1714,6 +1716,15 @@ test("owner work group message feed projects only live-authorized original group
     const currentDraft=service.store.state.draft;
     const projected=await view();
     expect(projected.messages.map(m=>m.group).sort()).toEqual(["研发群","运营群"].sort());
+    const {MORI_TRAY_CHANNELS:T}=await import("../src/shared/mori-tray");
+    const trayRead=handlers.get(T.workGroupFeed)!;
+    await expect(Promise.resolve(trayRead(owner,entry.id,24))).rejects.toThrow("菜单栏小窗");
+    await expect(Promise.resolve(trayRead({},entry.id,24))).rejects.toThrow("菜单栏小窗");
+    manager.registry.setActiveAssistantId(peer.id);
+    expect(await trayRead(tray,entry.id,24)).toEqual(projected);
+    expect(manager.registry.getActiveAssistantId()).toBe(peer.id);
+    expect((await trayRead(tray,peer.id,24) as typeof projected).messages).toEqual([]);
+    manager.registry.setActiveAssistantId(entry.id);
     const groupA=projected.messages.find(m=>m.group==="研发群")!;
     expect(groupA).toMatchObject({sender:"小王",text:"@Shell 查一下订单",at:"2026-12-29T10:01:02.000Z",status:"replied"});
     expect(groupA.replies).toHaveLength(1);
@@ -1769,9 +1780,11 @@ test("owner work group message feed projects only live-authorized original group
     expect(afterRecall).toMatchObject({text:"消息已撤回",recalled:true,status:"withdrawn"});
     store.topics.revokeScopePrincipal(a.auth.scopeId,a.auth.principalId);
     expect((await view()).messages.some(m=>m.group==="研发群")).toBe(false);
+    expect((await trayRead(tray,entry.id,24) as typeof projected).messages.some(m=>m.group==="研发群")).toBe(false);
     const saved=store.getChannelPublic(channelId)!;
     store.saveChannel({id:channelId,platform:"feishu",displayName:saved.displayName,enabled:false,config:saved.config,capabilities:saved.capabilities});
     expect((await view()).messages).toEqual([]);
+    expect((await trayRead(tray,entry.id,24) as typeof projected).messages).toEqual([]);
   }finally{await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
 

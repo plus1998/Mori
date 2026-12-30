@@ -637,6 +637,9 @@ const api = {
     ipcRenderer.on(MORI_TRAY.changed, listener);
     return () => ipcRenderer.off(MORI_TRAY.changed, listener);
   },
+  moriTrayWorkGroupFeed(assistantId:string,limit?:number):Promise<import("../shared/work-group-feed").WorkGroupFeed>{
+    return ipcRenderer.invoke(MORI_TRAY.workGroupFeed,assistantId,limit);
+  },
   moriTraySnapshot(assistantId: string, threadId?: string, cursor?: string): Promise<MoriAssistantSnapshot> {
     return ipcRenderer.invoke(MORI_TRAY.snapshot, assistantId, threadId, cursor);
   },

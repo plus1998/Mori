@@ -11,6 +11,7 @@ import { runCustomizationScenario } from "./topic-customization-dev-scenario";
 import { assertSidebarHeaderPinned } from "./topic-sidebar-scroll-dev-scenario";
 import { runNativeTopicScenario } from "./topic-native-dev-scenario";
 import {seedWorkGroupFixture,runWorkGroupScenario} from "./topic-work-group-dev-scenario";
+import {runTrayPrimaryScenario} from "./topic-tray-primary-dev-scenario";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -49,6 +50,7 @@ const projectOrigin = process.argv.includes("--project-origin");
 const dockOverlap = process.argv.includes("--dock-overlap");
 const modelComposer=process.argv.includes("--composer-model");
 const workGroupMode=process.argv.includes("--work-group");
+const trayPrimaryMode=process.argv.includes("--tray-primary");
 const webSidebarMode=process.argv.includes("--web-sidebar");
 const topicOverlayMode=process.argv.includes("--topic-overlay");
 const branchControls=process.argv.includes("--branch-controls");
@@ -292,9 +294,9 @@ const markdownProbe=workGroupMode?createHttpServer((req,res)=>{markdownProbeRequ
 if(markdownProbe){await new Promise<void>((resolve,reject)=>markdownProbe.once("error",reject).listen(0,"127.0.0.1",resolve));markdownProbe.unref();}
 const markdownProbeAddress=markdownProbe?.address();
 const markdownProbeUrl=markdownProbeAddress&&typeof markdownProbeAddress!=="string"?`http://127.0.0.1:${markdownProbeAddress.port}`:undefined;
-const groupFixture=(workGroupMode||webSidebarMode)?await seedWorkGroupFixture(profile,home,markdownProbeUrl):undefined;
+const groupFixture=(workGroupMode||webSidebarMode||trayPrimaryMode)?await seedWorkGroupFixture(profile,home,markdownProbeUrl):undefined;
 const fake = path.join(root, "codex-fixture.cjs");
-if (nativeRounds) {
+if (nativeRounds||trayPrimaryMode) {
   await fs.copyFile(path.join(desktop, "test/fixtures/mori-topic-codex-gui.cjs"), fake);
   await fs.chmod(fake, 0o700);
 }
@@ -315,7 +317,7 @@ const rendererPort = await allocatePort(),
 const url = "http://127.0.0.1:" + rendererPort + "/";
 const env: Record<string, string> = {
   PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
-  ...(nativeRounds ? { CODEX_EXECUTABLE: fake } : {}),
+  ...(nativeRounds||trayPrimaryMode ? { CODEX_EXECUTABLE: fake } : {}),
   HOME: home,
   CFFIXED_USER_HOME: home,
   TMPDIR: path.join(root, "tmp"),
@@ -337,7 +339,7 @@ const boot = path.join(root, "boot.cjs"),
   sandbox = path.join(root, "smoke.sb");
 await fs.writeFile(
   boot,
-  `const {app}=require("electron");app.setPath("home",${JSON.stringify(home)});app.setPath("appData",${JSON.stringify(path.join(root, "appData"))});app.setPath("userData",${JSON.stringify(base)});app.setAppLogsPath(${JSON.stringify(path.join(root, "logs"))});app.setAppPath(${JSON.stringify(desktop)});require(${JSON.stringify(path.join(desktop, "dist/main/index.js"))});`,
+  `const {app,Tray}=require("electron");${trayPrimaryMode?'const on=Tray.prototype.on;Tray.prototype.on=function(event,...args){if(event==="click")globalThis.__moriIsolatedNativeTray=this;return on.call(this,event,...args);};':''}app.setPath("home",${JSON.stringify(home)});app.setPath("appData",${JSON.stringify(path.join(root, "appData"))});app.setPath("userData",${JSON.stringify(base)});app.setAppLogsPath(${JSON.stringify(path.join(root, "logs"))});app.setAppPath(${JSON.stringify(desktop)});require(${JSON.stringify(path.join(desktop, "dist/main/index.js"))});`,
 );
 // Real user credentials/profile cannot be read even if an optional integration attempts auto-discovery.
 const userHome = os.homedir();
@@ -457,7 +459,9 @@ try {
   }
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
-  if(pendingFixture){
+  if(trayPrimaryMode&&groupFixture){
+    await runTrayPrimaryScenario(app!,page,root,profile,groupFixture,await allocatePort());
+  }else if(pendingFixture){
     await runPendingSteadyScenario(page,root,pendingFixture);
   }else if(topicOverlayMode){
     const theme=process.argv.includes("--dark")?"dark":"light";

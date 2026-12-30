@@ -1094,3 +1094,29 @@
     transform: rotate(360deg);
   }
 }
+
+
+/* The read-only history return is a text action, not a 30px icon. Its
+ * measured footer participates in the same scroll inset as the composer. */
+.mori-tray-history-notice { display:flex; flex-direction:column; align-items:stretch; gap:8px; padding:4px 2px; min-width:0; font-size:12px; line-height:1.5; color:var(--text-secondary,#86868b); }
+.mori-tray-history-notice span { overflow-wrap:anywhere; }
+.mori-tray-history-return { align-self:flex-end; flex:none; max-width:100%; padding:6px 12px; border:1px solid var(--border-subtle); border-radius:16px; color:inherit; font:inherit; white-space:nowrap; background:var(--mori-soft,rgba(128,128,128,.1)); cursor:pointer; }
+.mori-tray-history-return:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.mori-tray.is-compact .mori-tray-history-notice span { display:none; }
+.mori-tray-messages .work-group-feed { width:100%; max-width:100%; min-width:0; padding:7px 0 12px; }
+.mori-tray-messages .work-group-feed-card-head { padding:8px 10px; }
+.mori-tray-messages .work-group-feed-post { padding:10px; }
+.mori-tray-messages .work-group-feed-post.is-outbound { margin-inline:10px; padding-inline:0; }
+.mori-tray-messages .work-group-feed-byline strong { max-width:100%; }
+.mori-tray-messages .work-group-feed-heading small { font-size:10px; }
+
+/* Keep native Liquid Glass, but give the tray's scrolling content its own
+ * actual viewport. Long group replies must never paint behind avatar names,
+ * the history title, approval controls or the text input at 340px width. */
+.mori-tray.is-expanded:has(.mori-tray-messages)::before,
+.mori-tray.is-expanded:has(.mori-tray-messages)::after { display:none; }
+.mori-tray.is-expanded .mori-tray-messages {
+  inset:118px 0 calc(var(--mori-tray-composer-height,56px) + var(--mori-tray-pending-height,0px) + 4px);
+  padding:4px 14px 12px;
+  mask-image:none;
+}

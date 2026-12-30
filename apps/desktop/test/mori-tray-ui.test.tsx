@@ -11,7 +11,6 @@ import {
   mergeTrayMessages,
   normalizeTrayWheelDelta,
   readTrayDraft,
-  readTrayLastThread,
   readTraySelectedAssistant,
   resolveTrayFileReferencePath,
   selectTrayAssistant,
@@ -23,12 +22,11 @@ import {
   trayDragShouldExpand,
   trayMessageImages,
   trayRestoreScrollTop,
-  traySendTargetId,
+  trayViewTargetId,
   traySnapshotMatchesSelection,
   trayUnreadForAssistant,
   trayVisibleMessageKind,
   writeTrayDraft,
-  writeTrayLastThread,
   writeTraySelectedAssistant,
 } from "../src/renderer/mori-tray-api";
 import { MORI_TRAY_TEXT, moriTrayText } from "../src/renderer/mori-tray-i18n";
@@ -72,7 +70,7 @@ test("remembered assistant is read back before the first snapshot", () => {
   expect(readTraySelectedAssistant(storage)).toBe("work_yu");
 });
 
-test("tray drafts and remembered threads are isolated per assistant and thread", () => {
+test("tray draft migration keys are isolated per assistant and original thread", () => {
   const storage = memoryStorage();
   writeTrayDraft(storage, "personal", undefined, "默认草稿");
   writeTrayDraft(storage, "personal", "thread-1", "线程草稿");
@@ -82,11 +80,7 @@ test("tray drafts and remembered threads are isolated per assistant and thread",
   expect(readTrayDraft(storage, "work_default", "thread-1")).toBe("工作草稿");
   expect(trayDraftKey("personal", undefined)).not.toBe(trayDraftKey("personal", "thread-1"));
 
-  writeTrayLastThread(storage, "personal", "thread-1");
-  expect(readTrayLastThread(storage, "personal")).toBe("thread-1");
-  expect(readTrayLastThread(storage, "work_default")).toBeUndefined();
-  writeTrayLastThread(storage, "personal", undefined);
-  expect(readTrayLastThread(storage, "personal")).toBeUndefined();
+
 });
 
 test("tray history excludes IM sessions and keeps desktop sessions", () => {
@@ -156,11 +150,11 @@ test("snapshot must match the current assistant and explicit thread before use",
   expect(traySnapshotMatchesSelection(undefined, "personal", undefined)).toBe(false);
 });
 
-test("send target prefers the explicit thread, then the resolved default, never a stale one", () => {
-  expect(traySendTargetId("thread-1", { currentThreadId: "thread-2" })).toBe("thread-1");
-  expect(traySendTargetId(undefined, { currentThreadId: "thread-2" })).toBe("thread-2");
-  expect(traySendTargetId(undefined, { currentThreadId: undefined })).toBeUndefined();
-  expect(traySendTargetId(undefined, undefined)).toBeUndefined();
+test("history pagination targets the explicit read-only thread or canonical view", () => {
+  expect(trayViewTargetId("thread-1", { currentThreadId: "thread-2" })).toBe("thread-1");
+  expect(trayViewTargetId(undefined, { currentThreadId: "thread-2" })).toBe("thread-2");
+  expect(trayViewTargetId(undefined, { currentThreadId: undefined })).toBeUndefined();
+  expect(trayViewTargetId(undefined, undefined)).toBeUndefined();
 });
 
 test("current session title distinguishes histories of the same assistant", () => {

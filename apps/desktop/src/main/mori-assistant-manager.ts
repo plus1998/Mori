@@ -126,6 +126,8 @@ export interface MoriAssistantManagerDeps {
   ipcMain?: OperatorIpcMainLike;
   /** Sensitive, local-only owner operations must originate in the trusted main window's top frame. */
   isOwnerDesktopFrame?: (event:unknown)=>boolean;
+  /** Actual menu-bar BrowserWindow top frame, independently of main selection. */
+  isOwnerTrayFrame?: (event:unknown)=>boolean;
   /** Base deps shared across all assistant service instances (each instance gets its own isolated paths, vault, MCP gateway, codexHome, workspace). */
   createBaseAssistantDeps: () => Omit<
     MoriAssistantDeps,
@@ -1124,7 +1126,7 @@ export class MoriAssistantManager {
     const ownerByThreadId = new Map<string, string>();
     for (const inst of this.instances.values()) {
       if (!enabledIds.has(inst.id)) continue;
-      for (const session of inst.service.desktopSessions()) ownerByThreadId.set(session.threadId, inst.id);
+      for (const session of inst.service.trayNavigableDesktopSessions()) ownerByThreadId.set(session.threadId, inst.id);
     }
     const unreadThreadIds = this.trayPersisted.unreadThreadIds.filter((threadId) => ownerByThreadId.has(threadId));
     return {
@@ -1261,7 +1263,7 @@ export class MoriAssistantManager {
 
   markTrayRead(assistantId: string, threadId: string): void {
     const inst = this.requireInstance(assistantId);
-    if (typeof threadId !== "string" || !threadId.trim() || !inst.service.isDesktopThread(threadId)) {
+    if (typeof threadId !== "string" || !threadId.trim() || !inst.service.trayNavigableDesktopSessions().some(s=>s.threadId===threadId)) {
       throw new Error("只能清除本助理桌面对话的未读状态。");
     }
     // Sync seen counters first so the next change probe does not re-add this final/pending.
@@ -1682,11 +1684,12 @@ export class MoriAssistantManager {
     }
   }
 
-  private handle(channel: string, listener: (...args: unknown[]) => unknown, ownerDesktopOnly=false): void {
+  private handle(channel: string, listener: (...args: unknown[]) => unknown, ownerDesktopOnly:boolean|"tray"=false): void {
     if (!this.deps.ipcMain) return;
     this.deps.ipcMain.removeHandler(channel);
     this.deps.ipcMain.handle(channel, async (event, ...args) => {
-      if (ownerDesktopOnly && !this.deps.isOwnerDesktopFrame?.(event)) throw Error("只能在主窗口中操作。");
+      if(ownerDesktopOnly==="tray"&&!this.deps.isOwnerTrayFrame?.(event))throw Error("只能在菜单栏小窗中操作。");
+      if(ownerDesktopOnly===true&&!this.deps.isOwnerDesktopFrame?.(event))throw Error("只能在主窗口中操作。");
       await this.initialize();
       return listener(...args);
     });
@@ -1955,6 +1958,15 @@ export class MoriAssistantManager {
         if (cursor !== undefined && typeof cursor !== "string") throw new Error("分页参数无效。");
         return this.traySnapshot(assistantId, threadId, cursor);
       });
+      // The tray has its own explicit assistant selection; never switch or
+      // borrow the main registry's active assistant to obtain group messages.
+      this.handle(T.workGroupFeed,(id,limit)=>{
+        if(typeof id!=="string"||!id.trim())throw Error("缺少助理 ID。");
+        const inst=this.requireInstance(id);
+        if(inst.kind!=="work"||!inst.service.settings.enabled)return {assistantId:id,messages:[],more:false};
+        const count=typeof limit==="number"&&Number.isInteger(limit)?Math.max(1,Math.min(100,limit)):24;
+        return readWorkGroupFeed(inst,count);
+      },"tray");
       this.handle(T.send, (assistantId: unknown, threadId: unknown, text: unknown, commandId: unknown, attachments: unknown) => {
         if (typeof assistantId !== "string" || !assistantId.trim()) throw new Error("缺少助理 ID。");
         assertTrayThreadIdArg(threadId);

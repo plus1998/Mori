@@ -36,7 +36,7 @@ function makeLongReply(probe:string) {return [
   `<img src="${probe}/raw.png" onerror="window.__GROUP_MARKDOWN_EXECUTED=true"> <iframe src="${probe}/frame"></iframe> <script>window.__GROUP_MARKDOWN_EXECUTED=true</script>`,
   "[HTTPS](https://example.invalid/not-opened) [脚本](javascript:alert(1)) [本地](file:///PRIVATE-fixture/image.png) [data](data:text/html,payload) [blob](blob:https://example.invalid/123) [工作区](eco-workspace://synthetic-private) [应用](app://private) ![本地图](file:///PRIVATE-fixture/image.png)",
   "长回复末尾：确认记录完整。"].join("\n\n");}
-export type WorkGroupFixture={assistantId:string;threadId:string;draft:string;longReply:string;probeUrl:string};
+export type WorkGroupFixture={assistantId:string;threadId:string;oldTaskThreadId:string;draft:string;longReply:string;probeUrl:string};
 export async function seedWorkGroupFixture(profile:string,home:string,probeUrl="https://example.invalid"):Promise<WorkGroupFixture>{
   const longReply=makeLongReply(probeUrl);
   // Only accept the normal isolated smoke root outside user data. This is a
@@ -139,7 +139,7 @@ export async function seedWorkGroupFixture(profile:string,home:string,probeUrl="
       replyToMessageId:"source-"+GROUPS[1].id,contentPreview:"PRIVATE-CROSS-GROUP-FIXTURE"});
     if(store.getActivationState().enabled||store.getChannelPublic(channelId)?.hasSecret)throw Error("Fixture must stay deactivated and credential free");
   }finally{await operator.close();}
-  return {assistantId:entry.id,threadId,draft,longReply,probeUrl};
+  return {assistantId:entry.id,threadId,oldTaskThreadId,draft,longReply,probeUrl};
 }
 
 export async function runWorkGroupScenario(page:Page,root:string,fixture:WorkGroupFixture) {

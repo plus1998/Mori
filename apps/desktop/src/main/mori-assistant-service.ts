@@ -1621,16 +1621,31 @@ export class MoriAssistantService {
    * `currentThreadId` or the main-window draft, filters sessions to desktop
    * only, and exposes `pendingInput` only for the thread actually waiting.
    */
+  /** Only the canonical desktop entry and explicitly authorized original
+   * local history are navigable from the tray. Main/review/IM contexts are
+   * never inferred as conversations merely because they have a thread ID. */
+  trayNavigableDesktopSessions(): MoriAssistantSession[] {
+    if(!this.topicStore)return this.desktopSessions();
+    const primary=this.primaryDesktopThreadId(),view=this.desktopTopicSidebar();
+    const allowed=new Set([...view.unassigned,...view.topics.flatMap(t=>t.sessions)]
+      .filter(t=>t.kind==="conversation"&&(!t.platform||t.platform==="desktop")).map(t=>t.threadId));
+    if(primary)allowed.add(primary);
+    return this.desktopSessions().filter(s=>allowed.has(s.threadId)&&this.isPureDesktopConversation(s.threadId));
+  }
   async traySnapshot(threadId?: string, cursor?: string): Promise<MoriAssistantSnapshot> {
-    if (threadId !== undefined && !this.isDesktopThread(threadId)) {
-      throw new Error("只能查看本助理的桌面对话。");
-    }
-    const resolved = this.topicStore&&threadId===undefined ? this.primaryDesktopThreadId() : resolveTrayThreadId({
-      ...(threadId !== undefined ? { requestedThreadId: threadId } : {}),
-      ...(this.store.state.currentThreadId ? { currentThreadId: this.store.state.currentThreadId } : {}),
-      desktopSessions: this.desktopSessions(),
-    });
-    return this.snapshotForThread(resolved, cursor, false, true);
+    const sessions=this.trayNavigableDesktopSessions();
+    if(threadId!==undefined&&!sessions.some(s=>s.threadId===threadId))throw Error("只能查看本助理的桌面对话。");
+    const primary=this.topicStore?this.primaryDesktopThreadId():undefined;
+    const resolved=this.topicStore&&threadId===undefined?primary:resolveTrayThreadId({
+      ...(threadId!==undefined?{requestedThreadId:threadId}:{}),
+      ...(this.store.state.currentThreadId?{currentThreadId:this.store.state.currentThreadId}:{}),desktopSessions:sessions});
+    const result=await this.snapshotForThread(resolved,cursor,false,true);
+    const fresh=this.trayNavigableDesktopSessions(),freshPrimary=this.topicStore?this.primaryDesktopThreadId():undefined;
+    if(this.topicStore&&((threadId===undefined&&resolved!==freshPrimary)||
+      (resolved&&!fresh.some(s=>s.threadId===resolved))))throw Error("助理对话已变化，请刷新。");
+    result.sessions=fresh;
+    if(this.topicStore&&resolved&&resolved!==freshPrimary)delete result.pendingInput;
+    return result;
   }
 
   private async snapshotForThread(

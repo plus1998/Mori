@@ -27,6 +27,7 @@ export const MORI_TRAY_CHANNELS = {
   state: "mori-tray:state",
   setEnabled: "mori-tray:set-enabled",
   snapshot: "mori-tray:snapshot",
+  workGroupFeed: "mori-tray:work-group-feed",
   send: "mori-tray:send",
   markRead: "mori-tray:mark-read",
   hide: "mori-tray:hide",

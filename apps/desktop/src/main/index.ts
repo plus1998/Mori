@@ -13071,6 +13071,12 @@ async function registerIpcHandlers(): Promise<void> {
       const event=value as Electron.IpcMainInvokeEvent|undefined;
       return !!event?.sender && event.sender === getMainWindow()?.webContents && event.senderFrame === event.sender.mainFrame;
     },
+    isOwnerTrayFrame:(value)=>{
+      const event=value as Electron.IpcMainInvokeEvent|undefined;
+      if(!event?.sender||event.senderFrame!==event.sender.mainFrame)return false;
+      const sender=BrowserWindow.fromWebContents(event.sender);
+      return !!sender&&!sender.isDestroyed()&&sender===moriTrayController?.currentWindow;
+    },
     dataDir: app.getPath("userData"),
     personalWorkspaceDir: assistantWorkspacePath,
     mcpStore,
