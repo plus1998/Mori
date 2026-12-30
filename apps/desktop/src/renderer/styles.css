@@ -260,7 +260,7 @@ button:not(:disabled) {
   border: 0;
   padding: 0;
   margin: 0;
-  background: rgba(0, 0, 0, 0.28);
+  background: var(--bg-overlay);
   cursor: default;
   animation: thread-info-drawer-fade-in 0.2s ease;
 }
@@ -1474,11 +1474,9 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .thread-info-workspac
   align-items: flex-start;
   justify-content: center;
   padding: clamp(58px, 11vh, 112px) 16px 24px;
-  background: color-mix(in srgb, var(--bg-app) 38%, transparent);
-  backdrop-filter: blur(7px) saturate(115%);
-  -webkit-backdrop-filter: blur(7px) saturate(115%);
+  background: var(--bg-overlay);
   animation: eco-modal-backdrop-in 160ms ease-out both;
-  will-change: backdrop-filter, opacity;
+  will-change: opacity;
 }
 
 .sidebar-search-dialog {
@@ -6611,11 +6609,9 @@ button.follow-up-card-text:focus-visible,
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.48);
-  backdrop-filter: blur(8px) saturate(140%);
-  -webkit-backdrop-filter: blur(8px) saturate(140%);
+  background: var(--bg-overlay);
   animation: eco-modal-backdrop-in 0.28s cubic-bezier(0.32, 0.72, 0, 1) both;
-  will-change: backdrop-filter, opacity;
+  will-change: opacity;
 }
 
 .diff-review-modal.codex-style {
@@ -6703,7 +6699,7 @@ button.follow-up-card-text:focus-visible,
   border: 0;
   padding: 0;
   margin: 0;
-  background: rgba(0, 0, 0, 0.32);
+  background: var(--bg-overlay);
   cursor: default;
 }
 
@@ -11972,7 +11968,7 @@ button.integrated-web-search-clear-key:disabled {
   container-type: inline-size;
 }
 .codex-catalog-dialog[open] { display: flex; flex-direction: column; }
-.codex-catalog-dialog::backdrop { background: rgb(0 0 0 / 45%); backdrop-filter: blur(6px); }
+.codex-catalog-dialog::backdrop { background: var(--bg-overlay); }
 .codex-catalog-bar {
   display: flex;
   flex: 0 0 auto;
@@ -21264,9 +21260,7 @@ a.run-log-web-search-detail-result-url:focus-visible {
   justify-content: center;
   padding: var(--eco-modal-inset-top, 24px) var(--eco-modal-inset-right, 24px)
     var(--eco-modal-inset-bottom, 24px) var(--eco-modal-inset-left, 24px);
-  background: rgb(0 0 0 / 38%);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
+  background: var(--bg-overlay);
   animation: eco-modal-backdrop-in 0.22s cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 
@@ -28471,11 +28465,9 @@ html[data-platform="win32"][data-windows-backdrop="win11"] .settings-nav {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgb(0 0 0 / 32%);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: var(--bg-overlay);
   animation: eco-modal-backdrop-in 180ms ease-out both;
-  will-change: backdrop-filter, opacity;
+  will-change: opacity;
 }
 
 .settings-modal-backdrop-close {
@@ -35482,7 +35474,7 @@ html[data-platform="darwin"] :is(.run-log, .codex-composer, .codex-sidebar) {
     height: 100%;
     padding: 0;
     border: 0;
-    background: rgba(0, 0, 0, 0.18);
+    background: var(--bg-overlay);
     cursor: default;
     opacity: 0;
     visibility: hidden;
@@ -36181,11 +36173,9 @@ html[data-platform="darwin"] :is(.run-log, .codex-composer, .codex-sidebar) {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgb(0 0 0 / 32%);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: var(--bg-overlay);
   animation: eco-modal-backdrop-in 0.28s cubic-bezier(0.32, 0.72, 0, 1) both;
-  will-change: backdrop-filter, opacity;
+  will-change: opacity;
 }
 
 .git-commit-dialog-backdrop .git-commit-popover {
@@ -36393,26 +36383,13 @@ html[data-platform="darwin"] :is(.run-log, .codex-composer, .codex-sidebar) {
   /* Electron: landing uses -webkit-app-region: drag on .codex-landing; without no-drag
      on the portal overlay, wheel/pointer hits fall through to the drag region. */
   -webkit-app-region: no-drag;
-  background: rgba(0, 0, 0, 0);
-  backdrop-filter: blur(0);
-  -webkit-backdrop-filter: blur(0);
-  will-change: backdrop-filter, background;
-  transition:
-    background 0.32s cubic-bezier(0.32, 0.72, 0, 1),
-    backdrop-filter 0.32s cubic-bezier(0.32, 0.72, 0, 1),
-    -webkit-backdrop-filter 0.32s cubic-bezier(0.32, 0.72, 0, 1);
+  background: color-mix(in srgb, var(--bg-overlay) 0%, transparent);
+  will-change: background;
+  transition: background 0.32s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .package-scripts-backdrop.is-open {
-  background: rgb(0 0 0 / 32%);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-}
-
-[data-theme="light"] .package-scripts-backdrop.is-open {
-  background: rgb(0 0 0 / 32%);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: var(--bg-overlay);
 }
 
 .package-scripts-shell {
@@ -37003,9 +36980,7 @@ html[data-platform="darwin"] :is(.run-log, .codex-composer, .codex-sidebar) {
   }
 
   .package-scripts-backdrop.is-open {
-    background: rgba(0, 0, 0, 0.42);
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
+    background: var(--bg-overlay);
   }
 
   .package-scripts-backdrop.is-open .package-scripts-shell {
@@ -37028,24 +37003,6 @@ html[data-platform="darwin"] :is(.run-log, .codex-composer, .codex-sidebar) {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
-
-  .git-commit-dialog-backdrop,
-  .diff-review-overlay,
-  .package-scripts-backdrop.is-open,
-  .sidebar-search-backdrop,
-  .settings-modal-backdrop {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-}
-
-html[data-platform="darwin"] .settings-modal-backdrop,
-html[data-platform="darwin"] .git-commit-dialog-backdrop,
-html[data-platform="darwin"] .diff-review-overlay,
-html[data-platform="darwin"] .sidebar-search-backdrop,
-html[data-platform="darwin"] .package-scripts-backdrop.is-open {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
 }
 
 html[data-platform="darwin"] .git-commit-dialog-backdrop .git-commit-popover {
@@ -38654,30 +38611,24 @@ html[data-platform="darwin"] .git-commit-dialog-backdrop .git-commit-popover {
 
 .cs-sheet-backdrop--blocking {
   pointer-events: auto;
-  background: rgb(0 0 0 / 32%);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: var(--bg-overlay);
 }
 
 .cs-sheet-scrim {
   position: absolute;
   inset: 0;
   border: none;
-  background: rgb(0 0 0 / 32%);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: var(--bg-overlay);
   cursor: default;
 }
 
-.cs-sheet-backdrop--blocking .cs-sheet-scrim,
-.cs-sheet-backdrop--blocking > .cs-sheet {
+.cs-sheet-backdrop--blocking .cs-sheet-scrim {
+  background: transparent;
   pointer-events: auto;
 }
 
-.cs-sheet-backdrop--blocking {
-  background: rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(10px) saturate(160%);
-  -webkit-backdrop-filter: blur(10px) saturate(160%);
+.cs-sheet-backdrop--blocking > .cs-sheet {
+  pointer-events: auto;
 }
 
 .cs-sheet {
@@ -39023,20 +38974,10 @@ html[data-platform="darwin"] .git-commit-dialog-backdrop .git-commit-popover {
 
 @media (prefers-reduced-transparency: reduce) {
   .cs-sheet,
-  .cs-sync-pill,
-  .cs-sheet-scrim,
-  .cs-sheet-backdrop--blocking {
+  .cs-sync-pill {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
-  }
-
-  .cs-sheet,
-  .cs-sync-pill {
     background: var(--popover-bg, var(--bg-elevated));
-  }
-
-  .cs-sheet-backdrop--blocking {
-    background: rgba(0, 0, 0, 0.55);
   }
 }
 
@@ -42976,7 +42917,7 @@ body.is-resizing-browser-split::before {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: #0008;
+  background: var(--bg-overlay);
 }
 .browser-selection-preview {
   width: min(720px, 100%);
@@ -47850,7 +47791,7 @@ button.markdown-file-ref.run-log-user-prompt-file-ref.composer-reference-display
 }
 
 .skill-details-modal::backdrop {
-  background: rgb(0 0 0 / 32%);
+  background: var(--bg-overlay);
 }
 
 .skill-details-modal .settings-modal-title {

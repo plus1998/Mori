@@ -3807,7 +3807,7 @@
   overflow: hidden;
 }
 .mori-customization-dialog[open] { display: flex; flex-direction: column; }
-.mori-customization-dialog::backdrop { background: rgb(0 0 0 / 38%); }
+.mori-customization-dialog::backdrop { background: var(--bg-overlay); }
 .mori-customization-header {
   flex: none;
   display: flex;
@@ -3856,7 +3856,7 @@
   background: var(--bg-main);
   box-shadow: var(--shadow-modal);
 }
-.mori-assistant-removal-dialog::backdrop { background: rgb(0 0 0 / 38%); }
+.mori-assistant-removal-dialog::backdrop { background: var(--bg-overlay); }
 .mori-assistant-removal-dialog h2 { font-size: 18px; margin: 0 0 10px; }
 .mori-assistant-removal-dialog p { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .mori-assistant-removal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }

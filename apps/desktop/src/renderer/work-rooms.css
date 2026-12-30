@@ -21,8 +21,7 @@
   -webkit-app-region: no-drag;
 }
 .work-create::backdrop {
-  background: rgba(16, 23, 35, 0.35);
-  backdrop-filter: blur(4px);
+  background: var(--bg-overlay);
 }
 .work-create form {
   display: flex;

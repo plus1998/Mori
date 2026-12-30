@@ -1,4 +1,4 @@
-.todo-backdrop { position:fixed; inset:0; z-index:1000; display:grid; place-items:center; padding:32px; background:rgba(0,0,0,.32); }
+.todo-backdrop { position:fixed; inset:0; z-index:1000; display:grid; place-items:center; padding:32px; background:var(--bg-overlay); }
 /* Keep the shadow bounded: large blur radii on this surface stall GPU raster on Retina displays. */
 .todo-panel { position:relative; display:flex; flex-direction:column; width:min(980px,100%); height:min(780px,88vh); min-height:380px; overflow:hidden; color:var(--text-primary); background:var(--bg-main); border:1px solid var(--border-subtle); border-radius:20px; box-shadow:0 16px 32px -12px #0003,0 2px 8px #0001; font-size:13px; animation:todo-panel-enter .16s cubic-bezier(.2,.8,.2,1); }
 @keyframes todo-panel-enter { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:translateY(0); } }
@@ -101,11 +101,10 @@
 @media (max-width:760px) { .todo-backdrop { padding:16px; } .todo-layout { grid-template-columns:155px minmax(0,1fr); } .todo-main { padding:20px 18px 0; } .todo-header { padding:22px; } .todo-card-actions { flex-direction:column-reverse; } .todo-key-hint { display:none; } .todo-add { margin-left:auto; } .todo-search { width:105px; } }
 @media (max-width:560px) { .todo-layout { grid-template-columns:minmax(0,1fr); } .todo-projects { display:flex; flex-shrink:0; gap:5px; overflow-x:auto; padding:8px 14px; border-right:0; border-bottom:1px solid var(--border-subtle); } .todo-projects button { width:auto; flex-shrink:0; gap:6px; } .todo-rail-label,.todo-project-divider { display:none; } .todo-layout { display:flex; flex-direction:column; } .todo-main { flex:1; } .todo-panel { height:92vh; } .todo-header p { font-size:10px; } .todo-footnote { font-size:9px; } }
 @media (prefers-reduced-motion:reduce) { .todo-panel, .todo-panel *, .todo-panel *::before { transition:none !important; animation:none !important; } }
-@media (prefers-reduced-transparency:reduce) { .todo-backdrop { backdrop-filter:none; background:rgba(0,0,0,.55); } }
 .todo-preview-scrim { position:absolute; inset:0; width:100%; height:100%; background:transparent; cursor:zoom-out !important; }
 .todo-preview>img { position:relative; pointer-events:none; }
 .todo-preview>.todo-icon { z-index:1; }
-.todo-thread-overlay { position:absolute; inset:0; z-index:1; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); place-items:center; padding:24px; background:rgba(0,0,0,.32); }
+.todo-thread-overlay { position:absolute; inset:0; z-index:1; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); place-items:center; padding:24px; background:var(--bg-overlay); }
 .todo-thread-picker { display:flex; flex-direction:column; width:min(440px,100%); min-width:0; max-height:100%; min-height:0; box-sizing:border-box; padding:20px; border:1px solid var(--border-subtle); border-radius:15px; background:var(--bg-main); box-shadow:0 12px 32px #0002; }
 .todo-thread-picker header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
 .todo-thread-picker h3 { margin:0 0 5px; font-size:15px; font-weight:600; }

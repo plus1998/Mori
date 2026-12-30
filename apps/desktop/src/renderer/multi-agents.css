@@ -742,8 +742,7 @@
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.36);
-  backdrop-filter: blur(4px);
+  background: var(--bg-overlay);
 }
 .multi-agents-canvas-modal {
   display: flex;

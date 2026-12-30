@@ -43,7 +43,7 @@
   -webkit-app-region: no-drag;
 }
 
-.ts-dialog::backdrop { background: rgb(0 0 0 / 34%); }
+.ts-dialog::backdrop { background: var(--bg-overlay); }
 .ts-content {
   position: relative;
   display: flex;

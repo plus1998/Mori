@@ -10,8 +10,7 @@
   overflow: auto;
 }
 .codex-sharing-dialog::backdrop {
-  background: #0006;
-  backdrop-filter: blur(4px);
+  background: var(--bg-overlay);
 }
 .codex-sharing-surface {
   display: flex;

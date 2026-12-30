@@ -46,7 +46,6 @@ dialog.file-share {
 }
 .file-share::backdrop {
   background: var(--bg-overlay);
-  backdrop-filter: blur(4px);
 }
 .file-share :where(button:not(.mori-switch), input) {
   padding: 0;

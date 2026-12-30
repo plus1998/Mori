@@ -9,7 +9,7 @@
   box-shadow: 0 24px 80px #0005;
 }
 .account-usage-dialog::backdrop {
-  background: #0006;
+  background: var(--bg-overlay);
 }
 .account-usage-shell {
   display: flex;
