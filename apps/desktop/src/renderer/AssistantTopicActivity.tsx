@@ -49,6 +49,7 @@ const actionText: Record<TopicActivityControl, string> = {
   reject: "拒绝此次操作",
   recover: "核对后恢复",
   review: "确认验收通过",
+  waive_review:"交由助理验收",
   move: "更正所属话题",
   cancel_future: "取消后续跟进",
 };
@@ -102,8 +103,8 @@ function ActivityItem({
   const attempt = useRef<{ shape: string; id: string } | null>(null);
   const sectionId = useId();
   const needsText = edit === "append" || edit === "revise" || edit === "answer" || edit === "recover";
-  const tokenFor=(a:TopicActivityControl)=>a==="review"?item.ownerReview?.token:["approve","reject","answer"].includes(a)?item.decision?.token:undefined;
-  const needsToken=(a:TopicActivityControl)=>["approve","reject","answer","review"].includes(a);
+  const tokenFor=(a:TopicActivityControl)=>a==="review"?item.ownerReview?.token:a==="waive_review"?item.ownerReviewHold?.token:["approve","reject","answer"].includes(a)?item.decision?.token:undefined;
+  const needsToken=(a:TopicActivityControl)=>["approve","reject","answer","review","waive_review"].includes(a);
   const actions = item.actions.filter((a) => (a !== "move" || destinations.length > 0)&&(!needsToken(a)||!!tokenFor(a)));
   // Do not mutate item.stage on click. Even an accepted stop is not a stopped executor.
   const send = async (action: TopicActivityControl, inputs: Inputs) => {
@@ -204,6 +205,7 @@ function ActivityItem({
             </div>
           )}
           {item.ownerReview&&<div className="ma-decision"><strong>{ui("需要你验收的内容")}</strong><p>{item.ownerReview.prompt}</p></div>}
+          {item.ownerReviewHold&&!item.ownerReview&&<div className="ma-decision"><strong>{ui("人工验收要求仍有效")}</strong><p>{item.ownerReviewHold.prompt}</p><p>{ui("待新的实际结果后再请你验收。")}</p></div>}
           {item.stage==="review"&&<p className="ma-text">{ui("助理将核对执行结果，无需你处理。")}</p>}
           {item.result && (
             <div className="ma-result">
@@ -271,6 +273,7 @@ function ActivityItem({
               {edit === "stop" && (
                 <small>{ui("只停止这次工作，不取消后续跟进。已发生的操作不能由停止撤销。")}</small>
               )}
+              {edit==="waive_review"&&<small>{ui("仅撤销本版本的人工验收要求，之后由助理自行核对真实执行结果；此操作不表示已经验收通过。")}</small>}
               {edit === "cancel_future" && (
                 <small>{ui("不再触发此事项的后续跟进。正在进行的工作不会因此停止。")}</small>
               )}

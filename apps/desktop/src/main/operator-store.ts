@@ -12,6 +12,8 @@ import { memoryReadScope, type MemoryFilters, type MemoryReader } from "./operat
 import { EXECUTION_LABELS, WORK_ACTIONS, isWorkEvent, type WorkExecution, type WorkRules, type WorkAction } from "../shared/work-automation";
 import { randomUUID } from "node:crypto";
 import { MoriTopicStore } from "./mori-topic-store";
+import {topicBusinessTerminal,topicWorkStatus} from "../shared/mori-topic-business-state";
+const workOpenSql=(alias:string)=>`((${alias}.topic_id IS NULL AND ${alias}.status NOT IN ('done','cancelled')) OR (${alias}.topic_id IS NOT NULL AND ${alias}.topic_business_state NOT IN ('accepted','cancelled','legacy_closed')))`;
 import { backupBeforeTopicUpgrade } from "./mori-topic-migration";
 import type { TopicAuthority, TopicReplyAddress, TopicWorkItem } from "../shared/mori-topic";
 import fs from "node:fs";
@@ -2698,13 +2700,14 @@ export class OperatorStore {
       if (item.topicId) {
         // Topic business completion belongs to the Main's explicit review, not a host state transition.
         const topicSpecRevision = execution.topicSpecRevision ?? previous?.topicSpecRevision;
-        const previousFact = this.db.prepare("SELECT topic_spec_revision,topic_attempt FROM assistant_executions WHERE execution_key=?").get(update.key) as {topic_spec_revision:number|null;topic_attempt:string|null}|undefined;
+        const previousFact = this.db.prepare("SELECT topic_spec_revision,topic_attempt,topic_execution_state FROM assistant_executions WHERE execution_key=?").get(update.key) as {topic_spec_revision:number|null;topic_attempt:string|null;topic_execution_state:string|null}|undefined;
         const spec = topicSpecRevision ?? previousFact?.topic_spec_revision;
         const attempt = execution.topicAttempt ?? previousFact?.topic_attempt;
         const fact = status === "completed" ? "succeeded" : status === "running" || status === "starting" ? "running" : status === "queued" ? "queued" : status === "failed" ? "failed" : status === "cancelled" ? "cancelled" : status === "idle" ? "unknown" : "blocked";
-        if(spec!==undefined && spec!==null && attempt && (!previousFact?.topic_attempt || previousFact.topic_attempt===attempt || (previousFact.topic_spec_revision ?? 0)<spec)){
+        if(spec!==undefined && spec!==null && attempt && (!previousFact?.topic_attempt || previousFact.topic_attempt===attempt || (previousFact.topic_spec_revision ?? 0)<spec)
+          &&!["succeeded","failed","cancelled"].includes(previousFact?.topic_execution_state??"")){
           this.db.prepare("UPDATE assistant_executions SET topic_spec_revision=?,topic_attempt=?,topic_execution_state=?,topic_receipt_json=? WHERE execution_key=?").run(spec,attempt,fact,JSON.stringify({status,key:execution.key}),execution.key);
-          if(spec===item.specRevision && fact==="succeeded" && item.topicBusinessState!=="accepted")this.db.prepare("UPDATE assistant_work_items SET topic_business_state='awaiting_review',revision=revision+1,updated_at=? WHERE id=?").run(nowIso(),item.id);
+          if(spec===item.specRevision && fact==="succeeded")this.topics.advanceWorkForSuccessfulExecution(item.id,execution.key,spec);
         }
         return this.getWorkItem(item.id);
       }
@@ -3930,9 +3933,8 @@ export class OperatorStore {
     // A future arrangement is an unresolved obligation, even when the worker is idle.
     // This is a scoped assistant DB, not a global catalogue; query existence directly.
     return Boolean(this.db.prepare(`
-      SELECT 1 FROM assistant_work_items WHERE next_follow_up_at IS NOT NULL
-        AND status NOT IN ('done','cancelled')
-        AND COALESCE(topic_business_state,'')<>'legacy_closed'
+      SELECT 1 FROM assistant_work_items w WHERE next_follow_up_at IS NOT NULL
+        AND ${workOpenSql("w")}
       LIMIT 1`).get());
   }
 
@@ -3954,9 +3956,9 @@ export class OperatorStore {
     }
     if (input?.status) {
       if (input.status === "open") {
-        clauses.push("w.status NOT IN ('done', 'cancelled')");
+        clauses.push(workOpenSql("w"));
       } else if (input.status === "closed") {
-        clauses.push("w.status IN ('done', 'cancelled')");
+        clauses.push("NOT "+workOpenSql("w"));
       } else {
         if (!WORK_ITEM_STATUSES.includes(input.status)) {
           throw new Error(`无效的事项状态：${input.status}`);
@@ -3976,7 +3978,7 @@ export class OperatorStore {
       params.push(input.waitingOnPrincipalId.trim());
     }
     if (input?.dueOnly) {
-      clauses.push("w.status NOT IN ('done', 'cancelled')");
+      clauses.push(workOpenSql("w"));
       clauses.push("w.next_follow_up_at IS NOT NULL");
       clauses.push("w.next_follow_up_at <= ?");
       params.push(nowIso());
@@ -4039,7 +4041,7 @@ export class OperatorStore {
     const rows = this.db
       .prepare(
         `${WORK_ITEM_SELECT_WITH_LOG_SUMMARY}
-         WHERE w.status NOT IN ('done', 'cancelled')
+         WHERE ${workOpenSql("w")}
            AND w.next_follow_up_at IS NOT NULL
            AND w.next_follow_up_at <= ?
          ORDER BY w.next_follow_up_at ASC,
@@ -4552,6 +4554,7 @@ export class OperatorStore {
   }
 
   private mapWorkItemRow(row: WorkItemJoinedRow): AssistantWorkItemRecord {
+    const status=row.topic_id?topicWorkStatus(row.topic_business_state,row.status):row.status;
     return {
       id: row.id,
       ...(row.topic_id ? {topicId:row.topic_id,specRevision:row.spec_revision,topicBusinessState:row.topic_business_state as import("../shared/mori-topic").TopicBusinessState}:{}),
@@ -4562,8 +4565,8 @@ export class OperatorStore {
       ...(row.parent_id ? { parentId: row.parent_id } : {}),
       title: row.title,
       objective: row.objective,
-      status: WORK_ITEM_STATUSES.includes(row.status as WorkItemStatus)
-        ? (row.status as WorkItemStatus)
+      status: WORK_ITEM_STATUSES.includes(status as WorkItemStatus)
+        ? (status as WorkItemStatus)
         : "active",
       priority: WORK_ITEM_PRIORITIES.includes(row.priority as WorkItemPriority)
         ? (row.priority as WorkItemPriority)
@@ -4594,7 +4597,7 @@ export class OperatorStore {
       ...(row.latest_log_at ? { latestLogAt: row.latest_log_at } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
-      ...(row.completed_at ? { completedAt: row.completed_at } : {}),
+      ...(row.completed_at&&(!row.topic_id||topicBusinessTerminal(row.topic_business_state)) ? { completedAt: row.completed_at } : {}),
     };
   }
 

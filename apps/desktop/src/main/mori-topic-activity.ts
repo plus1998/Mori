@@ -18,6 +18,7 @@ interface ActivityRuntime {
   getDesktopWorkItemControls(threadId: string, topicId: string, itemId: string,allowSidebar?:boolean): TopicActivityRuntimeFacts;
   controlWorkItem(command: TopicActivityCommand,allowSidebar?:boolean): Promise<unknown>;
   recheckTopicLease?(topicId:string,auth:TopicAuthority):TopicLeaseRecoveryState|undefined;
+  createScopedDesktopDecisionSession?(auth:TopicAuthority,title:string,topicId?:string):Promise<string>;
 }
 
 /** Positive evidence only: ordinary native success requires the assistant's
@@ -114,6 +115,7 @@ function activityItem(
         }
       : {}),
     ...(stage==="user_review"&&runtime.ownerReview ? { ownerReview:{...runtime.ownerReview,prompt:natural(runtime.ownerReview.prompt)} } : {}),
+    ...(runtime.ownerReviewHold ? { ownerReviewHold:{...runtime.ownerReviewHold,prompt:natural(runtime.ownerReviewHold.prompt)} } : {}),
     ...(runtime.inputStatus ? { inputStatus: runtime.inputStatus } : {}),
     ...(detail?.item.nextFollowUpAt ? { nextFollowUpAt: detail.item.nextFollowUpAt } : {}),
     timeline: (detail?.logs ?? [])
@@ -185,7 +187,7 @@ export function listTopicActivity(
         if(allowSidebar){
           if(!editableSidebar||topic.lifecycle!=="open"||row.stage==="historical")row.actions=[];
           else if(row.stage==="done"||item.businessState==="cancelled")row.actions=row.actions.filter(a=>a==="cancel_future");
-          else if(row.stage==="reconcile")row.actions=row.actions.filter(a=>a==="recover"||a==="cancel_future");
+          else if(row.stage==="reconcile")row.actions=row.actions.filter(a=>a==="recover"||a==="cancel_future"||a==="waive_review");
           if(row.actions.includes("move")){
             for(const destination of all.filter(e=>candidates.includes(e.topic.id)&&store.topics.canReadTopicContent(e.topic.id,auth)))
               moveNames.set(destination.topic.id,destination.topic.title);
@@ -193,7 +195,7 @@ export function listTopicActivity(
             if(!row.moveTargets.length)row.actions=row.actions.filter(a=>a!=="move");
           }
           if(!row.actions.includes("move"))delete row.moveTargets;
-          if(!row.actions.length){delete row.decision;delete row.ownerReview;}
+          if(!row.actions.length){delete row.decision;delete row.ownerReview;delete row.ownerReviewHold;}
         }
         return row;
       }),
@@ -241,7 +243,15 @@ export async function actOnTopicItem(
       throw new Error("无权更正此事项的归属。");
     const destination = store.topics.getTopic(command.targetTopicId!, auth);
     if (destination.creatorPrincipalId !== auth.principalId) throw new Error("不能移入其他人的话题。");
-    store.topics.moveWorkItem({ ...base, toTopicId: command.targetTopicId! });
+    const moved=store.topics.moveWorkItem({ ...base, toTopicId: command.targetTopicId! });
+    // Regrouping is not a waiver. If a same-scope destination has no native
+    // current context, establish a genuinely authorized empty local context
+    // for the still-needed owner's action. Never change the visible anchor or
+    // replay work. Failure leaves the durable obligation intact and read-only.
+    if(store.topics.hasPendingOwnerReview(moved.id,moved.topicId,auth)&&
+      !store.topics.currentSession(moved.topicId,auth)&&service.createScopedDesktopDecisionSession){
+      try{await service.createScopedDesktopDecisionSession(auth,destination.title,moved.topicId);}catch{/* original obligation remains durable */}
+    }
     return;
   }
   if (!store.topics.canReadWorkItemEvidence(command.itemId, command.topicId, auth))
@@ -254,6 +264,8 @@ export async function actOnTopicItem(
   if (!runtime.actions.includes(command.action)) throw new Error("事项状态已改变，请查看最新进度。");
   if(command.action==="review"&&(!runtime.ownerReview||runtime.ownerReview.token!==command.decisionToken))
     throw new Error("没有原用户验收请求或验收内容已改变。");
+  if(command.action==="waive_review"&&(!runtime.ownerReviewHold||runtime.ownerReviewHold.token!==command.decisionToken))
+    throw new Error("原人工验收要求已改变。");
   if (
     ["approve", "reject", "answer"].includes(command.action) &&
     runtime.decision?.token !== command.decisionToken

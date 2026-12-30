@@ -4973,6 +4973,22 @@ export class MoriAssistantService {
     if(this.lane.scopeDecisionKey){this.unknownScopeTurns.delete(this.lane.scopeDecisionKey);this.lane.scopeDecisionKey=undefined;this.scheduleDrain();}
   }
 
+  /** A goal revision that removes a human hold/reopens cancellation must
+   * originate from a fresh actual user's trusted input, never an internal
+   * result, scheduled wake, worker rework, or invented model source key. */
+  private currentUserGoalChange(auth:TopicAuthority):{scopeId:string;principalId:string;sourceRef:string}|undefined {
+    const source=this.activeSource;
+    if(!["desktop","wechat","feishu"].includes(source)||!this.inbox)return;
+    const receipt=source==="feishu"?this.inbox.get(this.lane.sourceKey??""):
+      this.inbox.getBySourceRef("mori-user-"+this.activeCommand);
+    if(!receipt||receipt.scopeId!==auth.scopeId||receipt.principalId!==auth.principalId||
+      receipt.authorityVersion!==auth.authorityVersion||receipt.identity.platform!==source||receipt.recalledAt||
+      !["claimed","accepted"].includes(receipt.state))return;
+    if(source!=="feishu"&&(receipt.identity.sourceId!==this.activeCommand||
+      this.store.state.sourceByMessage[receipt.sourceRef]!==source))return;
+    return {scopeId:auth.scopeId,principalId:auth.principalId,sourceRef:receipt.sourceRef};
+  }
+
   private async handleTopicTool(name:string,args:Record<string,unknown>):Promise<unknown> {
     const store=this.topicStore, auth=this.lane.topicAuthority; if(!store||!auth)throw new Error("当前缺少授权范围。");
     this.assertTopicAuthority(auth);
@@ -5020,8 +5036,10 @@ export class MoriAssistantService {
       if(!this.createTopicWorkItem||!actionKey)throw new Error("事项创建服务未就绪或缺少稳定动作键。");
       return this.createTopicWorkItem({topicId,title:str("title"),objective:str("objective"),auth,sourceKey,actionKey,reply:{requestRef:sourceKey,address:this.replyAddress(auth)}});
     }
-    if(name==="mori_topic_revise_item")
-      return store.mutateWorkItem({itemId:str("itemId"),topicId,expectedSpecRevision:Number(args.expectedSpecRevision),objective:str("objective"),auth,sourceKey,actionKey});
+    if(name==="mori_topic_revise_item"){
+      const userChange=this.currentUserGoalChange(auth);
+      return store.mutateWorkItem({itemId:str("itemId"),topicId,expectedSpecRevision:Number(args.expectedSpecRevision),objective:str("objective"),auth,sourceKey,actionKey,...(userChange?{userChange}:{})});
+    }
     if(name==="mori_topic_progress")return store.recordWorkProgress({itemId:str("itemId"),topicId,expectedRevision:Number(args.expectedRevision),expectedSpecRevision:Number(args.expectedSpecRevision),summary:str("summary"),...(str("nextAction")?{nextAction:str("nextAction")}:{ }),sourceKey,actionKey,auth});
     if(name==="mori_topic_schedule_item")return store.updateWorkFollowUp({itemId:str("itemId"),topicId,expectedRevision:Number(args.expectedRevision),expectedSpecRevision:Number(args.expectedSpecRevision),nextFollowUpAt:args.nextFollowUpAt===null?null:str("nextFollowUpAt"),sourceKey,actionKey,auth});
     if(name==="mori_collaborate_topic"){
@@ -5084,7 +5102,8 @@ export class MoriAssistantService {
         return {state:"awaiting_native_final",message:"已登记本体明确验收意图；真实本轮结束后才提交。"};
       }
       if(state!=="accepted"&&state!=="changes_requested"&&state!=="cancelled")throw new Error("未知验收状态。");
-      return store.reviewWorkItem({itemId:str("itemId"),topicId,expectedSpecRevision:Number(args.expectedSpecRevision),state,evidence:str("evidence"),auth,sourceKey,actionKey});
+      return store.reviewWorkItem({itemId:str("itemId"),topicId,expectedSpecRevision:Number(args.expectedSpecRevision),
+        ...(args.expectedRevision!==undefined?{expectedRevision:Number(args.expectedRevision)}:{}),state,evidence:str("evidence"),auth,sourceKey,actionKey});
     }
     throw new Error("未知话题操作。");
   }
@@ -5619,6 +5638,7 @@ export class MoriAssistantService {
       const item=this.topicItem(topicId,itemId,auth);
       if(item.businessState==="legacy_closed")return {actions:[]};
       const ownerReview=this.topicStore!.readOwnerReview(item.id,topicId,auth);
+      const ownerReviewHold=this.topicStore!.readOwnerReviewHold(item.id,topicId,auth);
       const task=this.subtasks.workersForItem(item.id).find(t=>this.workerMatches(t,auth,topicId,itemId));
       if(!task){
         const project=this.projectForItem(item,auth),thread=project&&this.deps.conversations.getThread(project.id);
@@ -5626,21 +5646,23 @@ export class MoriAssistantService {
         if(thread&&["running","queued","blocked","awaiting_plan"].includes(thread.status))actions.push("stop");
         if(thread?.status==="completed")actions.push("resume");
         if(ownerReview)actions.push("review");
+        if(ownerReviewHold)actions.push("waive_review");
         if(item.businessState==="cancelled")return {actions:[]};
-        return {actions,...(ownerReview?{ownerReview}:{}),...(thread?{progress:thread.message||thread.status}:{}),...(project?.record.stopBusId&&thread&&thread.status!=="completed"?{stopPending:true}:{})};
+        return {actions,...(ownerReview?{ownerReview}:{}),...(ownerReviewHold?{ownerReviewHold}:{}),...(thread?{progress:thread.message||thread.status}:{}),...(project?.record.stopBusId&&thread&&thread.status!=="completed"?{stopPending:true}:{})};
       }
       const actions:TopicActivityRuntimeFacts["actions"]=[];
       if(["starting","waiting","running","question","stopping"].includes(task.status)){
         if(task.status!=="stopping")actions.push("append","revise","stop");
       }else if(task.status==="completed"||task.status==="failed"||task.status==="cancelled")actions.push("resume","revise");
       if(ownerReview)actions.push("review");
+      if(ownerReviewHold)actions.push("waive_review");
       if(task.status==="question"&&task.questionId){
         actions.push(...(task.approvalDetail!==undefined?["approve","reject"] as const:["answer"] as const));
       }
       const decision=task.status==="question"&&task.questionId?{token:this.workerDecisionToken(task,auth),kind:task.approvalDetail!==undefined?"approval" as const:"question" as const,
         prompt:task.question??"需要确认",...(task.approvalDetail!==undefined?{detail:task.approvalDetail}:{})}:undefined;
       const inputStatus=task.inputs.at(-1)?.status;
-      return {actions,...(ownerReview?{ownerReview}:{}),progress:task.progress,...(decision?{decision}:{}),...(task.result?{result:task.result}:{}),...(task.files?{files:task.files}:{}),
+      return {actions,...(ownerReview?{ownerReview}:{}),...(ownerReviewHold?{ownerReviewHold}:{}),progress:task.progress,...(decision?{decision}:{}),...(task.result?{result:task.result}:{}),...(task.files?{files:task.files}:{}),
         ...(inputStatus?{inputStatus}:{}),...(task.status==="stopping"||task.status==="interrupted"?{stopPending:true}:{})};
     }catch{return {actions:[]};}
   }
@@ -5663,6 +5685,13 @@ export class MoriAssistantService {
     const session=task||project?undefined:store.currentSession(item.topicId,auth);
     const facts=this.getDesktopWorkItemControls(command.threadId,item.topicId,item.id,allowSidebar);
     if(!prior && !facts.actions.includes(command.action))throw new Error("当前执行状态不支持此操作。");
+    if(command.action==="waive_review"){
+      if(!facts.ownerReviewHold||command.decisionToken!==facts.ownerReviewHold.token)throw Error("原人工验收要求已改变。");
+      const result=store.waiveOwnerReview({itemId:item.id,topicId:item.topicId,expectedSpecRevision:command.expectedSpecRevision,expectedRevision:command.expectedRevision,
+        token:command.decisionToken,auth,sourceKey:"desktop:"+command.commandId,actionKey:"waive_review"});
+      this.scheduleMainReviewDrain();
+      return result;
+    }
     if(command.action==="review"){
       if(!facts.ownerReview||command.decisionToken!==facts.ownerReview.token)throw Error("原人工验收请求已改变。");
       return store.confirmOwnerReview({itemId:item.id,topicId:item.topicId,expectedSpecRevision:command.expectedSpecRevision,expectedRevision:command.expectedRevision,

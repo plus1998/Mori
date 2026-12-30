@@ -6641,3 +6641,187 @@ test("v3 completed Feishu direct work is reviewed by Main without sending a seco
     expect(rows()).toHaveLength(1);expect(outbound).toHaveLength(1);
   }finally{await f.close();}
 },20000);
+
+// Synthetic direct provider / native harness, no production data.
+test("P1 real scoped move preserves owner obligation and requires new exact owner token",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    const s=f.operator.topics;
+    const src=s.createTopic({scopeId:f.auth.scopeId,title:"原归属",auth:f.auth});
+    s.bindSession({topicId:src.id,threadId:f.threadId,auth:f.auth});
+    const dst=s.createTopic({scopeId:f.auth.scopeId,title:"更正归属",auth:f.auth});
+    const item=f.operator.createTopicWorkItem({topicId:src.id,title:"明确用户人工验收",objective:"合并并推送，不部署",auth:f.auth,sourceKey:"original",actionKey:"create"});
+    const fact={itemId:item.id,topicId:src.id,specRevision:1,attempt:"run-original",executionKey:"actual-execution",auth:f.auth};
+    s.registerExecution({...fact,execution:{key:fact.executionKey,status:"queued"}});
+    s.recordExecution({...fact,state:"succeeded",receipt:{status:"completed",result:"原实际结果"}});
+    const ready=s.getCurrentWorkItem(item.id,f.auth)!;
+    s.requestOwnerReview({itemId:item.id,topicId:src.id,expectedRevision:ready.revision,expectedSpecRevision:ready.specRevision,
+      auth:f.auth,prompt:"请本人亲自验收",sourceKey:"explicit-owner-review",actionKey:"request"});
+    const before=s.getCurrentWorkItem(item.id,f.auth)!,prompt=s.readOwnerReview(item.id,src.id,f.auth)!;
+    const {actOnTopicItem,listTopicActivity}=await import("../src/main/mori-topic-activity");
+    const observed=listTopicActivity(f.operator,f.service,f.threadId,{topicId:src.id,itemId:item.id}).topics.find(t=>t.id===src.id)!.items[0]!;
+    expect(observed.stage).toBe("user_review");
+    expect(observed.moveTargets).toContain(dst.id);
+    const nativeTool=async(name:string,topicId:string,commandId:string,args:Record<string,unknown>)=>{
+      await f.send("mcp-tool:"+JSON.stringify({name,args:{topicId,...args,actionKey:commandId}}),commandId);
+      const tools=f.service.store.state.sessions.flatMap(t=>f.conversations.conversationV2().toolsPage(t.threadId,"mori-run-"+commandId).tools);
+      const tool=tools.find(t=>t.name===name);
+      return tool;
+    };
+    const reviewArgs={itemId:item.id,expectedSpecRevision:1,decision:"accepted",evidence:"Main 普通核对（无用户确认）"};
+    const rejected=await nativeTool("mori_topic_review",src.id,"main-before-move",reviewArgs);
+    expect(rejected?.status).toBe("failed");expect(s.getCurrentWorkItem(item.id,f.auth)?.businessState).toBe("awaiting_review");
+    // Use the exact production Activity action, with real service authority,
+    // current revision and permitted destination, rather than raw DB UPDATE.
+    await actOnTopicItem(f.operator,f.service,{threadId:f.threadId,topicId:src.id,itemId:item.id,expectedRevision:before.revision,
+      expectedSpecRevision:before.specRevision,commandId:"owner-regroup-only",action:"move",targetTopicId:dst.id},true);
+    const after=s.getCurrentWorkItem(item.id,f.auth)!;
+    expect(after).toMatchObject({topicId:dst.id,specRevision:1,businessState:"awaiting_review"});
+    const movedReview=s.readOwnerReview(item.id,dst.id,f.auth)!;
+    expect(movedReview.prompt).toBe(prompt.prompt);expect(movedReview.token).not.toBe(prompt.token);
+    expect(s.hasPendingOwnerReview(item.id,dst.id,f.auth)).toBeTrue();
+    const oldRequest=(s as any).db.prepare("SELECT topic_id, receipt_json FROM assistant_message_bindings WHERE item_id=? AND intent='request_owner_review'").get(item.id);
+    expect(oldRequest.topic_id).toBe(src.id);expect(JSON.parse(oldRequest.receipt_json).settled).toBeUndefined();
+    const beforeFacts=s.readExecutionFacts(item.id,dst.id,f.auth);
+    const accepted=await nativeTool("mori_topic_review",dst.id,"main-after-regroup",reviewArgs);
+    expect(accepted?.status).toBe("failed");
+    expect(s.getCurrentWorkItem(item.id,f.auth)?.businessState).toBe("awaiting_review");
+    expect(s.readExecutionFacts(item.id,dst.id,f.auth)).toEqual(beforeFacts);
+    const target=s.currentSession(dst.id,f.auth)!;expect(target.threadId).not.toBe(f.threadId);
+    const latest=s.getCurrentWorkItem(item.id,f.auth)!,newToken=s.readOwnerReview(item.id,dst.id,f.auth)!.token;
+    const ownerAction={threadId:target.threadId,topicId:dst.id,itemId:item.id,expectedRevision:latest.revision,
+      expectedSpecRevision:latest.specRevision,commandId:"owner-confirm-after-move",action:"review" as const,decisionToken:newToken};
+    await expect(actOnTopicItem(f.operator,f.service,{...ownerAction,decisionToken:prompt.token},true)).rejects.toThrow(/验收|失效/);
+    await actOnTopicItem(f.operator,f.service,ownerAction,true);
+    expect(s.getCurrentWorkItem(item.id,f.auth)?.businessState).toBe("accepted");
+    expect(s.readOwnerReview(item.id,dst.id,f.auth)).toBeUndefined();
+  }finally{await f.close();}
+},30000);
+
+test("P1 real Main requires fresh rework proof, preserves manual hold, and reopens cancelled work only on new user intent",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    const s=f.operator.topics;
+    const topic=s.createTopic({scopeId:f.auth.scopeId,title:"状态机合成",auth:f.auth});
+    s.bindSession({topicId:topic.id,threadId:f.threadId,auth:f.auth});
+    const seed=(name:string)=>{
+      const item=f.operator.createTopicWorkItem({topicId:topic.id,title:name,objective:"核实实际事项",auth:f.auth,sourceKey:name,actionKey:"create"});
+      const fact={itemId:item.id,topicId:topic.id,specRevision:1,attempt:"original-only",executionKey:"exec-"+name,auth:f.auth};
+      s.registerExecution({...fact,execution:{key:fact.executionKey,status:"queued"}});
+      s.recordExecution({...fact,state:"succeeded",receipt:{status:"completed",result:"原实际结果；发现需返工"}});return s.getCurrentWorkItem(item.id,f.auth)!;
+    };
+    const nativeTool=async(name:string,id:string,args:Record<string,unknown>)=>{
+      await f.send("mcp-tool:"+JSON.stringify({name,args:{topicId:topic.id,...args,actionKey:id}}),id);
+      const tools=f.service.store.state.sessions.flatMap(t=>f.conversations.conversationV2().toolsPage(t.threadId,"mori-run-"+id).tools);
+      const tool=tools.find(t=>t.name===name);
+      return tool;
+    };
+    const review=(itemId:string,id:string,decision:string,evidence:string)=>nativeTool("mori_topic_review",id,{itemId,expectedSpecRevision:1,decision,evidence});
+    const work=seed("返工人工验收");
+    s.requestOwnerReview({itemId:work.id,topicId:topic.id,expectedRevision:work.revision,expectedSpecRevision:1,auth:f.auth,prompt:"用户明确要求本人验收",
+      sourceKey:"owner-ask-original",actionKey:"request"});
+    expect(s.hasPendingOwnerReview(work.id,topic.id,f.auth)).toBeTrue();
+    expect((await review(work.id,"normal-guard","accepted","Main 普通认为已完成"))?.status).toBe("failed");
+    const originalFacts=s.readExecutionFacts(work.id,topic.id,f.auth);
+    expect((await review(work.id,"actual-rework","changes_requested","明确发现交付错误，必须实际返工"))?.status).toBe("completed");
+    expect(s.getCurrentWorkItem(work.id,f.auth)?.businessState).toBe("changes_requested");
+    const marker=(s as any).db.prepare("SELECT receipt_json FROM assistant_message_bindings WHERE item_id=? AND intent='request_owner_review'").get(work.id);
+    expect(JSON.parse(marker.receipt_json).settled).toBeUndefined();
+    expect(s.hasPendingOwnerReview(work.id,topic.id,f.auth)).toBeTrue();
+    expect(s.readOwnerReview(work.id,topic.id,f.auth)).toBeUndefined();
+    expect((await review(work.id,"reaccept-no-fix","accepted","声称已修复（未做新执行）"))?.status).toBe("failed");
+    expect(s.getCurrentWorkItem(work.id,f.auth)?.businessState).toBe("changes_requested");
+    expect(s.readExecutionFacts(work.id,topic.id,f.auth)).toEqual(originalFacts);
+    // Even a repeated original terminal receipt or a renamed same-attempt
+    // registration cannot stand in for the required new actual generation.
+    const priorFact=originalFacts[0]!;
+    s.recordExecution({itemId:work.id,topicId:topic.id,executionKey:priorFact.executionKey,specRevision:1,attempt:priorFact.attempt!,auth:f.auth,state:"succeeded",receipt:priorFact.receipt});
+    expect(s.getCurrentWorkItem(work.id,f.auth)?.businessState).toBe("changes_requested");
+    const reused={itemId:work.id,topicId:topic.id,executionKey:"same-attempt-renamed",specRevision:1,attempt:priorFact.attempt!,auth:f.auth};
+    s.registerExecution({...reused,execution:{key:reused.executionKey,status:"queued"}});
+    s.recordExecution({...reused,state:"succeeded",receipt:{status:"completed",result:"same invocation"}});
+    expect(s.getCurrentWorkItem(work.id,f.auth)?.businessState).toBe("changes_requested");
+    const genuinelyNew={...reused,executionKey:"fresh-rework",attempt:"new-real-generation"};
+    s.registerExecution({...genuinelyNew,execution:{key:genuinelyNew.executionKey,status:"queued"}});
+    s.recordExecution({...genuinelyNew,state:"succeeded",receipt:{status:"completed",result:"新执行的真实结果"}});
+    expect(s.getCurrentWorkItem(work.id,f.auth)?.businessState).toBe("awaiting_review");
+    expect(s.hasPendingOwnerReview(work.id,topic.id,f.auth)).toBeTrue();
+    expect(s.readOwnerReview(work.id,topic.id,f.auth)).toBeUndefined();
+    expect((await review(work.id,"fresh-proof-still-human","accepted","新执行完成但原人工要求未确认"))?.status).toBe("failed");
+    const ready=s.getCurrentWorkItem(work.id,f.auth)!;
+    expect((await nativeTool("mori_topic_request_owner_review","owner-new-review",{itemId:work.id,expectedRevision:ready.revision,expectedSpecRevision:1,prompt:"请本人核对本次真实返工结果"}))?.status).toBe("completed");
+    const fresh=s.readOwnerReview(work.id,topic.id,f.auth)!;
+    expect(fresh.prompt).toContain("返工");
+    const approved=s.getCurrentWorkItem(work.id,f.auth)!;
+    const {actOnTopicItem}=await import("../src/main/mori-topic-activity");
+    const currentThread=s.currentSession(topic.id,f.auth)!.threadId;
+    await actOnTopicItem(f.operator,f.service,{threadId:currentThread,topicId:topic.id,itemId:work.id,expectedRevision:approved.revision,
+      expectedSpecRevision:1,commandId:"real-owner-after-rework",action:"review",decisionToken:fresh.token},true);
+    expect(s.getCurrentWorkItem(work.id,f.auth)?.businessState).toBe("accepted");
+
+    const cancelled=seed("取消又验收");
+    expect((await review(cancelled.id,"explicit-cancel-result","cancelled","用户决定取消原事项"))?.status).toBe("completed");
+    const cancelledBefore=f.operator.getWorkItem(cancelled.id)!;
+    expect(cancelledBefore).toMatchObject({status:"cancelled",topicBusinessState:"cancelled"});
+    expect((await review(cancelled.id,"accept-cancelled-without-reopen","accepted","Main 未获新用户许可直接再验收"))?.status).toBe("failed");
+    expect(f.operator.getWorkItem(cancelled.id)).toMatchObject({status:"cancelled",topicBusinessState:"cancelled",completedAt:cancelledBefore.completedAt});
+    // Internal/raw tool caller without a trusted fresh human event cannot
+    // reopen the cancelled item, even with a valid scope.
+    expect(()=>s.mutateWorkItem({itemId:cancelled.id,topicId:topic.id,expectedSpecRevision:1,objective:"伪称新请求",auth:f.auth,sourceKey:"internal-result",actionKey:"bad-reopen"})).toThrow("原用户明确的新请求");
+
+    const reopen=seed("取消后合法新增目标");
+    expect((await review(reopen.id,"explicit-cancel-reopen","cancelled","用户明确取消原工作"))?.status).toBe("completed");
+    const prior=f.operator.getWorkItem(reopen.id)!;
+    expect(prior.completedAt).toBeDefined();
+    // Existing desktop controls hide revise on cancelled no live worker; Main
+    // tool is the real path when user sends a new request to reopen/modify.
+    expect(f.service.getDesktopWorkItemControls(f.threadId,topic.id,reopen.id,true).actions).not.toContain("revise");
+    const revised=await nativeTool("mori_topic_revise_item","owner-new-goal",{itemId:reopen.id,expectedSpecRevision:1,objective:"用户重新要求办理，并增加验证"});
+    expect(revised?.status).toBe("completed");
+    const next=f.operator.getWorkItem(reopen.id)!;
+    expect(next).toMatchObject({topicBusinessState:"open",status:"active",specRevision:2});
+    expect(next.completedAt).toBeUndefined();
+    const schedule=await nativeTool("mori_topic_schedule_item","schedule-reopened",{itemId:reopen.id,expectedRevision:next.revision,expectedSpecRevision:2,nextFollowUpAt:"2099-01-01T00:00:00.000Z"});
+    expect(schedule?.status).toBe("completed");
+    expect(f.operator.getWorkItem(reopen.id)?.nextFollowUpAt).toBe("2099-01-01T00:00:00.000Z");
+    expect(f.operator.listDueWorkItems("2099-01-02T00:00:00.000Z").some(i=>i.id===reopen.id)).toBeTrue();
+  }finally{await f.close();}
+},30000);
+
+test("P1 legitimate user changes goal with new proof, old approval cannot apply",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    const s=f.operator.topics,topic=s.createTopic({scopeId:f.auth.scopeId,title:"明确新用户请求",auth:f.auth});
+    s.bindSession({topicId:topic.id,threadId:f.threadId,auth:f.auth});
+    const item=f.operator.createTopicWorkItem({topicId:topic.id,title:"用户指定人工验收",objective:"旧目标",auth:f.auth,sourceKey:"original",actionKey:"create"});
+    const one={itemId:item.id,topicId:topic.id,specRevision:1,attempt:"one",executionKey:"old-proof",auth:f.auth};
+    s.registerExecution({...one,execution:{key:one.executionKey,status:"queued"}});
+    s.recordExecution({...one,state:"succeeded",receipt:{status:"completed",result:"旧目标结果"}});
+    const old=s.getCurrentWorkItem(item.id,f.auth)!;
+    s.requestOwnerReview({itemId:old.id,topicId:topic.id,expectedRevision:old.revision,expectedSpecRevision:1,auth:f.auth,prompt:"原用户人工验收",
+      sourceKey:"request",actionKey:"request"});
+    const token=s.readOwnerReview(old.id,topic.id,f.auth)!.token;
+    const nativeTool=async(name:string,id:string,args:Record<string,unknown>,instruction:string)=>{
+      await f.send("mcp-tool:"+JSON.stringify({name,args:{topicId:topic.id,...args,actionKey:id}})+"\n"+instruction,id);
+      const tools=f.service.store.state.sessions.flatMap(t=>f.conversations.conversationV2().toolsPage(t.threadId,"mori-run-"+id).tools);
+      return tools.find(t=>t.name===name);
+    };
+    expect((await nativeTool("mori_topic_revise_item","owner-explicit-new-spec",{itemId:item.id,expectedSpecRevision:1,objective:"新目标，用户明确撤销人工验收、交助理核对"},
+      "我明确改变目标，并撤销旧人工验收要求，新目标由助理自行验收。"))?.status).toBe("completed");
+    const newItem=s.getCurrentWorkItem(item.id,f.auth)!;
+    expect(newItem).toMatchObject({businessState:"open",status:"active",specRevision:2});
+    expect(s.readOwnerReview(item.id,topic.id,f.auth)).toBeUndefined();
+    expect(()=>s.confirmOwnerReview({itemId:item.id,topicId:topic.id,expectedRevision:newItem.revision,expectedSpecRevision:2,token,
+      auth:f.auth,sourceKey:"desktop:old-token",actionKey:"review"})).toThrow("已改变");
+    const premature=await nativeTool("mori_topic_review","new-spec-old-proof",{itemId:item.id,expectedSpecRevision:2,decision:"accepted",evidence:"仅旧结果"},"仅旧执行证据。");
+    expect(premature?.status).toBe("failed");
+    expect(JSON.stringify(premature?.output??premature?.error)).toContain("最新目标并未完成执行");
+    expect(s.getCurrentWorkItem(item.id,f.auth)?.businessState).toBe("open");
+    const two={...one,specRevision:2,attempt:"two",executionKey:"new-proof"};
+    s.registerExecution({...two,execution:{key:two.executionKey,status:"queued"}});
+    s.recordExecution({...two,state:"succeeded",receipt:{status:"completed",result:"新目标实际结果"}});
+    expect((await nativeTool("mori_topic_review","new-spec-actual-proof",{itemId:item.id,expectedSpecRevision:2,decision:"accepted",evidence:"实际新目标与真实新执行结果一致"},"核对新结果。"))?.status).toBe("completed");
+    expect(s.getCurrentWorkItem(item.id,f.auth)).toMatchObject({businessState:"accepted",status:"done",specRevision:2});
+    expect(s.readExecutionFacts(item.id,topic.id,f.auth)).toMatchObject([{executionKey:"old-proof",specRevision:1,state:"succeeded"},{executionKey:"new-proof",specRevision:2,state:"succeeded"}]);
+  }finally{await f.close();}
+},30000);

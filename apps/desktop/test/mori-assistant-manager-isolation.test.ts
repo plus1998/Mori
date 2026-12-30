@@ -2118,3 +2118,80 @@ test("pending activity projection IPC publishes changed revisions only to the ac
     expect((await read(owner,other.id) as Snapshot).revision).toBe(otherSnapshot.revision);
   }finally{await manager.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test("P1 owner pending IPC retains manual review after same-scope move and exact fresh user confirmation",async()=>{
+  const dir=makeTempDir("audit-owner-move-"),owner={owner:true};
+  const handlers=new Map<string,(e:unknown,...args:unknown[])=>unknown>();
+  const {manager}=createTestManager(dir,new Map(),{},false,{isOwnerDesktopFrame:e=>e===owner,
+    ipcMain:{handle:(k,cb)=>handlers.set(k,cb),removeHandler:k=>{handlers.delete(k);}}});
+  try{
+    await manager.initialize();
+    const inst=manager.requireInstance(PERSONAL_ASSISTANT_ID),service=inst.service,operator=inst.operator,store=operator.store.topics;
+    Object.assign(service.settings,{enabled:true});
+    const C=(await import("../src/shared/mori-assistant")).MORI_ASSISTANT_CHANNELS;
+    const read=handlers.get(C.sidebarTopicActivity)!,act=handlers.get(C.actOnSidebarTopicItem)!,pending=handlers.get(C.pendingActivityApprovals)!;
+    const threadId="thr_"+crypto.randomUUID(),now=new Date().toISOString();
+    service["deps"].conversations.saveThread({id:threadId,title:"原桌面事项",prompt:"",workspacePath:dir,status:"idle",message:"",createdAt:now,updatedAt:now,coreKind:"codex"});
+    service.store.state.sessions.unshift({threadId,title:"原桌面事项",createdAt:now});
+    const auth=service.resolveDesktopTopicAuthorityForMigration(threadId)!;
+    const source=store.createTopic({scopeId:auth.scopeId,title:"原话题",auth}),destination=store.createTopic({scopeId:auth.scopeId,title:"更正归属",auth});
+    store.bindSession({topicId:source.id,threadId,auth});await service.selectSession(threadId);
+    const make=(title:string)=>{
+      const item=operator.store.createTopicWorkItem({topicId:source.id,title,objective:"核实合成事项",auth,sourceKey:title,actionKey:"create"});
+      const common={itemId:item.id,topicId:source.id,executionKey:"exec-"+title,specRevision:1,attempt:"original",auth};
+      store.registerExecution({...common,execution:{key:common.executionKey,status:"queued"}});
+      store.recordExecution({...common,state:"succeeded",receipt:{status:"completed"}});
+      const current=store.getCurrentWorkItem(item.id,auth)!;
+      store.requestOwnerReview({itemId:item.id,topicId:source.id,expectedRevision:current.revision,expectedSpecRevision:1,auth,prompt:"请本人实际核对",sourceKey:title,actionKey:"review-request"});
+      return store.getCurrentWorkItem(item.id,auth)!;
+    };
+    const legitimate=make("用户实际确认"),moved=make("仅更正事项归属");
+    type View=import("../src/shared/assistant-topic-activity").TopicActivityView;
+    type Pending=import("../src/shared/mori-activity-pending").PendingActivityApprovalSnapshot;
+    const readItem=async(id:string)=>(await read(owner,inst.id,threadId,source.id,id) as View).topics[0]!.items[0]!;
+    const getPending=async()=> (await pending(owner,inst.id) as Pending).pendingTopics!.topics.flatMap(t=>t.items).map(x=>x.id);
+    expect(await getPending()).toEqual(expect.arrayContaining([legitimate.id,moved.id]));
+    const valid=await readItem(legitimate.id);
+    const confirm={threadId,topicId:source.id,itemId:legitimate.id,expectedRevision:valid.revision,expectedSpecRevision:valid.specRevision,
+      commandId:"real-owner-accept",action:"review",decisionToken:valid.ownerReview!.token};
+    await expect(Promise.resolve(act({},inst.id,confirm))).rejects.toThrow("主窗口");
+    await expect(Promise.resolve(act(owner,inst.id,{...confirm,decisionToken:"forged-owner"}))).rejects.toThrow(/请求|验收/);
+    await act(owner,inst.id,confirm);
+    expect(store.getCurrentWorkItem(legitimate.id,auth)?.businessState).toBe("accepted");
+    expect(await getPending()).not.toContain(legitimate.id);
+    expect(await getPending()).toContain(moved.id);
+    const row=await readItem(moved.id);
+    expect(row.stage).toBe("user_review");expect(row.moveTargets).toContain(destination.id);
+    const regroup={threadId,topicId:source.id,itemId:moved.id,expectedRevision:row.revision,expectedSpecRevision:row.specRevision,
+      commandId:"owner-regroup-only",action:"move",targetTopicId:destination.id};
+    await act(owner,inst.id,regroup);
+    expect(await getPending()).toContain(moved.id);
+    expect(store.getCurrentWorkItem(moved.id,auth)).toMatchObject({topicId:destination.id,businessState:"awaiting_review",specRevision:1});
+    expect(store.hasPendingOwnerReview(moved.id,destination.id,auth)).toBeTrue();
+    const marker=(store as any).db.prepare("SELECT topic_id, receipt_json FROM assistant_message_bindings WHERE item_id=? AND intent='request_owner_review'").get(moved.id);
+    expect(marker.topic_id).toBe(source.id);expect(JSON.parse(marker.receipt_json).settled).toBeUndefined();
+    await expect(Promise.resolve(act(owner,inst.id,{...confirm,itemId:moved.id,commandId:"old-review",expectedRevision:row.revision,decisionToken:row.ownerReview!.token}))).rejects.toThrow("原事项授权");
+    const destThread=store.currentSession(destination.id,auth)!.threadId;
+    const movedRow=(await read(owner,inst.id,destThread,destination.id,moved.id) as View).topics[0]!.items[0]!;
+    expect(movedRow.stage).toBe("user_review");
+    expect(movedRow.ownerReview!.token).not.toBe(row.ownerReview!.token);
+    const newConfirm={threadId:destThread,topicId:destination.id,itemId:moved.id,expectedRevision:movedRow.revision,expectedSpecRevision:1,commandId:"fresh-review",action:"review",decisionToken:movedRow.ownerReview!.token};
+    await expect(Promise.resolve(act(owner,inst.id,{...newConfirm,decisionToken:row.ownerReview!.token}))).rejects.toThrow(/请求|验收/);
+    await act(owner,inst.id,newConfirm);
+    expect(store.getCurrentWorkItem(moved.id,auth)?.businessState).toBe("accepted");
+    expect(await getPending()).not.toContain(moved.id);
+    // Explicit user withdrawal is different from regrouping or rework and
+    // is available only through the real owner-only guarded action.
+    const waivable=make("明确转交助理验收"),waiveRow=await readItem(waivable.id);
+    expect(waiveRow.actions).toContain("waive_review");
+    const waiver={threadId,topicId:source.id,itemId:waivable.id,expectedRevision:waiveRow.revision,expectedSpecRevision:1,
+      commandId:"actual-owner-waiver",action:"waive_review",decisionToken:waiveRow.ownerReviewHold!.token};
+    await expect(Promise.resolve(act({},inst.id,waiver))).rejects.toThrow("主窗口");
+    await expect(Promise.resolve(act(owner,inst.id,{...waiver,decisionToken:waiveRow.ownerReview!.token}))).rejects.toThrow(/要求|内容/);
+    await act(owner,inst.id,waiver);
+    expect(store.getCurrentWorkItem(waivable.id,auth)?.businessState).toBe("awaiting_review");
+    expect(store.hasPendingOwnerReview(waivable.id,source.id,auth)).toBeFalse();
+    expect(await getPending()).not.toContain(waivable.id);
+    expect(service.store.state.currentThreadId).toBe(threadId);
+  }finally{await manager.close();fs.rmSync(dir,{recursive:true,force:true});}
+},20000);

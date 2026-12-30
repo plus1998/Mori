@@ -1,3 +1,4 @@
+import {topicBusinessTerminal} from "../shared/mori-topic-business-state";
 import type { MoriFollowUpCommand,MoriFollowUpRow } from "../shared/mori-follow-ups";
 import type { TopicAuthority } from "../shared/mori-topic";
 import type { TopicActivityStage } from "../shared/assistant-topic-activity";
@@ -6,7 +7,7 @@ import type { OperatorHost } from "./operator-host";
 import type { MoriAssistantService } from "./mori-assistant-service";
 
 const trim=(value:string|undefined,fallback="")=>(value??"").replace(/\b(?:RC-\d+|W-\d{3,}|S-[a-f\d]{12}|(?:thr|topic|scope|wi|job|dispatch|smsg|action|reply|share|lease|prn|principal|iev|batch|exec|out|grant)_[a-f\d-]{12,})\b/gi,"").trim()||fallback;
-const isClosed=(item:AssistantWorkItemRecord)=>["done","cancelled"].includes(item.status)||item.topicBusinessState==="legacy_closed";
+const isClosed=(item:AssistantWorkItemRecord)=>item.topicId?topicBusinessTerminal(item.topicBusinessState):["done","cancelled"].includes(item.status);
 function topicStatus(stage:TopicActivityStage,hasFuture:boolean,closed:boolean,nextAt?:string){
   if(stage==="reconcile")return "待核对";
   if(closed)return stage==="stopped"?"已停止":stage==="historical"?"历史已关闭":"已完成";

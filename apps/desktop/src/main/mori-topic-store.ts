@@ -29,6 +29,7 @@ import type {
   DesktopRevisionDelivery,
 } from "../shared/mori-topic";
 
+import {topicBusinessTerminal,topicBusinessReviewAllowed,topicBusinessCanReceiveSuccess,topicWorkStatus} from "../shared/mori-topic-business-state";
 import { topicDirectExecutionKey } from "../shared/mori-topic";
 
 import type { WorkExecution } from "../shared/work-automation";
@@ -195,6 +196,8 @@ export class MoriTopicStore {
       this.addColumn("assistant_work_items", "spec_revision", "INTEGER NOT NULL DEFAULT 1");
       this.addColumn("assistant_work_items", "topic_business_state", "TEXT NOT NULL DEFAULT 'open'");
       this.addColumn("assistant_work_items", "topic_review_evidence", "TEXT");
+      const hadReworkFence=this.rows("PRAGMA table_info(assistant_work_items)").some(r=>r.name==="topic_rework_fence_json");
+      this.addColumn("assistant_work_items", "topic_rework_fence_json", "TEXT");
       this.addColumn("assistant_work_items", "topic_principal_id", "TEXT");
       this.addColumn("assistant_work_items", "topic_context_fingerprint", "TEXT");
       this.addColumn("assistant_work_items", "topic_authority_version", "TEXT");
@@ -207,6 +210,26 @@ export class MoriTopicStore {
         "CREATE UNIQUE INDEX IF NOT EXISTS assistant_topic_execution_successor ON assistant_executions(topic_supersedes_execution_key) WHERE topic_supersedes_execution_key IS NOT NULL",
       );
       this.db.exec("CREATE INDEX IF NOT EXISTS assistant_work_item_topic ON assistant_work_items(topic_id)");
+      if(!hadReworkFence){
+        // Existing unsettled rework has no trustworthy new-generation boundary.
+        // Preserve all old facts and require fresh verification; never replay a
+        // native effect. Terminal accepted/cancelled/history are untouched.
+        for(const item of this.rows(`SELECT * FROM assistant_work_items w WHERE w.topic_id IS NOT NULL
+          AND w.topic_business_state IN ('changes_requested','awaiting_review')
+          AND (w.topic_business_state='changes_requested' OR EXISTS(SELECT 1 FROM assistant_message_bindings a
+            WHERE a.item_id=w.id AND a.expected_spec_revision=w.spec_revision AND a.intent='review_work'
+            AND a.status='committed' AND json_extract(a.receipt_json,'$.state')='changes_requested'))`)){
+          const fence=this.reworkFence(item.id,item.spec_revision);
+          this.run("UPDATE assistant_work_items SET topic_rework_fence_json=?,topic_business_state='changes_requested',revision=revision+1 WHERE id=?",JSON.stringify(fence),item.id);
+        }
+        // An older reopen could leave a cancelled legacy flag and completion
+        // time on a new *open* specification. Repair the projection only.
+        this.run(`UPDATE assistant_work_items SET status='active',completed_at=NULL,revision=revision+1
+          WHERE topic_id IS NOT NULL AND topic_business_state IN ('open','awaiting_review','changes_requested')
+          AND status IN ('cancelled','done') AND spec_revision>1
+          AND EXISTS(SELECT 1 FROM assistant_message_bindings a WHERE a.item_id=assistant_work_items.id
+            AND a.intent='revise_work' AND a.status='committed' AND a.expected_spec_revision=assistant_work_items.spec_revision-1)`);
+      }
       this.run(
         "INSERT OR IGNORE INTO assistant_topic_schema(singleton,version,updated_at) VALUES(1,1,?)",
         stamp(),
@@ -1269,7 +1292,7 @@ export class MoriTopicStore {
       topicId: r.topic_id,
       title: r.title,
       objective: r.objective,
-      status: r.status,
+      status: topicWorkStatus(r.topic_business_state,r.status),
       revision: r.revision,
       specRevision: r.spec_revision,
       businessState: r.topic_business_state,
@@ -1373,7 +1396,7 @@ export class MoriTopicStore {
   readWorkActivityDates(itemId:string,topicId:string,auth:TopicAuthority):{updatedAt:string;completedAt?:string}|undefined {
     if(!this.canReadWorkItemEvidence(itemId,topicId,auth))return;
     const r=this.workRow(itemId,topicId,auth);
-    return {updatedAt:String(r.updated_at),...(r.completed_at?{completedAt:String(r.completed_at)}:{})};
+    return {updatedAt:String(r.updated_at),...(topicBusinessTerminal(r.topic_business_state)&&r.completed_at?{completedAt:String(r.completed_at)}:{})};
   }
   readReviewResult(itemId: string, topicId: string, auth: TopicAuthority): string | undefined {
     if (!this.canReadWorkItemEvidence(itemId, topicId, auth)) return;
@@ -1407,7 +1430,7 @@ export class MoriTopicStore {
     return this.transaction(() => {
       const r = this.workRow(input.itemId, input.topicId, input.auth);
       assert(this.canReadWorkItemEvidence(r.id, input.topicId, input.auth), "无权设置事项后续安排");
-      assert(!["done", "cancelled"].includes(r.status), "已结束事项不能新设跟进");
+      assert(!topicBusinessTerminal(r.topic_business_state), "已结束事项不能新设跟进");
       const next = input.nextFollowUpAt === null ? null : new Date(input.nextFollowUpAt).toISOString();
       const action = this.commitAction({
         scopeId: input.auth.scopeId,
@@ -1621,6 +1644,8 @@ export class MoriTopicStore {
   }
   mutateWorkItem(input: {
     desktopDelivery?: Omit<DesktopRevisionDelivery, "state" | "busMessageId">;
+    /** Host proof of a fresh human message, never model-supplied. */
+    userChange?:{scopeId:string;principalId:string;sourceRef:string};
     itemId: string;
     topicId: string;
     expectedSpecRevision: number;
@@ -1642,13 +1667,20 @@ export class MoriTopicStore {
       assert(r.topic_business_state !== "legacy_closed", "历史已关闭的事项不能修改目标。");
       assert(a.status === "prepared", "动作未确认");
       assert(r.spec_revision === input.expectedSpecRevision, "事项目标已更新，请重新确认");
+      const userChange=!!input.desktopDelivery||!!(input.userChange&&input.userChange.scopeId===input.auth.scopeId&&
+        input.userChange.principalId===input.auth.principalId&&input.userChange.sourceRef.trim());
+      const held=this.hasPendingOwnerReview(input.itemId,input.topicId,input.auth);
+      if(r.topic_business_state==="cancelled"||held){
+        assert(userChange,"取消或人工验收中的事项，须原用户明确的新请求才能修订目标。");
+        if(held)assert(input.objective.trim()!==String(r.objective).trim(),"人工验收要求仍有效；同目标不能通过修订绕过，须用户明确撤销人工验收。");
+      }
       if (input.desktopDelivery) {
         assert(input.sourceKey.startsWith("desktop:") && input.actionKey === "revise" &&
           input.desktopDelivery.threadId && input.desktopDelivery.target.id, "缺少原桌面修改的授权目标");
         assert(r.revision === input.desktopDelivery.expectedRevision, "事项状态已更新，请重新确认");
       }
       this.run(
-        "UPDATE assistant_work_items SET objective=?,spec_revision=spec_revision+1,topic_business_state='open',topic_review_evidence=NULL,revision=revision+1,updated_at=?,status=CASE WHEN status='done' THEN 'active' ELSE status END,completed_at=CASE WHEN status='done' THEN NULL ELSE completed_at END WHERE id=? AND spec_revision=?",
+        "UPDATE assistant_work_items SET objective=?,spec_revision=spec_revision+1,topic_business_state='open',topic_review_evidence=NULL,topic_rework_fence_json=NULL,revision=revision+1,updated_at=?,status='active',completed_at=NULL WHERE id=? AND spec_revision=?",
         input.objective,
         stamp(),
         input.itemId,
@@ -1656,6 +1688,7 @@ export class MoriTopicStore {
       );
       this.refreshWorkSearch?.(input.itemId);
       this.settleAction(a.id, "committed", { specRevision: input.expectedSpecRevision + 1,
+        ...(input.userChange?{userChange:input.userChange}:{}),
         ...(input.desktopDelivery?{desktopDelivery:{...input.desktopDelivery,state:"pending"}}:{}) });
       return this.mapWork(this.workRow(input.itemId, input.topicId, input.auth));
     });
@@ -2388,6 +2421,36 @@ export class MoriTopicStore {
       return this.mapShare(this.row("SELECT * FROM assistant_topic_share_grants WHERE id=?", id)!);
     });
   }
+  private reworkFence(itemId:string,specRevision:number){
+    return {specRevision,baseline:this.rows("SELECT execution_key,topic_attempt FROM assistant_executions WHERE item_id=? AND topic_spec_revision=? ORDER BY execution_key",itemId,specRevision)
+      .map(r=>({key:String(r.execution_key),attempt:r.topic_attempt==null?null:String(r.topic_attempt)}))};
+  }
+  private freshSuccessfulRework(row:Row):boolean{
+    if(!row.topic_rework_fence_json)return row.topic_business_state!=="changes_requested";
+    const fence=JSON.parse(row.topic_rework_fence_json) as {specRevision:number;baseline:Array<{key:string;attempt:string|null}>};
+    if(fence.specRevision!==row.spec_revision)return false;
+    const current=this.rows(`SELECT e.* FROM assistant_executions e WHERE e.item_id=? AND e.topic_spec_revision=?
+      AND e.topic_execution_state='succeeded' AND e.topic_receipt_json IS NOT NULL AND json_type(e.topic_receipt_json)<>'null'
+      AND NOT EXISTS(SELECT 1 FROM assistant_executions newer WHERE newer.topic_supersedes_execution_key=e.execution_key)`,row.id,row.spec_revision);
+    return current.some(f=>!!f.topic_attempt&&!fence.baseline.some(old=>old.key===f.execution_key||old.attempt===f.topic_attempt));
+  }
+  /** Both authorized Topic recordExecution and already-bound native tracker
+   * receipts converge here. Historical terminal state never reopens on a late
+   * result, and rework needs a new actual native execution identity/attempt. */
+  advanceWorkForSuccessfulExecution(itemId:string,executionKey:string,expectedSpecRevision:number):void{
+    return this.transaction(()=>{
+      const r=this.row("SELECT * FROM assistant_work_items WHERE id=? AND topic_id IS NOT NULL",itemId);
+      if(!r||r.spec_revision!==expectedSpecRevision||!topicBusinessCanReceiveSuccess(r.topic_business_state))return;
+      const e=this.row(`SELECT e.* FROM assistant_executions e WHERE e.item_id=? AND e.execution_key=?
+        AND e.topic_spec_revision=? AND e.topic_execution_state='succeeded' AND e.topic_receipt_json IS NOT NULL
+        AND json_type(e.topic_receipt_json)<>'null'
+        AND NOT EXISTS(SELECT 1 FROM assistant_executions n WHERE n.topic_supersedes_execution_key=e.execution_key)`,itemId,executionKey,expectedSpecRevision);
+      if(!e||!this.freshSuccessfulRework(r))return;
+      const status=topicWorkStatus("awaiting_review",r.status);
+      this.run("UPDATE assistant_work_items SET topic_business_state='awaiting_review',status=?,completed_at=NULL,revision=revision+1,updated_at=? WHERE id=?",status,stamp(),itemId);
+    });
+  }
+
   registerExecution(input: {
     executionKey: string;
     itemId: string;
@@ -2405,6 +2468,8 @@ export class MoriTopicStore {
         r.spec_revision === input.specRevision && input.execution.key === input.executionKey && input.attempt,
         "执行身份或目标版本无效",
       );
+      if(r.topic_business_state==="changes_requested"&&!r.topic_rework_fence_json)
+        this.run("UPDATE assistant_work_items SET topic_rework_fence_json=? WHERE id=?",JSON.stringify(this.reworkFence(r.id,r.spec_revision)),r.id);
       const previous = this.row(
         "SELECT * FROM assistant_executions WHERE execution_key=?",
         input.executionKey,
@@ -2509,56 +2574,104 @@ export class MoriTopicStore {
         JSON.stringify(input.receipt ?? null),
         input.executionKey,
       );
-      if (
-        input.specRevision === r.spec_revision &&
-        input.state === "succeeded" &&
-        r.topic_business_state !== "accepted"
-      )
-        this.run(
-          "UPDATE assistant_work_items SET topic_business_state='awaiting_review',revision=revision+1,updated_at=? WHERE id=?",
-          stamp(),
-          input.itemId,
-        );
+      if(input.specRevision===r.spec_revision&&input.state==="succeeded")
+        this.advanceWorkForSuccessfulExecution(input.itemId,input.executionKey,input.specRevision);
     });
   }
-  /** Explicit human review is an ordinary durable scoped action, not a
-   * synonym for awaiting_review. Never revive it for another goal/effect. */
+  /** Keep the requirement attached to the stable scoped WorkItem + spec +
+   * original grant, not its mutable Topic label or one execution generation.
+   * Current approval tokens are *separately* bound to the current real facts,
+   * location and CAS revision. Rework never silently waives the requirement. */
+  private ownerReviewObligation(itemId:string,topicId:string,auth:TopicAuthority){
+    const scope=this.getScope(auth.scopeId);
+    // The original durable grant is the protection boundary. A later
+    // internal wake with the same granted identity but omitted isOwner
+    // metadata cannot make an existing hold disappear.
+    if(scope?.platform!=="desktop"||scope.chatType!=="local"||!this.canReadWorkItemEvidence(itemId,topicId,auth))return;
+    const item=this.workRow(itemId,topicId,auth);
+    if(topicBusinessTerminal(item.topic_business_state))return;
+    const row=this.row(`SELECT * FROM assistant_message_bindings WHERE scope_id=? AND item_id=?
+      AND principal_id=? AND authority_version=? AND context_fingerprint=? AND expected_spec_revision=?
+      AND intent='request_owner_review' AND status='committed' ORDER BY rowid DESC LIMIT 1`,
+      auth.scopeId,itemId,auth.principalId,auth.authorityVersion,auth.contextFingerprint,item.spec_revision);
+    if(!row)return;
+    assert(row.receipt_json,"原人工验收要求待核对，不能代为批准。");
+    const receipt=JSON.parse(row.receipt_json) as {prompt:string;evidenceHash?:string;deferred?:{executionKey:string;actionId:string};settled?:boolean;resolution?:{kind:string;actionId?:string}};
+    // Old releases marked *all* decisions settled, including changes_requested.
+    // On nonterminal specs old 'settled' alone is not a verified human waiver.
+    if(receipt.resolution&&["confirmed","withdrawn","cancelled"].includes(receipt.resolution.kind))return;
+    assert(typeof receipt.prompt==="string"&&receipt.prompt.trim(),"原人工验收要求内容待核对，不能代为批准。");
+    return {item,row,receipt};
+  }
+  private currentOwnerReviewFingerprint(itemId:string,topicId:string,auth:TopicAuthority,specRevision:number){
+    const facts=this.readExecutionFacts(itemId,topicId,auth).filter(f=>f.specRevision===specRevision&&!f.superseded)
+      .sort((a,b)=>a.executionKey.localeCompare(b.executionKey));
+    return {facts,fingerprint:canonicalHash(facts)};
+  }
   private ownerReviewBinding(itemId:string,topicId:string,auth:TopicAuthority,allowInFlight=false){
-    try{
-      const scope=this.getScope(auth.scopeId);
-      if(!auth.isOwner||scope?.platform!=="desktop"||scope.chatType!=="local"||!this.canReadWorkItemEvidence(itemId,topicId,auth))return;
-      const item=this.workRow(itemId,topicId,auth);
-      const row=this.row(`SELECT * FROM assistant_message_bindings WHERE scope_id=? AND topic_id=? AND item_id=?
-        AND principal_id=? AND authority_version=? AND context_fingerprint=? AND expected_spec_revision=?
-        AND intent='request_owner_review' AND status='committed' ORDER BY rowid DESC LIMIT 1`,
-        auth.scopeId,topicId,itemId,auth.principalId,auth.authorityVersion,auth.contextFingerprint,item.spec_revision);
-      if(!row?.receipt_json)return;
-      const receipt=JSON.parse(row.receipt_json) as {prompt:string;evidenceHash?:string;deferred?:{executionKey:string;actionId:string};settled?:boolean};
-      if(receipt.settled)return;
-      const facts=this.readExecutionFacts(itemId,topicId,auth).filter(f=>f.specRevision===item.spec_revision&&!f.superseded)
-        .sort((a,b)=>a.executionKey.localeCompare(b.executionKey));
-      const ready=item.topic_business_state==="awaiting_review"&&facts.some(f=>f.state==="succeeded")&&
-        facts.every(f=>["succeeded","cancelled"].includes(f.state));
-      const fingerprint=canonicalHash(facts);
-      if(receipt.deferred){
-        const direct=this.row("SELECT * FROM assistant_message_bindings WHERE id=? AND scope_id=? AND topic_id=? AND item_id=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND expected_spec_revision=? AND intent='direct_completion'",
-          receipt.deferred.actionId,auth.scopeId,topicId,itemId,auth.principalId,auth.authorityVersion,auth.contextFingerprint,item.spec_revision);
-        if(facts.length!==1||facts[0]?.executionKey!==receipt.deferred.executionKey)return;
-        if(allowInFlight&&direct?.status==="prepared"&&facts[0]?.state==="running"&&item.topic_business_state==="open")
-          return {token:"",prompt:receipt.prompt,requestId:row.id as string,ready:false};
-        if(!ready||direct?.status!=="committed")return;
-      }else if(!ready||receipt.evidenceHash!==fingerprint)return;
-      // Even a same-spec replacement result cannot use the previous owner's token.
-      return {token:hash([row.id,auth.scopeId,auth.principalId,auth.authorityVersion,auth.contextFingerprint,item.spec_revision,fingerprint]),
-        prompt:receipt.prompt,requestId:row.id as string,ready:true};
-    }catch{return;}
+    const obligation=this.ownerReviewObligation(itemId,topicId,auth);
+    if(!obligation)return;
+    const {item,row,receipt}=obligation;
+    const {facts,fingerprint}=this.currentOwnerReviewFingerprint(itemId,topicId,auth,item.spec_revision);
+    const ready=item.topic_business_state==="awaiting_review"&&this.freshSuccessfulRework(item)&&facts.some(f=>f.state==="succeeded"&&f.receipt!=null)&&
+      facts.every(f=>["succeeded","cancelled"].includes(f.state)&& (f.state!=="succeeded"||f.receipt!=null));
+    if(receipt.deferred){
+      const direct=this.row("SELECT * FROM assistant_message_bindings WHERE id=? AND scope_id=? AND item_id=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND expected_spec_revision=? AND intent='direct_completion'",
+        receipt.deferred.actionId,auth.scopeId,itemId,auth.principalId,auth.authorityVersion,auth.contextFingerprint,item.spec_revision);
+      if(facts.length!==1||facts[0]?.executionKey!==receipt.deferred.executionKey)return;
+      if(allowInFlight&&direct?.status==="prepared"&&facts[0]?.state==="running"&&["open","changes_requested"].includes(item.topic_business_state))
+        return {token:"",prompt:receipt.prompt,requestId:row.id as string,ready:false};
+      if(!ready||direct?.status!=="committed")return;
+    }else if(!ready||receipt.evidenceHash!==fingerprint)return;
+    return {token:hash([row.id,auth.scopeId,auth.principalId,auth.authorityVersion,auth.contextFingerprint,topicId,item.revision,item.spec_revision,fingerprint]),
+      prompt:receipt.prompt,requestId:row.id as string,ready:true};
   }
   readOwnerReview(itemId:string,topicId:string,auth:TopicAuthority):{token:string;prompt:string}|undefined{
+    if(!auth.isOwner)return;
     const request=this.ownerReviewBinding(itemId,topicId,auth);
     return request?.ready?{token:request.token,prompt:request.prompt}:undefined;
   }
   hasPendingOwnerReview(itemId:string,topicId:string,auth:TopicAuthority):boolean {
-    return !!this.ownerReviewBinding(itemId,topicId,auth,true);
+    return !!this.ownerReviewObligation(itemId,topicId,auth);
+  }
+  readOwnerReviewHold(itemId:string,topicId:string,auth:TopicAuthority):{token:string;prompt:string}|undefined{
+    if(!auth.isOwner)return;
+    const obligation=this.ownerReviewObligation(itemId,topicId,auth);
+    if(!obligation)return;
+    const {item,row,receipt}=obligation;
+    const {fingerprint}=this.currentOwnerReviewFingerprint(itemId,topicId,auth,item.spec_revision);
+    return {token:hash(["withdraw",row.id,auth.scopeId,auth.principalId,auth.authorityVersion,auth.contextFingerprint,topicId,item.revision,item.spec_revision,fingerprint]),prompt:receipt.prompt};
+  }
+  ownerReviewWaiverId(itemId:string,topicId:string,auth:TopicAuthority):string|undefined{
+    if(!this.canReadWorkItemEvidence(itemId,topicId,auth))return;
+    const item=this.workRow(itemId,topicId,auth);
+    const waiver=this.row(`SELECT id FROM assistant_message_bindings WHERE scope_id=? AND item_id=?
+      AND principal_id=? AND authority_version=? AND context_fingerprint=? AND expected_spec_revision=?
+      AND intent='withdraw_owner_review' AND status='committed' ORDER BY rowid DESC LIMIT 1`,
+      auth.scopeId,itemId,auth.principalId,auth.authorityVersion,auth.contextFingerprint,item.spec_revision);
+    return waiver?.id;
+  }
+  waiveOwnerReview(input:{itemId:string;topicId:string;expectedRevision:number;expectedSpecRevision:number;token:string;auth:TopicAuthority;sourceKey:string;actionKey:string}):TopicWorkItem{
+    return this.transaction(()=>{
+      const item=this.workRow(input.itemId,input.topicId,input.auth);
+      assert(input.sourceKey.startsWith("desktop:")&&input.actionKey==="waive_review","仅原桌面主人明确处理可撤销人工验收要求。");
+      const replay=this.commitAction({scopeId:input.auth.scopeId,topicId:input.topicId,itemId:input.itemId,sourceKey:input.sourceKey,actionKey:input.actionKey,
+        intent:"withdraw_owner_review",targetRef:input.itemId,payload:{expectedRevision:input.expectedRevision,token:input.token},expectedSpecRevision:input.expectedSpecRevision,auth:input.auth});
+      if(replay.status==="committed")return this.mapWork(item);
+      const hold=this.readOwnerReviewHold(input.itemId,input.topicId,input.auth),request=this.ownerReviewObligation(input.itemId,input.topicId,input.auth);
+      assert(replay.status==="prepared"&&request&&hold?.token===input.token&&item.revision===input.expectedRevision&&item.spec_revision===input.expectedSpecRevision,"人工验收要求、权限或内容已变化。");
+      const now=stamp();
+      this.run(`UPDATE assistant_message_bindings SET receipt_json=json_set(receipt_json,'$.settled',json('true'),'$.resolution',json(?)),updated_at=?
+        WHERE id=?`,JSON.stringify({kind:"withdrawn",actionId:replay.id}),now,request.row.id);
+      this.run("UPDATE assistant_work_items SET revision=revision+1,updated_at=? WHERE id=?",now,item.id);
+      this.settleAction(replay.id,"committed",{requestId:request.row.id,withdrawn:true});
+      // Even when a prior automatic review was cancelled by the human hold,
+      // explicit waiver creates a new stable review obligation; no result is
+      // marked accepted here. A rework still awaiting execution stays open.
+      if(item.topic_business_state==="awaiting_review")
+        this.prepareMainReviewWake({itemId:item.id,topicId:input.topicId,specRevision:item.spec_revision,auth:input.auth,originalSourceKey:input.sourceKey});
+      return this.mapWork(this.workRow(item.id,input.topicId,input.auth));
+    });
   }
   requestOwnerReview(input:{itemId:string;topicId:string;expectedRevision:number;expectedSpecRevision:number;auth:TopicAuthority;
     prompt:string;sourceKey:string;actionKey:string;deferred?:{executionKey:string;actionId:string}}):{state:"requested"|"awaiting_native_final";prompt:string}{
@@ -2581,10 +2694,10 @@ export class MoriTopicStore {
       if(input.deferred){
         const d=this.row("SELECT * FROM assistant_message_bindings WHERE id=? AND scope_id=? AND topic_id=? AND item_id=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND expected_spec_revision=? AND intent='direct_completion' AND status='prepared'",
           input.deferred.actionId,input.auth.scopeId,input.topicId,input.itemId,input.auth.principalId,input.auth.authorityVersion,input.auth.contextFingerprint,item.spec_revision);
-        assert(d&&item.topic_business_state==="open"&&facts.length===1&&facts[0]?.executionKey===input.deferred.executionKey&&facts[0]?.state==="running","原生完成证据尚未准备好，不能请求人工验收。");
+        assert(d&&["open","changes_requested"].includes(item.topic_business_state)&&facts.length===1&&facts[0]?.executionKey===input.deferred.executionKey&&facts[0]?.state==="running","原生完成证据尚未准备好，不能请求人工验收。");
         receipt={prompt,deferred:input.deferred};
       }else{
-        assert(item.topic_business_state==="awaiting_review"&&facts.some(f=>f.state==="succeeded")&&facts.every(f=>["succeeded","cancelled"].includes(f.state)),
+        assert(item.topic_business_state==="awaiting_review"&&this.freshSuccessfulRework(item)&&facts.some(f=>f.state==="succeeded"&&f.receipt!=null)&&facts.every(f=>["succeeded","cancelled"].includes(f.state)&&(f.state!=="succeeded"||f.receipt!=null)),
           "原执行未真实完成，不能请求人工验收。");
         receipt={prompt,evidenceHash:canonicalHash(facts)};
       }
@@ -2605,7 +2718,7 @@ export class MoriTopicStore {
     return this.transaction(()=>{
       const item=this.workRow(input.itemId,input.topicId,input.auth);
       const request=this.ownerReviewBinding(input.itemId,input.topicId,input.auth);
-      assert(request?.ready&&request.token===input.token&&item.revision===input.expectedRevision&&item.spec_revision===input.expectedSpecRevision,
+      assert(input.auth.isOwner&&request?.ready&&request.token===input.token&&item.revision===input.expectedRevision&&item.spec_revision===input.expectedSpecRevision,
         "原人工验收请求、权限或结果已改变。");
       const evidence=this.readExecutionFacts(input.itemId,input.topicId,input.auth).filter(f=>f.specRevision===input.expectedSpecRevision&&!f.superseded&&f.state==="succeeded");
       return this.reviewWorkItem({...input,ownerConfirmationToken:input.token,state:"accepted",evidence:{humanReview:true,requestId:request.requestId,prompt:request.prompt,
@@ -2616,6 +2729,7 @@ export class MoriTopicStore {
     itemId: string;
     topicId: string;
     expectedSpecRevision: number;
+    expectedRevision?:number;
     state: "accepted" | "changes_requested" | "cancelled";
     evidence: unknown;
     auth: TopicAuthority;
@@ -2646,27 +2760,33 @@ export class MoriTopicStore {
       if (action?.status === "committed") return this.mapWork(r);
       assert(!action || action.status === "prepared", "验收动作未确认");
       assert(r.spec_revision === input.expectedSpecRevision, "验收的目标版本已过时");
+      assert(input.expectedRevision===undefined||r.revision===input.expectedRevision,"事项或验收证据已更新，请重新核对。");
+      assert(topicBusinessReviewAllowed(r.topic_business_state,input.state),
+        input.state==="accepted"&&r.topic_business_state==="open"?"最新目标并未完成执行，不能验收":
+        "当前业务状态不能进行此验收；已经关闭须原用户明确新目标，返工须新的实际执行证明。");
       assert(
         input.evidence !== undefined && input.evidence !== null && input.evidence !== "",
         "验收必须附带真实证据或返工理由",
       );
       const executions = this.rows(
-        "SELECT e.topic_execution_state,e.topic_spec_revision FROM assistant_executions e WHERE e.item_id=? AND NOT EXISTS(SELECT 1 FROM assistant_executions newer WHERE newer.topic_supersedes_execution_key=e.execution_key)",
+        "SELECT e.topic_execution_state,e.topic_spec_revision,e.topic_receipt_json FROM assistant_executions e WHERE e.item_id=? AND NOT EXISTS(SELECT 1 FROM assistant_executions newer WHERE newer.topic_supersedes_execution_key=e.execution_key)",
         input.itemId,
       );
       if (input.state === "accepted") {
-        const explicit=this.ownerReviewBinding(input.itemId,input.topicId,input.auth,true);
-        assert(!explicit||(explicit.ready&&input.ownerConfirmationToken===explicit.token),"明确的人工验收仍待原用户确认，请勿代为批准。");
+        const hold=this.ownerReviewObligation(input.itemId,input.topicId,input.auth);
+        const explicit=hold?this.ownerReviewBinding(input.itemId,input.topicId,input.auth,true):undefined;
+        assert(!hold||(explicit?.ready&&input.ownerConfirmationToken===explicit.token),"明确的人工验收仍待原用户确认，请勿代为批准。");
+        assert(this.freshSuccessfulRework(r),"返工后须新的实际执行尝试及成功证据，旧执行结果不能再次验收。");
         assert(
           executions.length > 0 &&
             executions.some(
-              (e) => e.topic_spec_revision === r.spec_revision && e.topic_execution_state === "succeeded",
+              (e) => e.topic_spec_revision === r.spec_revision && e.topic_execution_state === "succeeded" && e.topic_receipt_json!=null&&JSON.parse(e.topic_receipt_json)!=null,
             ) &&
             !executions.some(
               (e) =>
                 e.topic_spec_revision === r.spec_revision &&
-                e.topic_execution_state !== "succeeded" &&
-                e.topic_execution_state !== "cancelled",
+                (e.topic_execution_state !== "succeeded" && e.topic_execution_state !== "cancelled" ||
+                  e.topic_execution_state==="succeeded"&&(e.topic_receipt_json==null||JSON.parse(e.topic_receipt_json)==null)),
             ),
           "最新目标并未完成执行，不能验收",
         );
@@ -2683,17 +2803,22 @@ export class MoriTopicStore {
       }
       const now = stamp();
       this.run(
-        "UPDATE assistant_work_items SET topic_business_state=?,topic_review_evidence=?,status=?,completed_at=?,revision=revision+1,updated_at=? WHERE id=?",
+        "UPDATE assistant_work_items SET topic_business_state=?,topic_review_evidence=?,topic_rework_fence_json=?,status=?,completed_at=?,revision=revision+1,updated_at=? WHERE id=?",
         input.state,
         JSON.stringify(input.evidence),
+        input.state==="changes_requested"?JSON.stringify(this.reworkFence(input.itemId,r.spec_revision)):r.topic_rework_fence_json,
         input.state === "accepted" ? "done" : input.state === "cancelled" ? "cancelled" : "active",
         input.state === "changes_requested" ? null : now,
         now,
         input.itemId,
       );
-      this.run(`UPDATE assistant_message_bindings SET receipt_json=json_set(receipt_json,'$.settled',json('true')),updated_at=?
-        WHERE scope_id=? AND topic_id=? AND item_id=? AND expected_spec_revision=? AND intent='request_owner_review' AND status='committed'`,
-        now,input.auth.scopeId,input.topicId,input.itemId,r.spec_revision);
+      if(input.state!=="changes_requested"){
+        this.run(`UPDATE assistant_message_bindings SET receipt_json=json_set(receipt_json,'$.settled',json('true'),'$.resolution',json(?)),updated_at=?
+          WHERE scope_id=? AND item_id=? AND principal_id=? AND authority_version=? AND context_fingerprint=? AND expected_spec_revision=?
+          AND intent='request_owner_review' AND status='committed' AND json_extract(receipt_json,'$.resolution.kind') IS NULL`,
+          JSON.stringify({kind:input.state==="cancelled"?"cancelled":"confirmed",...(action?{actionId:action.id}:{})}),
+          now,input.auth.scopeId,input.itemId,input.auth.principalId,input.auth.authorityVersion,input.auth.contextFingerprint,r.spec_revision);
+      }
       if (action)
         this.settleAction(action.id, "committed", { state: input.state, specRevision: r.spec_revision });
       return this.mapWork(this.workRow(input.itemId, input.topicId, input.auth));

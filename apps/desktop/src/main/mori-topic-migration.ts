@@ -10,10 +10,12 @@ export const TOPIC_SCHEMA_VERSION = 1;
 export function backupBeforeTopicUpgrade(db: DatabaseSync, dbPath: string): string | undefined {
   const table = (name: string) =>
     Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+  let migration="pre-topic-v1";
   if (table("assistant_topic_schema")) {
     const current = db.prepare("SELECT version FROM assistant_topic_schema WHERE singleton=1").get()?.version;
     if (current !== TOPIC_SCHEMA_VERSION) throw new Error("话题数据库版本不受支持；停止打开以保留原数据。");
-    return;
+    if(!table("assistant_work_items")||db.prepare("PRAGMA table_info(assistant_work_items)").all().some(r=>r.name==="topic_rework_fence_json"))return;
+    migration="pre-topic-review-state";
   }
   if (!table("assistant_work_items")) return;
   const backupDir = path.join(path.dirname(dbPath), "topic-migration-backups");
@@ -23,7 +25,7 @@ export function backupBeforeTopicUpgrade(db: DatabaseSync, dbPath: string): stri
   const target = path.join(
     backupDir,
     path.basename(dbPath) +
-      ".pre-topic-v1." +
+      "."+migration+"." +
       new Date().toISOString().replaceAll(":", "-") +
       "." +
       randomUUID() +

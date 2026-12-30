@@ -199,7 +199,7 @@ function ApprovalContent({entry,snapshot,stale,busy,onSubmit,notice}:{
 }
 
 const topicActionLabels:Partial<Record<TopicActivityControl,string>>={
-  approve:"仅允许此次操作",reject:"拒绝此次操作",answer:"提交回答",review:"确认验收通过",append:"补充要求",
+  approve:"仅允许此次操作",reject:"拒绝此次操作",answer:"提交回答",review:"确认验收通过",waive_review:"交由助理验收",append:"补充要求",
   revise:"修订事项目标",recover:"核对后恢复",resume:"继续事项",stop:"停止当前工作",cancel_future:"取消后续跟进",move:"更正所属话题",
 };
 function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:string;row:TopicPending;busy:boolean;onBusyChange:(b:boolean)=>void}){
@@ -237,8 +237,8 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
   </div>;
   const item=data?.topics.find(t=>t.id===row.topicId)?.items.find(i=>i.id===row.itemId);
   const destinations=data?.topics.filter(t=>item?.moveTargets?.includes(t.id))??[];
-  const token=(i:TopicActivityItem,a:TopicActivityControl)=>a==="review"?i.ownerReview?.token:["approve","reject","answer"].includes(a)?i.decision?.token:undefined;
-  const gated=(a:TopicActivityControl)=>["approve","reject","answer","review"].includes(a);
+  const token=(i:TopicActivityItem,a:TopicActivityControl)=>a==="review"?i.ownerReview?.token:a==="waive_review"?i.ownerReviewHold?.token:["approve","reject","answer"].includes(a)?i.decision?.token:undefined;
+  const gated=(a:TopicActivityControl)=>["approve","reject","answer","review","waive_review"].includes(a);
   const available=(i:TopicActivityItem)=>i.actions.filter(a=>topicActionLabels[a]&&(a!=="move"||destinations.length>0)&&
     (!gated(a)||!!token(i,a)));
   const current=Boolean(item&&selection&&available(item).includes(selection.action)&&
@@ -269,6 +269,7 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
       {item.objective&&<p>{item.objective}</p>}{item.progress&&<p>{item.progress}</p>}
       {item.decision&&<section className="mori-pending-content"><h4>{item.decision.prompt}</h4>{item.decision.detail&&<pre>{item.decision.detail}</pre>}</section>}
       {item.ownerReview&&<section className="mori-pending-content"><h4>{ui("需要你验收的内容")}</h4><p>{item.ownerReview.prompt}</p></section>}
+      {item.ownerReviewHold&&!item.ownerReview&&<section className="mori-pending-content"><h4>{ui("人工验收要求仍有效")}</h4><p>{item.ownerReviewHold.prompt}</p><p>{ui("待新的实际结果后再请你验收。")}</p></section>}
       {item.stage==="review"&&<p className="mori-pending-notice">{ui("助理将核对执行结果，无需你处理。")}</p>}
       {item.nextFollowUpAt&&<p>{ui("下次跟进")} · {new Date(item.nextFollowUpAt).toLocaleString()}</p>}
       {item.result&&<section className="mori-pending-content"><h4>{ui("实际结果")}</h4><pre>{item.result}</pre></section>}
@@ -285,6 +286,7 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
           <option value="">{ui("选择同一对话中的话题")}</option>{destinations.map(t=><option key={t.id} value={t.id}>{natural(t.title,"话题")}</option>)}
         </SettingsSelect><small>{ui("只更正事项归属。原执行、历史和回复地址保持不变。")}</small></>}
         {selection.action==="stop"&&<small>{ui("只停止这次工作，不取消后续跟进。已发生的操作不能由停止撤销。")}</small>}
+        {selection.action==="waive_review"&&<small>{ui("仅撤销本版本的人工验收要求，之后由助理自行核对真实执行结果；此操作不表示已经验收通过。")}</small>}
         {selection.action==="cancel_future"&&<small>{ui("不再触发此事项的后续跟进。正在进行的工作不会因此停止。")}</small>}
         {selection.action==="recover"&&<small>{ui("请核对已经执行的操作；如果仍不确定，先不要恢复。")}</small>}
         {!current&&<p role="alert">{ui("事项已更新，请重新选择操作。")}</p>}

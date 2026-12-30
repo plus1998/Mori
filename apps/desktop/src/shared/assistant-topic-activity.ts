@@ -10,6 +10,7 @@ export const topicActivityControls = [
   "reject",
   "recover",
   "review",
+  "waive_review",
   "move",
   "cancel_future",
 ] as const;
@@ -45,6 +46,8 @@ export interface TopicActivityRuntimeFacts {
   decision?: { token: string; kind: "question" | "approval"; prompt: string; detail?: string };
   /** Explicit original owner handoff, never inferred from awaiting_review or native success. */
   ownerReview?:{token:string;prompt:string};
+  /** Original human obligation: current exact owner may explicitly waive it, even during rework. */
+  ownerReviewHold?:{token:string;prompt:string};
   progress?: string;
   result?: string;
   files?: string[];
@@ -162,7 +165,7 @@ export function validateTopicActivityCommand(value: unknown): TopicActivityComma
   )
     throw new Error("请选择另一个可见的话题。");
   if (
-    ["approve", "reject", "answer", "review"].includes(String(v.action)) &&
+    ["approve", "reject", "answer", "review", "waive_review"].includes(String(v.action)) &&
     (typeof v.decisionToken !== "string" || !v.decisionToken.trim() || v.decisionToken.length > 1024)
   )
     throw new Error("此问题或审批已改变，请查看最新内容。");
@@ -176,7 +179,7 @@ export function validateTopicActivityCommand(value: unknown): TopicActivityComma
     expectedSpecRevision: Number(v.expectedSpecRevision),
     ...(typeof v.text === "string" ? { text: v.text } : {}),
     ...(v.action === "move" ? { targetTopicId: v.targetTopicId as string } : {}),
-    ...(["approve", "reject", "answer", "review"].includes(String(v.action))
+    ...(["approve", "reject", "answer", "review", "waive_review"].includes(String(v.action))
       ? { decisionToken: v.decisionToken as string }
       : {}),
   };
