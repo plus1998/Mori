@@ -647,3 +647,28 @@ describe("persistent Topic catalog", () => {
     expect(s.bindSession({ topicId: t.id, threadId: "fresh-native", auth: fresh }).generation).toBe(2);
   });
 });
+
+
+test("direct Main execution binding is durable across reopen and an uncertain old run cannot be replaced or accepted",()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"direct-start-ledger-"));
+  const file=path.join(dir,"operator.sqlite");
+  let db=new DatabaseSync(file),f=fixture(db);
+  try{
+    const {sc,auth}=f.scope();
+    const topic=f.s.createTopic({scopeId:sc.id,title:"直接调查",auth});
+    const item=f.o.createTopicWorkItem({topicId:topic.id,title:"核查",objective:"调查实际情况",sourceKey:"source",actionKey:"item",auth});
+    const start={itemId:item.id,topicId:topic.id,specRevision:item.specRevision,auth,threadId:"main-thread",runId:"body-run",
+      sourceKey:"source",actionKey:"direct-begin"};
+    const begun=f.s.beginDirectWork(start);
+    expect(f.s.readExecutionFacts(item.id,topic.id,auth)).toMatchObject([{executionKey:begun.executionKey,state:"running"}]);
+    f.o.close();
+    db=new DatabaseSync(file);f=fixture(db);
+    expect(f.s.pendingDirectWorkStarts()).toEqual([start]);
+    expect(()=>f.s.beginDirectWork({...start,runId:"unrelated-restart"})).toThrow("另一原生回合");
+    f.s.finishUncompletedDirectWork(start,"interrupted","未获得原生执行完成证明");
+    expect(f.s.pendingDirectWorkStarts()).toHaveLength(0);
+    expect(f.s.readExecutionFacts(item.id,topic.id,auth)).toMatchObject([{state:"interrupted"}]);
+    expect(()=>f.s.reviewWorkItem({itemId:item.id,topicId:topic.id,expectedSpecRevision:item.specRevision,state:"accepted",evidence:"伪造",auth})).toThrow("未完成");
+    expect(()=>f.s.beginDirectWork({...start,runId:"new-attempt",sourceKey:"other",actionKey:"other"})).toThrow("已有执行");
+  }finally{f.o.close();fs.rmSync(dir,{recursive:true,force:true});}
+});

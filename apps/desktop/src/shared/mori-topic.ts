@@ -172,6 +172,14 @@ export interface TopicShareApproval {
 
 /** Durable direct-work intent, bound to the actual native Main run before
  * that run's final result is available. It never authorizes a retry. */
+export interface TopicDirectWorkStart {
+  itemId:string;topicId:string;specRevision:number;auth:TopicAuthority;
+  threadId:string;runId:string;sourceKey:string;actionKey:string;
+}
+export function topicDirectExecutionKey(itemId:string,runId:string,specRevision:number):string {
+  return "direct:"+itemId+":"+runId+(specRevision===1?"":":r"+specRevision);
+}
+
 export interface TopicDirectWorkIntent {
   actionId: string;
   itemId: string;

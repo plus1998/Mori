@@ -387,10 +387,67 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      text='我找到了两项名称相同但目标不同的部署：'+same.flatMap(x=>x.items.map(i=>i.objective)).join('；')+'。你指的是哪一个？';complete();
    })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.startsWith('fixture-bash-tracked:')){
+   (async()=>{
+     const request=JSON.parse(text.slice('fixture-bash-tracked:'.length).split('\\n')[0]);
+     await callMcp(tasks,'mori_topic_begin_direct',request.binding,false,true);
+     await callMcp(tasks,'mori_run_project_bash',request.args);
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
+  else if(text.startsWith('fixture-direct-')){
+   (async()=>{
+     const mode=text.split('\\n')[0].split(' ')[0];
+     const invoke=async(name,args)=>callMcp(tasks,name,args,false,true);
+     const denied=async(name,args)=>{try{await invoke(name,args);throw new Error('fixture expected tool guard rejection');}catch(error){if(!String(error).includes('操作未执行')&&!String(error).includes('目标版本')&&!String(error).includes('授权')&&!String(error).includes('完成意图')&&!String(error).includes('未完成'))throw error;}};
+     await invoke('mori_topic_catalog',{query:'签到调查'});const c2=await invoke('mori_topic_catalog',{});
+     if(mode==='fixture-direct-light'){
+       await invoke('mori_run_project_bash',{command:'pwd',actionKey:'single-light'});
+       text='已读取工作区路径。';complete();return;
+     }
+     if(mode==='fixture-direct-unbound'){
+       await invoke('mori_run_project_bash',{command:'pwd',actionKey:'initial-light'});
+       await denied('mori_run_project_bash',{command:'pwd',actionKey:'second-light'});
+       await denied('mori_run_project_bash',{command:'printf BAD > guard-proof.txt',actionKey:'untracked-write'});
+       text='两项额外操作未执行，需要先确认工作事项。';complete();return;
+     }
+     let topic,item;
+     if(mode==='fixture-direct-followup'){
+       const prior=c2.find(row=>row.topic.title==='签到调查');
+       if(!prior||prior.items.length!==1)throw new Error('missing original item');
+       topic=await invoke('mori_topic_select',{topicId:prior.topic.id,actionKey:'select-existing'});
+       item=await invoke('mori_topic_revise_item',{topicId:topic.id,itemId:prior.items[0].id,objective:prior.items[0].objective+'；补充核对',expectedSpecRevision:prior.items[0].specRevision,actionKey:'revise-original'});
+     } else {
+       topic=await invoke('mori_topic_select',{title:'签到调查',actionKey:'new-topic'});
+       item=await invoke('mori_topic_create_item',{topicId:topic.id,title:'核对签到流程',objective:'调查并交付核对结果',actionKey:'new-item'});
+     }
+     await invoke('mori_topic_begin_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,actionKey:'direct-start'});
+     if(mode==='fixture-direct-revoke'){
+       require('node:fs').writeFileSync(${JSON.stringify(path.join(root,"direct-guard-started"))},"ok");
+       while(!require('node:fs').existsSync(${JSON.stringify(path.join(root,"direct-guard-release"))}))await new Promise(r=>setTimeout(r,5));
+       await denied('mori_run_project_bash',{command:'printf BAD > guard-proof.txt',actionKey:'revoked-write'});
+       text='授权已变化，未执行。';complete();return;
+     }
+     await invoke('mori_run_project_bash',{command:mode==='fixture-direct-followup'?'printf B >> guard-proof.txt':'printf A >> guard-proof.txt',actionKey:'real-write'});
+     await invoke('mori_run_project_bash',{command:'cat guard-proof.txt',actionKey:'actual-readback'});
+     if(mode==='fixture-direct-no-review'){
+       text='已经执行部分操作，仍需完成验收。';complete();return;
+     }
+     await invoke('mori_topic_complete_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,evidence:'真实文件写入和读回通过',actionKey:'direct-complete'});
+     if(mode==='fixture-direct-await-review'){text='已有直接工作结果，仍待正式验收。';complete();return;}
+     if(mode==='fixture-direct-after-complete'){
+       await denied('mori_run_project_bash',{command:'printf BAD >> guard-proof.txt',actionKey:'late-after-completion'});
+       await denied('mori_topic_review',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,decision:'accepted',evidence:'不应通过',actionKey:'late-review'});
+       text='原完成意图已失效，仍待核对。';complete();return;
+     }
+     await invoke('mori_topic_review',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,decision:'accepted',evidence:'读回结果符合本轮目标',actionKey:'direct-review'});
+     text='核对完成，已交付实际结果。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
   else if(text.startsWith('记录直接完成的检查')){
    (async()=>{
      const topic=await callMcp(tasks,'mori_topic_select',{title:'直接检查',actionKey:'direct-topic'},false,true);
      const item=await callMcp(tasks,'mori_topic_create_item',{topicId:topic.id,title:'直接核对',objective:'确认当前问题',actionKey:'direct-item'},false,true);
+     await callMcp(tasks,'mori_topic_begin_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,actionKey:'direct-start'},false,true);
      await callMcp(tasks,'mori_topic_complete_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,evidence:'已在本体核对并给出实际答复',actionKey:'direct-receipt'},false,true);
      await callMcp(tasks,'mori_topic_review',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,decision:'accepted',evidence:'确认结果与请求一致',actionKey:'direct-review'},false,true);
      text='直接核对已经完成，实际结果已给出。';complete();
@@ -399,7 +456,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   else if(text.includes('[飞书回复待完成]')){
    (async()=>{
      const target=JSON.parse(text.trim().split('\\n').at(-1));
-     await callMcp(tasks,'mori_im_send_message',{...target,text:'已处理当前请求并核对结果。'},false,true);
+     await callMcp(tasks,'mori_im_send_message',{...target,text:text.includes('[本体执行护栏]')?'额外调查未执行，需要先确认原事项。':'已处理当前请求并核对结果。'},false,true);
      text='已把结果回复原话题。';complete();
    })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
@@ -5325,9 +5382,16 @@ test("v3 project Bus uses existing native thread:start, queues conflicting direc
     expect(firstFacts).toHaveLength(1);
     // Run the actual assistant MCP Bash tool, not a synthetic ledger alone.
     const resourceKey="mori-project:"+project;
+    const shellItems=new Map<string,ReturnType<typeof operator.createTopicWorkItem>>();
     const bash=async(id:string,sourceKey:string,command:string,actionKey:string)=>{
       const args={projectPath:project,command,actionKey};
-      await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_run_project_bash",args}),"feishu",id,[],{targetThreadId:thread,topicAuthority:auth,topicId:topic.id,sourceKey});
+      let shellItem=shellItems.get(sourceKey);
+      if(!shellItem){shellItem=operator.createTopicWorkItem({topicId:topic.id,title:"本体命令核对",objective:"执行并核对原命令效果",sourceKey,actionKey:"direct-shell-item",auth});
+        shellItems.set(sourceKey,shellItem);}
+      else operator.topics.reviewWorkItem({itemId:shellItem.id,topicId:topic.id,expectedSpecRevision:shellItem.specRevision,state:"changes_requested",
+        evidence:"原本体回合未提交完成，需要核实同一原命令回执，不重复副作用",auth,sourceKey,actionKey:"review-shell-retry"});
+      const binding={topicId:topic.id,itemId:shellItem.id,expectedSpecRevision:shellItem.specRevision,actionKey:"begin-"+id};
+      await f.service.send("fixture-bash-tracked:"+JSON.stringify({binding,args}),"feishu",id,[],{targetThreadId:thread,topicAuthority:auth,topicId:topic.id,sourceKey});
       const rows=(await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8")).trim().split("\n").map(x=>JSON.parse(x));
       return JSON.parse(rows.filter(x=>x.name==="mori_run_project_bash").at(-1).result.content[0].text);
     };
@@ -6310,3 +6374,135 @@ test("a message arriving while the conversation route commits waits for the new 
     expect((await f.service.snapshot()).settings).toMatchObject({model:"new-route",reasoningEffort:"max"});
   } finally { resume(); await f.service.close(); f.db.close(); }
 });
+
+
+async function directTopicDecisionFixture(){
+  const f=await fixture({assistantKind:"work"});
+  const operator=new OperatorStore(":memory:",{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
+  const {MoriAssistantInbox}=await import("../src/main/mori-assistant-inbox");
+  const {SessionMessageStore}=await import("../src/main/session-message-store");
+  const {SessionMessageBus}=await import("../src/main/session-message-bus");
+  const bus=new SessionMessageBus(new SessionMessageStore(f.db),{listThreads:()=>[],getThread:()=>undefined,getThreadLiveState:()=>({busy:false,awaitingUser:false}),
+    spawnThread:async()=>{throw Error("unexpected project spawn");},deliverToThread:async()=>{throw Error("unexpected project delivery");},notifyChanged:()=>{}});
+  f.service.topicStore=operator.topics;f.service.inbox=new MoriAssistantInbox(f.db);
+  f.service.createTopicWorkItem=input=>operator.createTopicWorkItem(input);
+  f.service.verifyTopicAuthority=()=>true;f.service.attachSessionBus(bus);
+  const threadId=await f.service["resolveTraySendTarget"](undefined,"直接工作测试");
+  await f.service.selectSession(threadId);
+  const auth=f.service.resolveDesktopTopicAuthorityForMigration(threadId)!;
+  const send=(text:string,commandId:string)=>f.service.send(text,"desktop",commandId,[],{topicAuthority:auth,targetThreadId:threadId,sourceKey:commandId});
+  return {...f,operator,bus,auth,threadId,send,close:async()=>{await f.service.close();bus.dispose();operator.close();f.db.close();}};
+}
+
+test("v3 Main direct tracked work: semantic session choice, actual bounded investigation, original revision and explicit review",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    const items=()=>f.operator.topics.catalog(f.auth.scopeId,f.auth);
+    const v2=f.conversations.conversationV2();
+    await f.send("普通闲聊","plain");
+    expect(items()).toHaveLength(0);
+    await f.send("fixture-direct-light","light");
+    expect(items()).toHaveLength(0);
+    expect(v2.toolsPage(f.threadId,"mori-run-light").tools.filter(x=>x.name==="mori_run_project_bash")[0]?.status).toBe("completed");
+    await f.send("fixture-direct-unbound","unbound");
+    expect(items()).toHaveLength(0);
+    const probes=v2.toolsPage(f.threadId,"mori-run-unbound").tools;
+    expect(probes.filter(x=>x.name==="mori_topic_catalog")).toHaveLength(2);
+    expect(probes.filter(x=>x.name==="mori_run_project_bash").map(x=>x.status)).toEqual(["completed","failed","failed"]);
+    const proof=path.join(f.service.workspacePath,"guard-proof.txt");
+    await expect(fs.stat(proof)).rejects.toThrow();
+    await f.send("fixture-direct-new","actual");
+    const first=items()[0]!,item=first.items[0]!;
+    expect(items()).toHaveLength(1);expect(first.items).toHaveLength(1);
+    expect(item).toMatchObject({specRevision:1,businessState:"accepted"});
+    expect(await fs.readFile(proof,"utf8")).toBe("A");
+    expect(f.operator.topics.readExecutionFacts(item.id,first.topic.id,f.auth)).toMatchObject([{state:"succeeded",specRevision:1}]);
+    expect(f.db.prepare("SELECT DISTINCT subjectId FROM (SELECT json_extract(lease_json,'$.subjectId') subjectId FROM session_execution_claims)").all().map(x=>x.subjectId)).toContain(item.id);
+    await f.send("fixture-direct-followup","addition");
+    const latest=items()[0]!,continued=latest.items[0]!;
+    expect(items()).toHaveLength(1);expect(latest.items).toHaveLength(1);
+    expect(latest.topic.id).toBe(first.topic.id);expect(continued.id).toBe(item.id);
+    expect(continued).toMatchObject({specRevision:2,businessState:"accepted"});
+    expect(await fs.readFile(proof,"utf8")).toBe("AB");
+    expect(f.operator.topics.readExecutionFacts(item.id,first.topic.id,f.auth).map(f=>[f.specRevision,f.state])).toEqual([[1,"succeeded"],[2,"succeeded"]]);
+  }finally{await f.close();}
+},30000);
+
+test("v3 Main incomplete direct work remains tracked and cannot be accepted without actual completion",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    await f.send("fixture-direct-no-review","unreviewed");
+    const result=f.operator.topics.catalog(f.auth.scopeId,f.auth)[0]!,item=result.items[0]!;
+    expect(item.businessState).not.toBe("accepted");
+    expect(f.operator.topics.readExecutionFacts(item.id,result.topic.id,f.auth)).toMatchObject([{state:"failed"}]);
+    expect(()=>f.operator.topics.reviewWorkItem({itemId:item.id,topicId:result.topic.id,expectedSpecRevision:item.specRevision,state:"accepted",
+      evidence:"invalid premature review",auth:f.auth})).toThrow("未完成");
+  }finally{await f.close();}
+},15000);
+
+
+test("v3 Main direct guard isolates concurrent scopes, rechecks revoked authority and preserves the exact Feishu failure reply route",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    const external=async(chatId:string)=>{
+      const channelId="feishu:fixture",threadId=await f.service.resolveOrCreateImSession(channelId+"::"+chatId,chatId,"feishu");
+      const scope=f.operator.topics.resolveScope({platform:"feishu",channelId,chatId,threadKey:chatId,chatType:"group",principalId:"owner",authorityVersion:"grant"});
+      const auth={scopeId:scope.id,principalId:"owner",authorityVersion:"grant",contextFingerprint:"context:"+chatId,isOwner:true};
+      return {channelId,chatId,threadId,auth};
+    };
+    const a=await external("A"),b=await external("B");
+    const outbound:Array<{args:Record<string,unknown>;auth:unknown}>=[];
+    f.service.onImToolCall=async(name,args,_meta,auth)=>{
+      expect(name).toBe("mori_im_send_message");outbound.push({args,auth});return {sent:true,messageId:"synthetic-reply",...args};
+    };
+    const source=(x:typeof a,id:string,required:boolean)=>({topicAuthority:x.auth,targetThreadId:x.threadId,sourceKey:id,
+      imMeta:{channelId:x.channelId,chatId:x.chatId,chatType:"group" as const,platform:"feishu" as const,senderIsOwner:true,
+        senderPlatformId:"ou_owner",platformMessageId:id,inThread:true,requireFeishuReply:required}});
+    const running=f.service.send("fixture-direct-revoke","feishu","om-a",[],source(a,"om-a",false));
+    void running.catch(()=>{});
+    const started=path.join(f.root,"direct-guard-started"),release=path.join(f.root,"direct-guard-release");
+    for(let i=0;i<500;i++){if(await fs.stat(started).catch(()=>undefined))break;await Bun.sleep(10);}
+    expect(await fs.stat(started)).toBeDefined();
+    const work=f.operator.topics.catalog(a.auth.scopeId,a.auth);
+    expect(work).toHaveLength(1);
+    expect(f.operator.topics.readExecutionFacts(work[0]!.items[0]!.id,work[0]!.topic.id,a.auth)).toMatchObject([{state:"running"}]);
+    await f.service.send("fixture-direct-unbound","feishu","om-b",[],source(b,"om-b",true));
+    expect(f.operator.topics.catalog(b.auth.scopeId,b.auth)).toHaveLength(0);
+    expect(outbound).toHaveLength(1);
+    expect(outbound[0]?.args).toMatchObject({channelId:b.channelId,chatId:b.chatId,replyToMessageId:"om-b",replyInThread:true,text:"额外调查未执行，需要先确认原事项。"});
+    expect(outbound[0]?.auth).toEqual(b.auth);
+    f.service.verifyTopicAuthority=auth=>auth.scopeId!==a.auth.scopeId;
+    await fs.writeFile(release,"ok");
+    await Promise.allSettled([running]);
+    await expect(fs.stat(path.join(f.service.workspacePath,"guard-proof.txt"))).rejects.toThrow();
+    const current=f.operator.topics.catalog(a.auth.scopeId,a.auth)[0]!.items[0]!;
+    expect(current.businessState).not.toBe("accepted");
+    expect(f.operator.topics.readExecutionFacts(current.id,current.topicId,a.auth).every(e=>e.state!=="succeeded")).toBe(true);
+  }finally{await f.close();}
+},30000);
+
+
+test("v3 Main completed direct execution remains awaiting_review until explicit business review",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    await f.send("fixture-direct-await-review","await-review");
+    const result=f.operator.topics.catalog(f.auth.scopeId,f.auth)[0]!,item=result.items[0]!;
+    expect(item.businessState).toBe("awaiting_review");
+    expect(f.operator.topics.readExecutionFacts(item.id,result.topic.id,f.auth)).toMatchObject([{state:"succeeded"}]);
+    expect(f.operator.topics.reviewWorkItem({itemId:item.id,topicId:result.topic.id,expectedSpecRevision:item.specRevision,state:"accepted",
+      evidence:"核对了已持久化的真实执行",auth:f.auth}).businessState).toBe("accepted");
+  }finally{await f.close();}
+},15000);
+
+
+test("v3 Main late substantive call invalidates persisted direct completion instead of recovering false acceptance",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    await f.send("fixture-direct-after-complete","contradiction");
+    const result=f.operator.topics.catalog(f.auth.scopeId,f.auth)[0]!,item=result.items[0]!;
+    expect(item.businessState).not.toBe("accepted");
+    expect(f.operator.topics.pendingDirectWork()).toHaveLength(0);
+    expect(f.operator.topics.readExecutionFacts(item.id,result.topic.id,f.auth).every(x=>x.state!=="succeeded")).toBe(true);
+    expect(await fs.readFile(path.join(f.service.workspacePath,"guard-proof.txt"),"utf8")).toBe("A");
+  }finally{await f.close();}
+},15000);

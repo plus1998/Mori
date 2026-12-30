@@ -20,8 +20,11 @@ import type {
   TopicShareGrant,
   TopicShareApproval,
   TopicDirectWorkIntent,
+  TopicDirectWorkStart,
   DesktopRevisionDelivery,
 } from "../shared/mori-topic";
+
+import { topicDirectExecutionKey } from "../shared/mori-topic";
 
 import type { WorkExecution } from "../shared/work-automation";
 
@@ -1805,6 +1808,60 @@ export class MoriTopicStore {
   }
   /** Durable before the native result. Replaying a logical direct effect must
    * never silently bind it to another physical run or change its review. */
+  /** The body itself is an executor. Before substantive tool work, persist the
+   * exact authorized item, revision and native run, not a predicted result. */
+  beginDirectWork(input:TopicDirectWorkStart):{executionKey:string;state:"running"} {
+    return this.transaction(()=>{
+      const item=this.getCurrentWorkItem(input.itemId,input.auth);
+      assert(item&&item.topicId===input.topicId&&item.specRevision===input.specRevision,"原事项或目标版本已改变");
+      assert(input.runId&&input.threadId&&input.sourceKey&&input.actionKey,"缺少直接工作原生绑定");
+      const executionKey=topicDirectExecutionKey(item.id,input.runId,item.specRevision);
+      const a=this.commitAction({sourceKey:input.sourceKey,actionKey:input.actionKey,scopeId:input.auth.scopeId,topicId:item.topicId,
+        itemId:item.id,targetRef:item.id,intent:"direct_begin",payload:{itemId:item.id},expectedSpecRevision:item.specRevision,auth:input.auth});
+      if(a.status==="committed"){
+        const row=this.row("SELECT prepared_context_json FROM assistant_message_bindings WHERE id=?",a.id);
+        const prior=row?.prepared_context_json?JSON.parse(row.prepared_context_json) as TopicDirectWorkStart:undefined;
+        assert(prior?.threadId===input.threadId&&prior.runId===input.runId,"原直接工作已经绑定另一原生回合，请核对原结果");
+        const fact=this.readExecutionFacts(item.id,item.topicId,input.auth).find(f=>f.executionKey===executionKey);
+        assert(fact?.state==="running","原直接工作已结束或待核对，不得重新启动");
+        return {executionKey,state:"running"};
+      }
+      assert(a.status==="prepared","原直接工作动作待核对");
+      assert(["open","changes_requested"].includes(item.businessState),"当前事项已待验收或关闭；有新要求先修订原事项");
+      const prior=this.readExecutionFacts(item.id,item.topicId,input.auth)
+        .filter(f=>!f.superseded&&f.specRevision===item.specRevision&&f.executionKey!==executionKey);
+      // Do not let a Main direct run replace unresolved native workers or
+      // accidentally repeat an already-executed unchanged goal.
+      assert(!prior.length || item.businessState==="changes_requested"&&prior.every(f=>
+        f.executionKey.startsWith("direct:"+item.id+":")&&["failed","cancelled","succeeded"].includes(f.state)),
+        "当前版本已有执行，先检查原执行、真实返工或修订，不得重复执行");
+      this.registerExecution({executionKey,itemId:item.id,topicId:item.topicId,specRevision:item.specRevision,
+        attempt:input.runId,auth:input.auth,execution:{key:executionKey,status:"running",threadId:input.threadId,sourceThreadId:input.threadId}});
+      this.recordExecution({executionKey,itemId:item.id,topicId:item.topicId,specRevision:item.specRevision,
+        attempt:input.runId,state:"running",auth:input.auth});
+      this.run("UPDATE assistant_message_bindings SET prepared_context_json=? WHERE id=?",JSON.stringify(input),a.id);
+      this.settleAction(a.id,"committed",{executionKey,threadId:input.threadId,runId:input.runId,state:"running"});
+      return {executionKey,state:"running"};
+    });
+  }
+
+  pendingDirectWorkStarts():TopicDirectWorkStart[]{
+    return this.rows(`SELECT a.prepared_context_json FROM assistant_message_bindings a JOIN assistant_executions e
+      ON e.execution_key=json_extract(a.receipt_json,'$.executionKey') WHERE a.intent='direct_begin' AND a.status='committed'
+      AND a.prepared_context_json IS NOT NULL AND e.topic_execution_state IN ('queued','running')`)
+      .map(r=>JSON.parse(r.prepared_context_json));
+  }
+
+  finishUncompletedDirectWork(input:TopicDirectWorkStart,state:"failed"|"interrupted"|"unknown",reason:string):void{
+    const executionKey=topicDirectExecutionKey(input.itemId,input.runId,input.specRevision);
+    const current=this.getCurrentWorkItem(input.itemId,input.auth);
+    if(!current||current.topicId!==input.topicId)return;
+    const fact=this.readExecutionFacts(input.itemId,input.topicId,input.auth).find(f=>f.executionKey===executionKey);
+    if(!fact||!["queued","running"].includes(fact.state))return;
+    this.recordExecution({executionKey,itemId:input.itemId,topicId:input.topicId,specRevision:input.specRevision,
+      attempt:input.runId,state,auth:input.auth,receipt:{threadId:input.threadId,runId:input.runId,reason}});
+  }
+
   prepareDirectWork(input: TopicDirectWorkIntent): void {
     return this.transaction(() => {
       assert(this.isActionAuthorized(input.actionId, input.auth), "直接工作授权或目标版本变更");
@@ -1887,7 +1944,7 @@ export class MoriTopicStore {
       );
       const current = this.getCurrentWorkItem(direct.itemId, auth);
       assert(current && current.specRevision === direct.specRevision, "直接工作目标已变更");
-      const key = "direct:" + current.id + ":" + direct.runId;
+      const key = topicDirectExecutionKey(current.id,direct.runId,direct.specRevision);
       const executed = { ...proof, evidence: direct.evidence };
       this.registerExecution({
         executionKey: key,
