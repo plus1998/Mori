@@ -6,7 +6,7 @@ import type { MoriAssistantImMessageMeta,MoriScheduledDelivery } from "../shared
 import { randomUUID, createHash } from "node:crypto";
 import { inboxKey } from "./mori-assistant-inbox";
 import { MoriTopicShareHost, type TopicShareCandidateView } from "./mori-topic-share-host";
-import { classifyJevAttention, classifyJevMessage, JEV_ATTENTION_INITIAL_TIMEOUT_MS, JEV_ATTENTION_RETRY_TIMEOUT_MS, type JevSignal, type JevAttentionSignal, type JevUnavailable } from "./mori-jev-classifier";
+import { classifyJevAttention, classifyJevMessage, boundJevAttentionText, JEV_ATTENTION_MAX_CHARS, JEV_ATTENTION_INITIAL_TIMEOUT_MS, JEV_ATTENTION_RETRY_TIMEOUT_MS, type JevSignal, type JevAttentionSignal, type JevUnavailable } from "./mori-jev-classifier";
 import type { TopicAuthority,TopicShareGrant,TopicRecord,TopicReplySubscription } from "../shared/mori-topic";
 import path from "node:path";
 import { matchSubtaskCommand } from "../shared/assistant-subtask";
@@ -5220,7 +5220,7 @@ export class OperatorHost {
    * grant are required; raw quotedText, other people, private topics, tools,
    * paths and attachment content are deliberately not supplied. */
   private ambientContext(batch:MessageBatchRecord,message:NormalizedInboundMessage,auth:TopicAuthority): {
-    text:string; anchor:"none"|"own_quote"|"recent_reply"|"older_reply"|"recent_pending"; sources:string[]; sentRefs:string[];
+    text:string; anchor:"none"|"own_quote"|"recent_reply"|"older_reply"|"recent_pending"; sources:string[]; sentRefs:string[]; truncated?:boolean;
   } {
     const before=Date.parse(batch.createdAt);
     // Sparse groups continue conversations after a lunch break or a work
@@ -5232,6 +5232,7 @@ export class OperatorHost {
       .filter((id):id is string=>typeof id==="string"&&!!id&&id!==message.platformMessageId));
     const seen=new Set<string>();
     const lines:string[]=[];
+    const latestLines:string[]=[];
     const sentRefs:string[]=[];
     let anchor:"none"|"own_quote"|"recent_reply"|"older_reply"|"recent_pending"="none";
     const safe=(event:InboundEventRecord|undefined) => {
@@ -5250,16 +5251,16 @@ export class OperatorHost {
         receipt.authorityVersion!==auth.authorityVersion)return;
       return {event,receipt};
     };
-    const push=(event:InboundEventRecord,label:string) => {
+    const push=(event:InboundEventRecord,label:string,latest=false) => {
       if(seen.has(event.id))return;
       seen.add(event.id);
-      const text=event.textContent.trim().slice(0,280)|| (event.attachments.length?"[含附件]":"[无文字]");
+      const text=(latest?event.textContent.trim():event.textContent.trim().slice(0,280))|| (event.attachments.length?"[含附件]":"[无文字]");
       const age=Math.max(0,Math.round((before-Date.parse(event.receivedAt))/60000));
-      lines.push(label+"（约"+age+"分钟前）："+text);
+      (latest?latestLines:lines).push(label+"（约"+age+"分钟前）："+text);
     };
     for(const id of ids) {
       const quoted=safe(this.store.workGroupReplySource(batch.channelId,this.assistantId,batch.chatId,id));
-      if(quoted){push(quoted.event,"同一发件人刚才被引用的消息"); anchor="own_quote";}
+      if(quoted){push(quoted.event,"同一发件人刚才被引用的消息",true); anchor="own_quote";}
     }
     // A sent non-recalled reply linked to the same authorised requester is
     // a stronger continuation signal than simply being the latest group talk.
@@ -5270,11 +5271,17 @@ export class OperatorHost {
       const source=safe(this.store.workGroupReplySource(batch.channelId,this.assistantId,batch.chatId,out.replyToMessageId));
       if(!source)continue;
       if(anchor==="none")anchor=Date.parse(out.createdAt)>=liveCutoff?"recent_reply":"older_reply";
-      push(source.event,"同一发件人已处理的消息");
+      push(source.event,"同一发件人已处理的消息",sentRefs.length===0);
       sentRefs.push(out.platformMessageId);
       const age=Math.max(0,Math.round((before-Date.parse(out.createdAt))/60000));
-      lines.push("本助理在原群已送达的回复（约"+age+"分钟前）："+
-        (out.msgType==="text"?out.contentPreview.slice(0,280):"[已回复附件]"));
+      // Long replies often end with a question or explicit options. The audit
+      // preview is only the first 1200 characters; recover the exact sent
+      // transport text after the source/authority checks above. Prioritize the
+      // newest exchange and preserve its ending within the bounded context.
+      const sentText=out.msgType==="text"?(this.store.workGroupSentText(out)??out.contentPreview):"[已回复附件]";
+      const latest=sentRefs.length===1;
+      (latest?latestLines:lines).push("本助理在原群已送达的回复（约"+age+"分钟前）："+
+        (latest?sentText:boundJevAttentionText(sentText,320)));
       if(sentRefs.length>=3)break;
     }
     if(!ids.size) {
@@ -5296,7 +5303,14 @@ export class OperatorHost {
     // If the person explicitly quoted another message unrelated to Shell,
     // older routine group replies must not by themselves become an anchor.
     if(ids.size&&anchor!=="own_quote")return {text:"",anchor:"none",sources:[],sentRefs:[]};
-    return {text:lines.join("\n").slice(0,2000),anchor,sources:[...seen],sentRefs};
+    const newest=latestLines.join("\n");
+    // Reserve room for the verified assistant identity in the classifier.
+    const budget=JEV_ATTENTION_MAX_CHARS-512;
+    const recent=boundJevAttentionText(newest,budget);
+    const olderBudget=Math.max(0,Math.min(2000,budget-recent.length-1));
+    const older=lines.join("\n").slice(0,olderBudget);
+    return {text:[recent,older].filter(Boolean).join("\n"),anchor,sources:[...seen],sentRefs,
+      ...(newest.length>budget?{truncated:true}:{})};
   }
 
   private async executeReadyBatch(
@@ -5392,7 +5406,7 @@ export class OperatorHost {
       const classificationContext=[
         ...(identity?[JSON.stringify({助理:identity.name.slice(0,80),职责:identity.roleTitle.slice(0,80)})]:[]),
         context.text,
-      ].filter(Boolean).join("\n").slice(0,2200);
+      ].filter(Boolean).join("\n");
       // For a verified owner, matching the old attention boundary means that
       // only a confident IGNORE is quiet. All other classified ambiguous
       // messages are judged by Main *without* obligatory acknowledgement/send.
@@ -5427,7 +5441,8 @@ export class OperatorHost {
         if(!current()){skipAmbient("ambient_pending","authority_or_recall");return;}
         if(!contextCurrent()){skipAmbient("ambient_pending","context_recalled");return;}
       }
-      const detail={anchor:context.anchor,attempts:samples,gateLatencyMs:Date.now()-gateStarted};
+      const detail={anchor:context.anchor,attempts:samples,gateLatencyMs:Date.now()-gateStarted,
+        ...(context.truncated||batch.combinedText.length>JEV_ATTENTION_MAX_CHARS?{attentionInputTruncated:true}:{})};
       const reason=positive(signal)?"classified_related":
         negative(signal)?(signal.status==="classified"&&signal.risk>=0.9?"classified_risk":"classified_unrelated"):
         candidate(signal)?"owner_discretionary_context":

@@ -823,6 +823,9 @@ describe("OperatorHost", () => {
     let adapter!:FakeFeishuAdapter;
     const seen:Array<{message:string;context:string}>=[], runs:Array<{source:string;review:boolean;context:string}>=[];
     const signals=new Map<string,Array<number|"error"|"timeout"|"delayed"|"slow-response">>();
+    // The real reported choices were beyond both 280-character JEV and
+    // 1200-character audit bounds. Require the exact full sent text.
+    const longChoiceReply="合成的队列架构说明："+"分析调度与工作者的关系。".repeat(155)+"\n方案 A 保留现有账本。方案 B 拆为独立队列。你倾向按方案 A 还是方案 B？";
     let release!:()=>void, entered!:()=>void;
     const blocked=new Promise<void>(resolve=>release=resolve);
     const inFlight=new Promise<void>(resolve=>entered=resolve);
@@ -841,6 +844,10 @@ describe("OperatorHost", () => {
           // at .60, below the old .65 ignore boundary, not affirmative .80.
           const p=state.context.includes("请查今天的积分签到")&&state.context.includes("合成结果")&&state.context.includes("37分钟前")?0.4:0.05;
           return Response.json({answers:{attention:attentionChoice(p),risk:{type:"noul",noul:0.01}}});
+        }
+        if(state.message==="B"){
+          const related=state.context.includes(longChoiceReply)&&state.senderRole==="owner"?0.98:0.02;
+          return Response.json({answers:{attention:attentionChoice(related),related:{type:"noul",noul:related},urgent:{type:"noul",noul:0.1},correction:{type:"noul",noul:0.1},risk:{type:"noul",noul:0.01}}});
         }
         if(state.message==="synthetic high risk")
           return Response.json({answers:{attention:attentionChoice(0.99),risk:{type:"noul",noul:0.96}}});
@@ -865,7 +872,7 @@ describe("OperatorHost", () => {
         const meta={platform:"feishu" as const,channelId,chatId:message.address.chatId,chatType:"group" as const,
           senderPlatformId:message.senderPlatformId,platformMessageId:message.platformMessageId,senderIsOwner:true,
           ...(ambientReview?{ambientReview:true as const}:{})};
-        const args={channelId,chatId:message.address.chatId,chatType:"group",replyToMessageId:message.platformMessageId,text:"合成结果"};
+        const args={channelId,chatId:message.address.chatId,chatType:"group",replyToMessageId:message.platformMessageId,text:batch.combinedText==="给出方案"?longChoiceReply:"合成结果"};
         if(ambientReview)await expect(host.executeMoriImTool("mori_im_send_message",{...args,chatId:"forbidden-group"},meta,auth)).rejects.toThrow("原消息");
         await host.executeMoriImTool("mori_im_send_message",args,meta,auth);
         return "合成结果";
@@ -927,6 +934,17 @@ describe("OperatorHost", () => {
         anchor:"recent_reply",reason:"owner_discretionary_context",attempts:[{attention:"ignore",confidence:0.6}],
       });
       expect(adapter.reactions).toEqual([]);
+      const choices=msg("long-choices","给出方案",{mentionedBot:true});
+      expect((await receive(choices)).batch?.status).toBe("replied");
+      expect(longChoiceReply.length).toBeGreaterThan(1748);
+      const choice=msg("answer-B","B");
+      expect((await receive(choice)).receipt?.classification).toBe("related");
+      expect(seen.at(-1)?.context).toContain(longChoiceReply);
+      expect(runs.at(-1)).toMatchObject({source:choice.platformMessageId,review:false});
+      const differentSender=msg("other-B","B",{senderPlatformId:"ou_colleague"});
+      const outside=await receive(differentSender);
+      expect(outside.batch?.status).not.toBe("replied");
+      expect(runs.some(x=>x.source===differentSender.platformMessageId)).toBe(false);
       // Cold/unrelated context from another author or group is never sent to JEV.
       const quiet=msg("quiet","同事闲聊",{senderPlatformId:"ou_colleague"});
       expect((await receive(quiet)).receipt?.classification).toBe("ambient_quiet");
