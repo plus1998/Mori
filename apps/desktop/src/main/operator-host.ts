@@ -6,7 +6,7 @@ import type { MoriAssistantImMessageMeta,MoriScheduledDelivery } from "../shared
 import { randomUUID, createHash } from "node:crypto";
 import { inboxKey } from "./mori-assistant-inbox";
 import { MoriTopicShareHost, type TopicShareCandidateView } from "./mori-topic-share-host";
-import { classifyJevMessage, type JevSignal } from "./mori-jev-classifier";
+import { classifyJevAttention, classifyJevMessage, type JevSignal, type JevAttentionSignal, type JevUnavailable } from "./mori-jev-classifier";
 import type { TopicAuthority,TopicShareGrant,TopicRecord,TopicReplySubscription } from "../shared/mori-topic";
 import path from "node:path";
 import { matchSubtaskCommand } from "../shared/assistant-subtask";
@@ -34,6 +34,7 @@ import type {
 } from "../shared/external-document";
 import {
   DEFAULT_FEISHU_CHANNEL_CONFIG,
+  GROUP_IGNORE_MIN_CONFIDENCE,
   MORI_OPERATOR_CHANNELS as C,
   OWNER_PRINCIPAL_ID,
   type AssistantWorkItemDetail,
@@ -5150,19 +5151,30 @@ export class OperatorHost {
     }
   }
 
-  /** Admin manual diagnostics use exactly the same bounded, non-business JEV path. */
-  async classifyInboundJev(text:string,context?:string,timeoutMs?:number):Promise<JevSignal> {
+  /** One bounded lightweight circuit, shared by attention and urgency hints. */
+  private async withJevCircuit<T extends {status:"classified"}>(
+    classify:(route:TriageModelRoute|undefined)=>Promise<T|JevUnavailable>,
+  ):Promise<T|JevUnavailable> {
     if(this.triageCircuit.openUntilMs>Date.now())return {status:"unavailable",cause:"circuit_open",reason:"轻分类临时熔断"};
     const selection=this.store.getPublishedPolicy().bundle.triageModel;
     try {
       const route=selection && this.deps.resolveTriageModelRoute?.(selection);
-      const result=await classifyJevMessage({...(route?{route}:{}),text,...(context?{context}:{}),...(timeoutMs?{timeoutMs}:{}),
-        ...(this.deps.triageFetcher?{fetcher:this.deps.triageFetcher}:{}),
-      });
+      const result=await classify(route??undefined);
       if(result.status==="classified"){this.triageCircuit.consecutiveFailures=0;this.triageCircuit.openUntilMs=0;}
       else if(route&&result.cause!=="not_configured"&&++this.triageCircuit.consecutiveFailures>=3){this.triageCircuit.openUntilMs=Date.now()+60_000;}
       return result;
     } catch{return {status:"unavailable",cause:"invalid_or_transport",reason:"轻分类服务未就绪"};}
+  }
+
+  /** Manual diagnostics and queue urgency retain the four signal contract. */
+  async classifyInboundJev(text:string,context?:string,timeoutMs?:number):Promise<JevSignal> {
+    return this.withJevCircuit(route=>classifyJevMessage({text,...(route?{route}:{}),...(context?{context}:{}),
+      ...(timeoutMs?{timeoutMs}:{}),...(this.deps.triageFetcher?{fetcher:this.deps.triageFetcher}:{})}));
+  }
+
+  private async classifyInboundAttention(text:string,context:string|undefined,senderRole:PrincipalRole,timeoutMs:number):Promise<JevAttentionSignal> {
+    return this.withJevCircuit(route=>classifyJevAttention({text,senderRole,timeoutMs,...(route?{route}:{}),...(context?{context}:{}),
+      ...(this.deps.triageFetcher?{fetcher:this.deps.triageFetcher}:{})}));
   }
 
   /** Build a small *group-visible* hint, not business routing or model memory.
@@ -5170,16 +5182,20 @@ export class OperatorHost {
    * grant are required; raw quotedText, other people, private topics, tools,
    * paths and attachment content are deliberately not supplied. */
   private ambientContext(batch:MessageBatchRecord,message:NormalizedInboundMessage,auth:TopicAuthority): {
-    text:string; anchor:"none"|"own_quote"|"recent_reply"|"recent_pending"; sources:string[]; sentRef?:string;
+    text:string; anchor:"none"|"own_quote"|"recent_reply"|"older_reply"|"recent_pending"; sources:string[]; sentRefs:string[];
   } {
     const before=Date.parse(batch.createdAt);
-    const cutoff=before-5*60_000;
+    // Sparse groups continue conversations after a lunch break or a work
+    // interval. Prefer a bounded count of genuine exchanges; the outer day
+    // cap is a privacy/cost bound, not a five-minute conversation reset.
+    const cutoff=before-24*60*60_000;
+    const liveCutoff=before-2*60*60_000;
     const ids=new Set([message.rawMeta.parentId,message.rawMeta.quotedMessageId]
       .filter((id):id is string=>typeof id==="string"&&!!id&&id!==message.platformMessageId));
     const seen=new Set<string>();
     const lines:string[]=[];
-    let sentRef:string|undefined;
-    let anchor:"none"|"own_quote"|"recent_reply"|"recent_pending"="none";
+    const sentRefs:string[]=[];
+    let anchor:"none"|"own_quote"|"recent_reply"|"older_reply"|"recent_pending"="none";
     const safe=(event:InboundEventRecord|undefined) => {
       if(!event||event.ingestStatus!=="accepted"||event.chatType!=="group"||
         event.senderPlatformId!==message.senderPlatformId||event.principalId!==auth.principalId||
@@ -5200,7 +5216,8 @@ export class OperatorHost {
       if(seen.has(event.id))return;
       seen.add(event.id);
       const text=event.textContent.trim().slice(0,280)|| (event.attachments.length?"[含附件]":"[无文字]");
-      lines.push(label+"："+text);
+      const age=Math.max(0,Math.round((before-Date.parse(event.receivedAt))/60000));
+      lines.push(label+"（约"+age+"分钟前）："+text);
     };
     for(const id of ids) {
       const quoted=safe(this.store.workGroupReplySource(batch.channelId,this.assistantId,batch.chatId,id));
@@ -5209,36 +5226,39 @@ export class OperatorHost {
     // A sent non-recalled reply linked to the same authorised requester is
     // a stronger continuation signal than simply being the latest group talk.
     const outbound=this.store.listRecentOutboundMessages({channelId:batch.channelId,chatId:batch.chatId,
-      sinceIso:new Date(cutoff).toISOString(),limit:12});
+      sinceIso:new Date(cutoff).toISOString(),limit:100});
     for(const out of outbound) {
       if(out.recalledAt||out.chatType!=="group"||!out.replyToMessageId||Date.parse(out.createdAt)>before)continue;
       const source=safe(this.store.workGroupReplySource(batch.channelId,this.assistantId,batch.chatId,out.replyToMessageId));
       if(!source)continue;
-      if(anchor==="none")anchor="recent_reply";
+      if(anchor==="none")anchor=Date.parse(out.createdAt)>=liveCutoff?"recent_reply":"older_reply";
       push(source.event,"同一发件人已处理的消息");
-      sentRef=out.platformMessageId;
-      lines.push("本助理在原群已送达的回复："+(out.msgType==="text"?out.contentPreview.slice(0,240):"[已回复附件]"));
-      break;
+      sentRefs.push(out.platformMessageId);
+      const age=Math.max(0,Math.round((before-Date.parse(out.createdAt))/60000));
+      lines.push("本助理在原群已送达的回复（约"+age+"分钟前）："+
+        (out.msgType==="text"?out.contentPreview.slice(0,280):"[已回复附件]"));
+      if(sentRefs.length>=3)break;
     }
     if(!ids.size) {
-      // Only a very recent pending *same-sender* message can supplement the
-      // evidence. A whole chat history or another person's quoted text cannot.
-      for(const row of this.store.listRecentInboundEventsForChat(batch.channelId,batch.chatId,12)) {
+      // The same previously unanswered request may explain a later pronoun.
+      // Only short-gap pending messages count as live fallback anchors.
+      let pendingCount=0;
+      for(const row of this.store.listRecentInboundEventsForChat(batch.channelId,batch.chatId,100)) {
         const prior=safe(row);
-        if(!prior||before-Date.parse(row.receivedAt)>90_000||prior.receipt.classification==="ambient_quiet")continue;
+        if(!prior||prior.receipt.classification==="ambient_quiet")continue;
         // In simultaneous ingress the older receipt may still be classifying.
         const pending=prior.receipt.classification==="ambient_pending"||
           (prior.receipt.state==="claimed"&&prior.receipt.classification===undefined);
         if(!pending)continue;
-        push(row,"同一发件人近期尚待判断的消息");
-        if(anchor==="none")anchor="recent_pending";
-        break;
+        push(row,"同一发件人前面的尚待判断消息（仅作指代参考）");
+        if(anchor==="none"&&before-Date.parse(row.receivedAt)<=90_000)anchor="recent_pending";
+        if(++pendingCount>=3)break;
       }
     }
     // If the person explicitly quoted another message unrelated to Shell,
     // older routine group replies must not by themselves become an anchor.
-    if(ids.size&&anchor!=="own_quote")return {text:"",anchor:"none",sources:[]};
-    return {text:lines.join("\n").slice(0,1200),anchor,sources:[...seen],...(sentRef?{sentRef}:{})};
+    if(ids.size&&anchor!=="own_quote")return {text:"",anchor:"none",sources:[],sentRefs:[]};
+    return {text:lines.join("\n").slice(0,2000),anchor,sources:[...seen],sentRefs};
   }
 
   private async executeReadyBatch(
@@ -5330,32 +5350,38 @@ export class OperatorHost {
         const source=this.store.inbox.getBySourceRef(id);
         return !!source&&source.recalledAt===undefined&&["claimed","accepted","consumed"].includes(source.state)&&
           source.scopeId===batchAuth.scopeId&&source.principalId===batchAuth.principalId&&source.authorityVersion===batchAuth.authorityVersion;
-      })&&(!context.sentRef||this.store.isChatReplyTarget(batch.channelId,batch.chatId,context.sentRef));
+      })&&context.sentRefs.every(id=>this.store.isChatReplyTarget(batch.channelId,batch.chatId,id));
       const classificationContext=[
         ...(identity?[JSON.stringify({助理:identity.name.slice(0,80),职责:identity.roleTitle.slice(0,80)})]:[]),
         context.text,
-      ].filter(Boolean).join("\n").slice(0,1200);
-      // Broad owner identity alone is not evidence that a group utterance is
-      // addressed to Mori. Strong recent evidence allows a *discretionary*
-      // Main turn; unanchored uncertainty gets at most one bounded recheck.
+      ].filter(Boolean).join("\n").slice(0,2200);
+      // For a verified owner, matching the old attention boundary means that
+      // only a confident IGNORE is quiet. All other classified ambiguous
+      // messages are judged by Main *without* obligatory acknowledgement/send.
+      // Unavailable unanchored intent gets at most one bounded recheck.
       const mayReview=principal.role==="owner"&&Boolean(this.deps.runOwnerOperator);
       const concrete=context.anchor==="own_quote"||context.anchor==="recent_reply";
       const samples: Array<Record<string,unknown>>=[];
       const classify=async(timeoutMs:number)=>{
         const started=Date.now();
-        const signal=await this.classifyInboundJev(batch.combinedText,classificationContext||undefined,timeoutMs);
+        const signal=mayReview
+          ? await this.classifyInboundAttention(batch.combinedText,classificationContext||undefined,principal.role,timeoutMs)
+          : await this.classifyInboundJev(batch.combinedText,classificationContext||undefined,timeoutMs);
         samples.push(signal.status==="classified"?
-          {status:signal.status,related:signal.related,risk:signal.risk,latencyMs:Date.now()-started}:
+          {status:signal.status,...("attention" in signal?{attention:signal.attention,confidence:signal.confidence}:{related:signal.related}),
+            risk:signal.risk,latencyMs:Date.now()-started}:
           {status:signal.status,cause:signal.cause,latencyMs:Date.now()-started});
         return signal;
       };
       let signal=await classify(1800);
       if(!current()){skipAmbient("ambient_pending","authority_or_recall");return;}
       if(!contextCurrent()){skipAmbient("ambient_pending","context_recalled");return;}
-      const negative=(s:JevSignal)=>s.status==="classified"&&(s.related<=0.2||s.risk>=0.9);
-      const positive=(s:JevSignal)=>s.status==="classified"&&s.related>=0.8&&s.risk<0.9;
-      const candidate=(s:JevSignal)=>mayReview&&s.status==="classified"&&s.risk<0.9&&
-        (s.related>=(context.anchor==="none"?0.65:0.45));
+      type Signal=JevSignal|JevAttentionSignal;
+      const negative=(s:Signal)=>s.status==="classified"&&(s.risk>=0.9||
+        ("attention" in s?s.attention==="ignore"&&s.confidence>=GROUP_IGNORE_MIN_CONFIDENCE:s.related<=0.2));
+      const positive=(s:Signal)=>s.status==="classified"&&s.risk<0.9&&
+        ("attention" in s?s.attention==="engage"&&s.confidence>=0.8:s.related>=0.8);
+      const candidate=(s:Signal)=>mayReview&&s.status==="classified"&&!negative(s)&&!positive(s);
       if(mayReview&&!negative(signal)&&!positive(signal)&&!candidate(signal)&&
         !(signal.status==="unavailable"&&concrete)&&
         (signal.status==="classified"||signal.cause==="timeout"||signal.cause==="invalid_or_transport")){

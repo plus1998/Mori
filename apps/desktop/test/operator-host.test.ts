@@ -193,6 +193,11 @@ const testJevRoute = () => ({
   },
 } as const);
 
+function attentionChoice(related:number) {
+  return {type:"choice",choice:related>=0.5?"engage":"ignore",confidence:Math.max(related,1-related),
+    probabilities:{engage:related,ignore:1-related}};
+}
+
 function choice(key: string, keys: readonly string[]) {
   return {
     type: "choice", choice: key, confidence: 1,
@@ -234,7 +239,7 @@ describe("OperatorHost", () => {
         if (!String(_url).includes("/v1/messages")) return Response.json({
           model: "jev-latest",
           answers: {
-            related:{type:"noul",noul:0.97},urgent:{type:"noul",noul:0.03},correction:{type:"noul",noul:0.05},risk:{type:"noul",noul:0.01},
+            attention:attentionChoice(0.97),related:{type:"noul",noul:0.97},urgent:{type:"noul",noul:0.03},correction:{type:"noul",noul:0.05},risk:{type:"noul",noul:0.01},
             work_scope: choice("operator_direct", TRIAGE_WORK_SCOPES),
             target_project: choice("none", ["ambiguous", "none"]),
             target_thread: choice("none", ["new_thread", "none"]),
@@ -345,7 +350,7 @@ describe("OperatorHost", () => {
       triageFetcher: (async () => Response.json({
         model: "jev-latest",
         answers: {
-          related:{type:"noul",noul:scope==="operator_direct"||confidence<0.65?0.96:0.02},urgent:{type:"noul",noul:0.01},correction:{type:"noul",noul:0.02},risk:{type:"noul",noul:0.01},
+          attention:attentionChoice(scope==="operator_direct"?0.96:1-confidence),related:{type:"noul",noul:scope==="operator_direct"||confidence<0.65?0.96:0.02},urgent:{type:"noul",noul:0.01},correction:{type:"noul",noul:0.02},risk:{type:"noul",noul:0.01},
           work_scope: { ...choice(scope, TRIAGE_WORK_SCOPES), confidence },
           target_project: choice("none", ["ambiguous", "none"]),
           target_thread: choice("none", ["new_thread", "none"]),
@@ -431,13 +436,14 @@ describe("OperatorHost", () => {
       const proposal = "巡检服务超时时只记日志，建议连续三次查不到也发告警。";
       const batch = await receive("proposal", proposal, false);
       expect(owner.at(-1)).toBe(proposal);
-      expect(adapter.reactions.at(-1)?.messageId).toBe("om_proposal");
+      // Low-confidence IGNORE is a discretionary Main turn, not a forced Get/reply.
+      expect(adapter.reactions.at(-1)?.messageId).toBe("om_help");
       expect(batch.triageRunId).toBeUndefined();
-      expect(label("proposal")).toBe("未回复");
+      expect(host.store.inbox.getBySourceRef(batch.eventIds[0]!)?.classification).toBe("ambient_pending");
       confidence = 0.65;
       await receive("chatter", "早上好", false);
       expect(label("chatter")).toBe("无需处理");
-      expect(adapter.reactions.at(-1)?.messageId).toBe("om_proposal");
+      expect(adapter.reactions.at(-1)?.messageId).toBe("om_help");
 
       // Only the Agent's selection should receive historical Get reactions, even on a bare mention.
       await host.setActivation({ enabled: true, enabledPlatforms: ["feishu"] });
@@ -795,7 +801,7 @@ describe("OperatorHost", () => {
       desktopProjects:()=>[{path:"/work/private-finance",name:"Private Finance"}],
       resolveTriageModelRoute:testJevRoute,triageFetcher:(async(_url,init)=>{
         supplied=JSON.parse(String(init?.body));
-        return Response.json({answers:{related:{type:"noul",noul:0.97},urgent:{type:"noul",noul:0.91},correction:{type:"noul",noul:0.8},risk:{type:"noul",noul:0.01}}});
+        return Response.json({answers:{attention:attentionChoice(0.97),related:{type:"noul",noul:0.97},urgent:{type:"noul",noul:0.91},correction:{type:"noul",noul:0.8},risk:{type:"noul",noul:0.01}}});
       }) as typeof fetch,
     });
     try{
@@ -811,6 +817,7 @@ describe("OperatorHost", () => {
 
   test("non-@ owner continuation uses bounded same-source context, optional Main and durable quiet decisions", async () => {
     const {mkdtempSync,rmSync}=await import("node:fs");
+    const {DatabaseSync}=await import("node:sqlite");
     const base=mkdtempSync("/tmp/mori-ambient-jev-");
     const channelId=DEFAULT_FEISHU_CHANNEL_ID;
     let adapter!:FakeFeishuAdapter;
@@ -823,14 +830,26 @@ describe("OperatorHost", () => {
       dataDir:base,dbPath:base+"/operator.sqlite",secretCodec:createTestSecretCodec(),desktopProjects:()=>[{path:"/private/NEVER_SEND",name:"私人项目"}],
       createFeishuAdapter:cfg=>(adapter=new FakeFeishuAdapter(cfg)),resolveTriageModelRoute:testJevRoute,
       triageFetcher:(async(_url,init)=>{
-        const state=(JSON.parse(String(init?.body)) as {state:{message:string;context:string}}).state;
+        const payload=JSON.parse(String(init?.body)) as {state:{message:string;context:string;senderRole?:string};questions:Record<string,unknown>};
+        const {state}=payload;
         seen.push(state);
+        if(state.message==="这个文案可以改吗"){
+          expect(Object.keys(payload.questions).sort()).toEqual(["attention","risk"]);
+          expect(state.senderRole).toBe("owner");
+          expect(JSON.stringify(payload.questions.attention)).toContain("即使没有");
+          // Actual choice semantics: uncertainty explicitly selects IGNORE
+          // at .60, below the old .65 ignore boundary, not affirmative .80.
+          const p=state.context.includes("请查今天的积分签到")&&state.context.includes("合成结果")&&state.context.includes("37分钟前")?0.4:0.05;
+          return Response.json({answers:{attention:attentionChoice(p),risk:{type:"noul",noul:0.01}}});
+        }
+        if(state.message==="synthetic high risk")
+          return Response.json({answers:{attention:attentionChoice(0.99),risk:{type:"noul",noul:0.96}}});
         const next=signals.get(state.message)?.shift()??0.05;
         if(next==="error")throw Error("synthetic connection failure");
         if(next==="timeout")await new Promise<void>((_res,rej)=>init?.signal?.addEventListener("abort",()=>rej(init.signal!.reason),{once:true}));
         if(next==="delayed"){entered();await blocked;}
         const score=typeof next==="number"?next:0.97;
-        return Response.json({answers:{related:{type:"noul",noul:score},urgent:{type:"noul",noul:0.1},correction:{type:"noul",noul:0.1},risk:{type:"noul",noul:0.02}}});
+        return Response.json({answers:{attention:attentionChoice(score),related:{type:"noul",noul:score},urgent:{type:"noul",noul:0.1},correction:{type:"noul",noul:0.1},risk:{type:"noul",noul:0.02}}});
       }) as typeof fetch,
       runOwnerOperator:async({batch,message,principal,ambientReview,ambientContext})=>{
         runs.push({source:message.platformMessageId,review:ambientReview===true,context:ambientContext??""});
@@ -882,6 +901,25 @@ describe("OperatorHost", () => {
       expect(runs.at(-1)).toMatchObject({source:first.platformMessageId,review:true});
       expect(adapter.sentTexts.at(-1)?.address.replyToMessageId).toBe(first.platformMessageId);
       expect(adapter.reactions).toEqual([]);
+      // Reproduce the actual sparse-group gap without sleeping or touching
+      // real data: these are real host/Outbox receipts in this isolated DB.
+      const old=new Date(Date.now()-37*60_000).toISOString();
+      const isolated=new DatabaseSync(base+"/operator.sqlite");
+      try{
+        isolated.prepare("UPDATE im_inbound_events SET received_at=? WHERE id=?").run(old,a.row!.id);
+        isolated.prepare("UPDATE assistant_inbox SET received_at=? WHERE inbox_key=?").run(Date.parse(old),a.receipt!.key);
+        isolated.prepare("UPDATE im_outbound_messages SET created_at=?,updated_at=? WHERE channel_id=? AND reply_to_message_id=?").run(old,old,channelId,first.platformMessageId);
+      }finally{isolated.close();}
+      const deictic=msg("deictic","这个文案可以改吗");
+      const d=await receive(deictic);
+      expect(d.receipt?.classification).toBe("related");
+      expect(d.batch?.status).toBe("replied");
+      expect(runs.at(-1)).toMatchObject({source:deictic.platformMessageId,review:true});
+      expect(seen.at(-1)?.context).toContain("37分钟前");
+      expect(host.store.listTraceSteps(d.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
+        anchor:"recent_reply",reason:"owner_discretionary_context",attempts:[{attention:"ignore",confidence:0.6}],
+      });
+      expect(adapter.reactions).toEqual([]);
       // Cold/unrelated context from another author or group is never sent to JEV.
       const quiet=msg("quiet","同事闲聊",{senderPlatformId:"ou_colleague"});
       expect((await receive(quiet)).receipt?.classification).toBe("ambient_quiet");
@@ -905,6 +943,10 @@ describe("OperatorHost", () => {
       expect((await receive(msg("other-target","请小李回答",{rawMeta:{mentionedOther:true}}))).receipt?.classification).toBe("ambient_quiet");
       expect(seen).toHaveLength(mentions);
       expect(runs).toHaveLength(count);
+      const risk=await receive(msg("risk","synthetic high risk"));
+      expect(risk.receipt?.classification).toBe("ambient_pending");
+      expect(runs).toHaveLength(count);
+      expect(host.store.listTraceSteps(risk.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({reason:"classified_risk",attempts:[{attention:"engage",confidence:0.99,risk:0.96}]});
       // Unmarked continuation with a recent confirmed same-requester reply.
       signals.set("optional quiet",[0.53]);
       const optional=msg("optional-quiet","optional quiet");
@@ -916,14 +958,14 @@ describe("OperatorHost", () => {
       expect((await receive(failed)).receipt?.state).toBe("unknown");
       expect(adapter.sentTexts.some(x=>x.address.replyToMessageId===failed.platformMessageId)).toBe(false);
       // A foreign quote must not inherit the user's earlier reply context.
-      signals.set("foreign quote",[0.4,0.4]);
+      signals.set("foreign quote",[0.1]);
       const foreign=msg("foreign-quote","foreign quote",{rawMeta:{parentId:quiet.platformMessageId}});
       const f=await receive(foreign);
-      expect(f.receipt?.classification).toBe("ambient_pending");
+      expect(f.receipt?.classification).toBe("ambient_quiet");
       expect(runs.some(x=>x.source===foreign.platformMessageId)).toBe(false);
       expect(seen.filter(x=>x.message==="foreign quote").every(x=>x.context==="")).toBe(true);
       expect(host.store.listTraceSteps(f.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
-        classification:"ambient_pending",reason:"not_confirmed",anchor:"none",attempts:[{status:"classified",related:0.4},{status:"classified",related:0.4}],
+        classification:"ambient_quiet",reason:"classified_unrelated",anchor:"none",attempts:[{status:"classified",attention:"ignore",confidence:0.9}],
       });
       // Concurrent explicit @ must proceed without awaiting slow JEV; recall
       // the ambiguous event before its classifier returns, never create a turn.
@@ -945,7 +987,7 @@ describe("OperatorHost", () => {
       const tr=await receive(timed);
       expect(tr.batch?.status).toBe("replied");
       expect(host.store.listTraceSteps(tr.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
-        reason:"classified_related", attempts:[{status:"unavailable",cause:"timeout"},{status:"classified",related:0.91}],
+        reason:"classified_related", attempts:[{status:"unavailable",cause:"timeout"},{status:"classified",attention:"engage",confidence:0.91}],
       });
       // Explicit platform reply to actual Shell audit bypasses classifier.
       const beforeReply=seen.length;
@@ -1969,7 +2011,7 @@ describe("OperatorHost", () => {
         Response.json({
           model: "jev-latest",
           answers: {
-            related:{type:"noul",noul:0.97},urgent:{type:"noul",noul:0.01},correction:{type:"noul",noul:0.01},risk:{type:"noul",noul:0.01},
+            attention:attentionChoice(0.97),related:{type:"noul",noul:0.97},urgent:{type:"noul",noul:0.01},correction:{type:"noul",noul:0.01},risk:{type:"noul",noul:0.01},
             work_scope: { ...choice("operator_direct", TRIAGE_WORK_SCOPES), confidence: 0.95 },
             target_project: choice("none", ["ambiguous", "none"]),
             target_thread: choice("none", ["new_thread", "none"]),
