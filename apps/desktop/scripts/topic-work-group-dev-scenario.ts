@@ -15,10 +15,20 @@ import { createDefaultWorkAssistantSettings } from "../src/shared/mori-assistant
 import { DEFAULT_FEISHU_CHANNEL_CONFIG } from "../src/shared/im-operator";
 import { FEISHU_CAPABILITIES } from "../src/main/feishu-im-adapter";
 import type { NormalizedInboundMessage } from "../src/shared/im-channel";
+import { verifyTopicPanelSurface } from "./topic-panel-style-dev-scenario";
 
 const NAME="Shell 群消息验收";
 const GROUPS=[{id:"synthetic-dev-group",name:"研发讨论群",sender:"小王",actor:"synthetic-wang",body:"@Shell 查一下订单报表。",reply:"订单报表已核对，字段完整。"},
   {id:"synthetic-ops-group",name:"运营协作群",sender:"小李",actor:"synthetic-li",body:"@Shell 整理今日活动。",reply:"已整理活动清单，三项正常。"}] as const;
+// A longer actual reply exercises paragraph wrapping, safe plain-text rendering,
+// and the absence of an artificial bubble height. The synthetic URL/HTML must
+// stay literal, never become an active link or request.
+const LONG_REPLY=["**核对说明**：请按下列结果复核，记录完整，等待后续确认。",
+  "第一项：订单明细、客户资料与活动清单已经逐项对账；异常记录单独归档，待负责同事确认。".repeat(4),
+  "第二项：当前结果仅来自实际收发记录，后续事项不应自动被标为完成。".repeat(4),
+  "长标识："+"synthetic-audit-checkpoint-".repeat(9),
+  "原文应保留：[查看](https://example.invalid/not-opened) <img src=\"https://example.invalid/not-loaded.png\">",
+  "长回复末尾：确认记录完整。"].join("\n\n");
 export type WorkGroupFixture={assistantId:string;threadId:string;draft:string};
 export async function seedWorkGroupFixture(profile:string,home:string):Promise<WorkGroupFixture>{
   // Only accept the normal isolated smoke root outside user data. This is a
@@ -101,6 +111,14 @@ export async function seedWorkGroupFixture(profile:string,home:string):Promise<W
       store.inbox.settle(r.key,claim.attemptId,{state:"consumed",receipt:"offline-project-test"});
       store.recordOutboundMessage({channelId,chatType:"group",chatId:g.id,platformMessageId:"reply-"+g.id,
         replyToMessageId:messageId,msgType:"text",contentPreview:g.reply});
+      if(index===0){
+        // Three genuine audit receipts attached to the same original authorized
+        // request: short, long, and attachment. No adapter or secret is used.
+        store.recordOutboundMessage({channelId,chatType:"group",chatId:g.id,platformMessageId:"reply-long-"+g.id,
+          replyToMessageId:messageId,msgType:"text",contentPreview:LONG_REPLY});
+        store.recordOutboundMessage({channelId,chatType:"group",chatId:g.id,platformMessageId:"reply-image-"+g.id,
+          replyToMessageId:messageId,msgType:"image",contentPreview:"[图片] PRIVATE SYNTHETIC BASENAME"});
+      }
     }
     // These are deliberately unpaired audit/legacy rows, not visible authorized messages.
     store.recordOutboundMessage({channelId,chatType:"group",chatId:GROUPS[0].id,platformMessageId:"cross-audit",
@@ -133,11 +151,14 @@ export async function runWorkGroupScenario(page:Page,root:string,fixture:WorkGro
     const card=feed.getByRole("article",{name:g.name,exact:true});
     await expect(card).toBeVisible();
     await expect(card.getByText(g.sender,{exact:true})).toBeVisible();
+    const brand=card.locator(".work-group-feed-group").getByRole("img",{name:"飞书",exact:true});
+    await expect(brand).toHaveAttribute("src","./platform-icons/feishu.png");
+    await expect.poll(()=>brand.evaluate(e=>(e as HTMLImageElement).complete&&(e as HTMLImageElement).naturalWidth>0)).toBe(true);
     await expect(card.getByText(g.body,{exact:true})).toBeVisible();
-    await expect(card.getByText(NAME,{exact:true})).toBeVisible();
+    await expect(card.getByText(NAME,{exact:true})).toHaveCount(g===GROUPS[0]?3:1);
     await expect(card.getByText(g.reply,{exact:true})).toBeVisible();
     await expect(card.getByText("已回复",{exact:true})).toBeVisible();
-    await expect(card.locator("time")).toHaveCount(2);
+    await expect(card.locator("time")).toHaveCount(g===GROUPS[0]?4:2);
   }
   await expect(feed).not.toContainText("PRIVATE-CROSS-GROUP-FIXTURE");
   const composer=page.locator('.mori-composer-wrap [contenteditable="true"]');
@@ -162,9 +183,91 @@ export async function runWorkGroupScenario(page:Page,root:string,fixture:WorkGro
   await expect(sidebar.getByRole("tab",{name:"群聊",exact:true})).toHaveCount(0);
   const edge=await sidebar.evaluate(e=>e.getBoundingClientRect().left);
   const metadata=await feed.locator(".work-group-feed-state,.work-group-feed-byline time").evaluateAll(nodes=>nodes.map(e=>e.getBoundingClientRect().right));
-  expect(metadata.length).toBe(6);
+  expect(metadata.length).toBe(8);
   expect(Math.max(...metadata)).toBeLessThan(edge);
+  await page.getByRole("button",{name:"收起工作区卡片"}).click();
   await page.screenshot({path:path.join(root,"work-group-main-feed.png")});
+  const multi=feed.getByRole("article",{name:GROUPS[0].name,exact:true});
+  await expect(multi.locator(".work-group-feed-post.is-outbound")).toHaveCount(3);
+  await expect(multi.getByText("[已发送图片]",{exact:true})).toBeVisible();
+  await expect(multi).not.toContainText("PRIVATE SYNTHETIC BASENAME");
+  const long=multi.locator(".work-group-feed-body").filter({hasText:"长回复末尾：确认记录完整。"});
+  expect(await long.textContent()).toBe(LONG_REPLY);
+  await expect(long.locator("img,a,iframe,script")).toHaveCount(0);
+  // Actual theme preference is restored from the isolated app profile on reload.
+  // Never inject colors or override the production stylesheet in this test.
+  const styles: unknown[]=[];
+  for(const theme of ["light","dark"] as const){
+    await page.evaluate(value=>localStorage.setItem("eco.app-theme",value),theme);
+    await page.reload();
+    await page.waitForFunction(()=>!!window.eco?.moriAssistantSnapshot,undefined,{timeout:30000});
+    await expect(page.locator("html")).toHaveAttribute("data-theme",theme);
+    if(!await feed.isVisible()){
+      if(!await dock.isVisible())await page.getByRole("button",{name:"Mori",exact:true}).click({timeout:30000});
+      if(!await feed.isVisible())await dock.getByRole("button",{name:NAME,exact:true}).click();
+    }
+    if(await sidebar.isVisible())await page.getByRole("button",{name:"收起工作区卡片"}).click();
+    await expect(multi).toBeVisible({timeout:30000});
+    await expect(multi.locator(".work-group-feed-post.is-outbound")).toHaveCount(3);
+    await expect.poll(()=>multi.locator(".work-group-feed-platform-icon").evaluate(e=>(e as HTMLImageElement).complete&&(e as HTMLImageElement).naturalWidth>0)).toBe(true);
+    await expect(page.locator('.mori-composer-wrap [contenteditable="true"]')).toContainText(fixture.draft);
+    expect((await snapshot()).currentThreadId).toBe(fixture.threadId);
+    // Computed geometry verifies the actual resolved styles, not a source
+    // stylesheet string. Check all three replies, text tail, no visual rail,
+    // neutral card fill, and consistent inset separator alignment.
+    const geometry=await multi.evaluate(card=>{
+      const head=card.querySelector(".work-group-feed-card-head")!,inbound=card.querySelector(".work-group-feed-post.is-inbound .work-group-feed-body")!,
+        cardRect=card.getBoundingClientRect(),incoming=inbound.getBoundingClientRect();
+      const background=getComputedStyle(card).backgroundColor;
+      const neutral=background.match(/\d+/g)?.slice(0,3).map(Number);
+      const icon=head.querySelector(".work-group-feed-platform-icon") as HTMLImageElement,rIcon=icon.getBoundingClientRect();
+      return {brand:{src:icon.getAttribute("src"),loaded:icon.complete&&icon.naturalWidth>0,width:rIcon.width,height:rIcon.height},background,neutral:Boolean(neutral&&neutral.length===3&&Math.max(...neutral)-Math.min(...neutral)<=2),
+        headDivider:getComputedStyle(head).borderBottomColor,
+        replies:Array.from(card.querySelectorAll(".work-group-feed-post.is-outbound"),post=>{
+          const css=getComputedStyle(post),body=post.querySelector(".work-group-feed-body")!,r=body.getBoundingClientRect(),pr=post.getBoundingClientRect();
+          return {left:css.borderLeftWidth,right:css.borderRightWidth,top:css.borderTopWidth,topColor:css.borderTopColor,
+            background:css.backgroundColor,leftAligned:Math.abs(r.left-incoming.left)<1,rightAligned:Math.abs(r.right-incoming.right)<1,
+            inset:pr.left>cardRect.left&&pr.right<cardRect.right,
+            textWrap:body.scrollWidth<=body.clientWidth+1&&body.scrollHeight<=body.clientHeight+1,
+            height:r.height};
+        })};
+    });
+    expect(geometry.brand).toEqual({src:"./platform-icons/feishu.png",loaded:true,width:14,height:14});
+    expect(geometry.neutral).toBe(true);
+    for(const reply of geometry.replies){
+      expect(reply).toMatchObject({left:"0px",right:"0px",top:"1px",topColor:geometry.headDivider,
+        background:"rgba(0, 0, 0, 0)",leftAligned:true,rightAligned:true,inset:true,textWrap:true});
+    }
+    expect(geometry.replies.some(r=>r.height>100)).toBe(true);
+    expect(await long.textContent()).toBe(LONG_REPLY);
+    await expect(long.locator("img,a,iframe,script")).toHaveCount(0);
+    // Capture two genuine viewport positions: the long card may be taller than
+    // the available reading area, so a locator screenshot can include dock chrome
+    // or crop its title. The logo and actual reply tail must both be reachable.
+    const brand=multi.locator(".work-group-feed-platform-icon");
+    const centerInFeed=async(target:typeof brand)=>{
+      await expect.poll(()=>target.evaluate(el=>{
+        const feed=el.closest(".mori-messages");if(!feed)return false;
+        const r=el.getBoundingClientRect(),f=feed.getBoundingClientRect();
+        const dock=document.querySelector(".mori-assistant-dock")?.getBoundingClientRect();
+        const top=Math.max(f.top,dock?.bottom??f.top),bottom=f.bottom;
+        if(r.top<top+5||r.bottom>bottom-5)feed.scrollTop+=r.y+r.height/2-(top+bottom)/2;
+        const b=el.getBoundingClientRect();
+        return b.top>=top&&b.bottom<=bottom&&el.contains(document.elementFromPoint(b.x+Math.min(8,b.width/2),b.y+b.height/2));
+      }),{timeout:15000}).toBe(true);
+    };
+    await centerInFeed(brand);
+    await page.screenshot({path:path.join(root,`work-group-replies-${theme}.png`)});
+    const attachment=multi.getByText("[已发送图片]",{exact:true});
+    await centerInFeed(attachment);
+    await page.screenshot({path:path.join(root,`work-group-attachment-${theme}.png`)});
+    await long.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
+    await page.screenshot({path:path.join(root,`work-group-window-${theme}.png`)});
+    styles.push({theme,...geometry});
+    await verifyTopicPanelSurface(page,root,theme,false);
+  }
+  await fs.writeFile(path.join(root,"work-group-reply-style.json"),JSON.stringify(styles,null,2));
+  console.log("PASS actual light/dark work group cards: three replies, long exact text, inert HTML/links, attachment receipt, neutral background and inset separators.");
   const view=await page.evaluate(id=>window.eco!.moriWorkGroupFeed(id,24),fixture.assistantId);
   await fs.writeFile(path.join(root,"work-group-main-feed.json"),JSON.stringify({view,anchor:(await snapshot()).currentThreadId},null,2));
   console.log("PASS real main work chat: two authorized groups, actual audited replies, one unchanged desktop composer through sidebar switching.");

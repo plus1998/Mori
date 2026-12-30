@@ -4,6 +4,7 @@
  * driving a synthetic Codex stdio process. --project-origin: same real entry plus an original project,
  * shared goal CAS and actual consumed native follow-up. No external hosts or accounts.
  */
+import { verifyTopicPanelSurface } from "./topic-panel-style-dev-scenario";
 import { runCustomizationScenario } from "./topic-customization-dev-scenario";
 import { assertSidebarHeaderPinned } from "./topic-sidebar-scroll-dev-scenario";
 import { runNativeTopicScenario } from "./topic-native-dev-scenario";
@@ -776,6 +777,16 @@ try {
     await expect(restoredItem.getByRole("button", { name: "取消后续跟进", exact: true })).toHaveCount(0);
     await expect(restored.getByRole("region", { name: "周末出行" }).getByRole("article")).toHaveCount(5);
     await reopened.screenshot({ path: path.join(root, "topic-reopened.png") });
+    for(const theme of ["light","dark"] as const){
+      await reopened.evaluate(value=>localStorage.setItem("eco.app-theme",value),theme);
+      await reopened.reload();
+      await reopened.waitForFunction(()=>!!window.eco?.moriAssistantSnapshot,undefined,{timeout:30000});
+      await expect(reopened.locator("html")).toHaveAttribute("data-theme",theme);
+      if(!await reopened.locator(".mori-composer-wrap > .ma-panel").isVisible())
+        await reopened.getByRole("button",{name:"Mori",exact:true}).click({timeout:30000});
+      await verifyTopicPanelSurface(reopened,root,theme,true);
+      expect((await reopened.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"))).currentThreadId).toBe(threadId);
+    }
     out(
       "PASS real Electron: six factual stages, accepted review result, source correction, future-only cancellation, unchanged current execution and original subscription, same authorized rows after a real app restart.",
     );

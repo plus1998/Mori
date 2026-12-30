@@ -1,4 +1,4 @@
-import { ArrowDownLeft, ArrowUpRight, MessageCircle, MessagesSquare } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, MessagesSquare } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { WorkGroupFeed, WorkGroupMessage } from "../shared/work-group-feed";
 import { moriOperatorUiText } from "./mori-ui-copy";
@@ -73,7 +73,9 @@ export function WorkAssistantGroupFeed({view,canShowMore=false,showMore}:{
     <div className="work-group-feed-cards">
       {view.messages.map(message=><article key={message.key} className="work-group-feed-card" aria-label={message.group}>
         <header className="work-group-feed-card-head">
-          <span className="work-group-feed-group"><MessageCircle size={14} aria-hidden />{message.group}</span>
+          {/* This projection is constructed only from the verified Feishu channel.
+              Use the same bundled brand asset as the authorized session list. */}
+          <span className="work-group-feed-group"><img className="work-group-feed-platform-icon" src="./platform-icons/feishu.png" alt={moriOperatorUiText("飞书")} width={14} height={14}/>{message.group}</span>
           <span className={"work-group-feed-state is-"+message.status}>{moriOperatorUiText(STATUS[message.status])}</span>
         </header>
         <div className="work-group-feed-post is-inbound">

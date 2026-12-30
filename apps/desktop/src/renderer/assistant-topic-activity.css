@@ -1,4 +1,5 @@
-.ma-config,.ma-panel{min-width:0;color:var(--text-primary);font-size:13px;line-height:1.5;--ma-line:var(--border-subtle);--ma-tint:color-mix(in srgb,var(--text-primary) 4%,transparent);container-type:inline-size;border:1px solid var(--ma-line);border-radius:12px;background:var(--card-surface-bg,var(--bg-elevated))}
+.ma-config,.ma-panel{min-width:0;color:var(--text-primary);font-size:13px;line-height:1.5;--ma-line:var(--border-subtle);container-type:inline-size}
+.ma-config{border:1px solid var(--ma-line);border-radius:12px;background:var(--card-surface-bg,var(--bg-elevated))}
 fieldset.mori-op-wizard-field:has(.ma-config){min-inline-size:0;border:0;margin:0;padding:0}
 .ma-config-section,.ma-fields,.ma-item-control{display:grid;gap:10px;min-width:0}
 .ma-config-section{padding:16px}.ma-config-heading,.ma-actions,.ma-overview,.ma-file{display:flex;align-items:center;gap:8px;min-width:0}
@@ -9,18 +10,22 @@ fieldset.mori-op-wizard-field:has(.ma-config){min-inline-size:0;border:0;margin:
 .ma-fields label,.ma-item-control label{display:grid;gap:5px;min-width:0}
 .mori-op-wizard-form-grid:has(.ma-config){grid-template-columns:repeat(auto-fit,minmax(min(100%,max(240px,40%)),1fr))}
 .mori-op-wizard-form-grid:has(.ma-config) .mori-model-field{align-content:start;max-width:none}
-.ma-panel{margin:0 6px 6px}
-.codex-main:not(.codex-main-landing) .codex-chat-shell>.codex-composer-wrap:has(>.ma-panel){margin-top:0;padding-top:6px}
-.ma-overview{padding:2px 6px}.ma-list{max-height:min(40vh,350px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+/* The work summary is part of the conversation, not an enlarged composer
+ * surface. Only the actual editor paints its independent input background.
+ * Keep this section out of the composer's negative fade overlap. */
+.ma-panel{margin:0 6px 8px;background:transparent;border:0;box-shadow:none}
+.codex-main:not(.codex-main-landing) .codex-chat-shell>.mori-composer-wrap:has(>.ma-panel){margin-top:0;padding-top:0;background:transparent}
+.ma-overview{padding:2px 6px;background:transparent}
+.ma-list{max-height:min(40vh,350px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;border-top:1px solid var(--ma-line);background:transparent}
 .ma-panel-toggle,.ma-task-toggle{display:flex;gap:7px;align-items:center;width:100%;min-width:0;color:inherit;padding:6px;background:transparent;border:0;font:inherit;border-radius:8px;text-align:left;cursor:pointer}
-.ma-panel-toggle:hover,.ma-task-toggle:hover{background:var(--ma-tint)}.ma-panel-toggle:focus-visible,.ma-task-toggle:focus-visible{outline:2px solid var(--accent)}
+.ma-panel-toggle:hover strong,.ma-task-toggle:hover strong{text-decoration:underline;text-underline-offset:2px}.ma-panel-toggle:focus-visible,.ma-task-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .ma-panel-toggle strong,.ma-task-toggle strong{font-weight:550}.ma-panel-toggle>span{font-size:12px;color:var(--text-secondary)}
 .ma-panel-toggle svg:last-child{margin-left:auto}.ma-panel svg{flex-shrink:0}.ma-task-toggle strong{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.ma-task-toggle[aria-expanded=true] strong{white-space:normal;overflow-wrap:anywhere}
-.ma-topic>header{border-top:1px solid var(--ma-line);padding:7px 12px;background:var(--ma-tint)}.ma-topic h4,.ma-topic header p,.ma-text,.ma-empty{margin:0}
+.ma-topic>header{padding:8px 12px 4px;background:transparent}.ma-topic+.ma-topic{border-top:1px solid var(--ma-line)}.ma-topic h4,.ma-topic header p,.ma-text,.ma-empty{margin:0}
 .ma-task{padding:3px 6px}.ma-task+.ma-task{border-top:1px solid var(--ma-line)}
 .ma-task[data-stage=decision] .ma-status,.ma-task[data-stage=reconcile] .ma-status,.ma-task[data-stage=blocked] .ma-status{color:color-mix(in srgb,#bd7400 70%,var(--text-primary))}
 .ma-task[data-stage=running] svg:first-child{color:var(--accent)}.ma-task-body{display:grid;gap:8px;margin:3px 6px 7px;user-select:text;overflow-wrap:anywhere}
-.ma-text,.ma-decision pre{white-space:pre-wrap;overflow-wrap:anywhere}.ma-decision,.ma-item-control,.ma-result{padding:8px 10px;background:var(--ma-tint);border-radius:8px}.ma-decision pre{font:inherit;max-height:120px;overflow:auto}
+.ma-text,.ma-decision pre{white-space:pre-wrap;overflow-wrap:anywhere}.ma-decision,.ma-item-control,.ma-result{padding:8px 10px;background:transparent;border-top:1px solid var(--ma-line)}.ma-decision pre{font:inherit;max-height:120px;overflow:auto}
 .ma-actions{justify-content:flex-end;flex-wrap:wrap;gap:5px}.ma-timeline{margin:4px 0;padding-left:18px}.ma-empty{padding:8px 12px}.ma-panel summary{cursor:pointer}
 @container(max-width:460px){.ma-fields{grid-template-columns:minmax(0,1fr)}.ma-config-section{padding:12px}.ma-task{padding-inline:3px}.ma-task-body{margin-inline:3px}}
 .ma-project-goal{margin:4px 12px;min-width:0}.ma-project-goal>button{max-width:100%;overflow:hidden;text-overflow:ellipsis}
