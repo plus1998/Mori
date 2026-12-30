@@ -1,314 +1,352 @@
 import { expect, test } from "bun:test";
-import fs from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import type { CloakAccountCdpLease } from "../src/main/cloakbrowser-runtime";
-import { installGeminiWebChannel } from "../src/main/gemini-web-channel";
-import { createGeminiVideoPage } from "../src/main/gemini-web-page";
+import { createGeminiFetchSession } from "../src/main/gemini-web-fetch";
 import { geminiWebVideo } from "../src/main/gemini-web-video";
 import { normalizeVideo } from "../src/main/video-input";
 
-const prompt = '10s "sea"\n清晨';
-const frame = { start: { variablesJson: JSON.stringify({ prompt, files: ["海.jpg"] }) } };
-const initial = { sessionRequest: { initialRequest: { prompt } } };
+const prompt = '10s "sea"\n清晨'.repeat(30);
+const mp4 = Buffer.from("000000186674797069736f6d0000020069736f6d6d703431", "hex");
+const cid = "12345678abcd1234";
 
-function channel(status = 200) {
-  const posts: Request[] = [];
-  const original: string[] = [];
-  class Xhr extends EventTarget {
-    withCredentials = true;
-    open(_method: string, _url: string) {}
-    send(body: string) {
-      original.push(body);
-    }
-    setRequestHeader(_key: string, _value: string) {}
+function encodeVarint(n: number): number[] {
+  const out: number[] = [];
+  while (n >= 128) {
+    out.push((n % 128) | 128);
+    n = Math.floor(n / 128);
   }
-  // Run the serialized page function without any module globals, just as CDP does.
-  const install = runInNewContext("(" + installGeminiWebChannel.toString() + ")", {
-    XMLHttpRequest: Xhr,
-    location: { href: "https://gemini.google.com/app" },
+  return [...out, n];
+}
+function pbBytes(field: number, ...parts: number[][]): number[] {
+  const bytes = parts.flat();
+  return [...encodeVarint(field * 8 + 2), ...encodeVarint(bytes.length), ...bytes];
+}
+function pbStr(field: number, text: string): number[] {
+  return pbBytes(field, [...new TextEncoder().encode(text)]);
+}
+function makeStreamFrame(convId: string, text = "", token = ""): string {
+  const body = pbBytes(
+    4,
+    pbBytes(
+      4,
+      pbBytes(2, pbStr(1, "c_" + convId)),
+      ...(text ? [pbBytes(5, pbBytes(2, pbStr(1, text)))] : []),
+      ...(token ? [pbStr(26, token)] : []),
+    ),
+  );
+  const full = pbBytes(2, pbBytes(7, pbBytes(1, body)));
+  return Buffer.from(full).toString("base64");
+}
+
+function mock(
+  override: {
+    auth?: boolean;
+    upload?: string;
+    response?: number;
+    ackReply?: string;
+    host?: string;
+    catalog?: boolean;
+    capabilities?: number[];
+    accountStatus?: number;
+    streamFrame?: string;
+    noVideo?: boolean;
+  } = {},
+) {
+  const posts: URLSearchParams[] = [];
+  const files: string[] = [];
+  let now = 1000;
+  const rpc = (name: string, payload: unknown) =>
+    new Response(")]}'\n100\n" + JSON.stringify([["wrb.fr", name, JSON.stringify(payload)]]));
+  const session = runInNewContext(`(${createGeminiFetchSession.toString()})`, {
+    window: {
+      WIZ_global_data: {
+        SNlM0e: "csrf",
+        cfb2h: "build",
+        FdrFJe: "session",
+        TuX5cc: "zh-CN",
+        QrtxK: "0",
+        qKIAYe: "feeds/test",
+        d2zJAe: "public",
+        PI9WOb: "token",
+      },
+      default_BardChatUi: { Hu: () => (override.auth === false ? "" : "browser auth") },
+    },
+    location: { origin: "https://gemini.google.com" },
     URL,
     URLSearchParams,
-    Headers,
-    Request,
-    Event,
-    ProgressEvent: Event,
-    fetch: async (r: Request) => {
-      posts.push(r);
-      return new Response("7\n[1,2,3]", { status });
-    },
-  });
-  const state = install(prompt, ["海.jpg"]);
-  const send = (data: unknown) => {
-    const x = new Xhr();
-    x.open("POST", "https://geminiweb-pa.clients6.google.com/v1/executeGraphqlStream");
-    x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
-    const body = new URLSearchParams({ count: "1", ofs: "2", req0___data__: JSON.stringify(data) });
-    x.send(body.toString());
-    return x;
-  };
-  return { state, send, posts, original };
-}
-
-test("WebChannel sends the setup before exactly one matching start via Fetch and passes through cleanup", async () => {
-  const { state, send, posts, original } = channel();
-  send(initial);
-  const start = send(frame);
-  send(frame);
-  await Bun.sleep(0);
-  expect(state).toEqual({ started: true, acknowledged: true, error: "" });
-  expect(posts.length).toBe(2);
-  expect(posts[0]?.credentials).toBe("include");
-  const payloads = await Promise.all(
-    posts.map(async (r) => JSON.parse(new URLSearchParams(await r.text()).get("req0___data__")!)),
-  );
-  expect(payloads).toEqual([initial, frame]);
-  expect(start).toMatchObject({ readyState: 4, status: 200, responseText: "7\n[1,2,3]" });
-  send({ sessionRequest: { disconnect: {} } });
-  expect(original).toHaveLength(1);
-});
-
-test("WebChannel fails closed on malformed or stale input, and a rejected setup never sends the turn", async () => {
-  for (const payload of [
-    { start: { variablesJson: "{}" } },
-    { unexpected: true },
-    { start: { variablesJson: JSON.stringify({ prompt }) } },
-  ]) {
-    const { state, send, posts, original } = channel();
-    send(payload);
-    expect(state.error).toContain("协议");
-    expect([...original, ...posts]).toHaveLength(0);
-  }
-  const { state, send, posts } = channel(403);
-  send(initial);
-  send(frame);
-  await Bun.sleep(0);
-  expect(state.error).toContain("403");
-  expect(state.acknowledged).toBe(false);
-  expect(posts).toHaveLength(1);
-});
-
-const mp4 = Buffer.from("000000186674797069736f6d0000020069736f6d6d703431", "hex");
-const signal = new AbortController().signal;
-function fixture(failure = false) {
-  const log: string[] = [];
-  const files: string[] = [];
-  const client = {
-    async send(method: string, params: Record<string, any>) {
-      log.push(method);
-      switch (method) {
-        case "Target.createTarget":
-          return { targetId: "background" };
-        case "Target.attachToTarget":
-          return { sessionId: "page" };
-        case "Target.closeTarget":
-          expect(params.targetId).toBe("background");
-          return {};
-        case "Page.navigate":
-          log.push(params.url);
-          return {};
-        case "Runtime.evaluate":
-          return { result: params.returnByValue ? { value: "signed-in" } : { objectId: "page-script" } };
-        case "DOM.getDocument":
-          return { root: { nodeId: 1 } };
-        case "DOM.querySelector":
-          return { nodeId: 2 };
-        case "DOM.setFileInputFiles":
-          files.push(...params.files);
-          expect(await fs.readFile(files[0]!, "utf8")).toBe("snapshot");
-          return {};
-        case "Input.insertText":
-          return {};
-        case "Runtime.callFunctionOn": {
-          const key = params.arguments[0].value;
-          log.push(key);
-          if (key === "status") return { result: { value: { id: "12345678", ack: true, ready: true } } };
-          if (key === "read" && failure) throw new Error("connection lost");
-          if (key === "read") return { result: { value: mp4.length } };
-          if (key === "chunk") return { result: { value: mp4.toString("base64") } };
-          return { result: {} };
-        }
-        default:
-          throw new Error("Unexpected " + method);
+    FormData,
+    Blob,
+    TextEncoder,
+    TextDecoder,
+    TextDecoderStream,
+    atob,
+    btoa,
+    crypto,
+    AbortSignal,
+    Date: { now: () => now },
+    fetch: async (url: URL | string, init: RequestInit) => {
+      const href = typeof url === "string" ? url : url.toString();
+      if (href.startsWith("https://content-push.googleapis.com/")) {
+        const file = (init.body as FormData).get("file") as File;
+        files.push(file.name);
+        return new Response(override.upload ?? "/contrib_service/ref" + files.length);
       }
+      if (href.includes("/video")) return new Response(mp4);
+      const parsed = new URL(href);
+      const method = parsed.searchParams.get("rpcids");
+      if (method === "otAQ7b") {
+        const catalog: unknown[] = [];
+        catalog[14] = override.accountStatus ?? 1000;
+        catalog[15] = [["0000000000000000", "Helium"]];
+        catalog[17] = override.capabilities ?? [185, 246];
+        catalog[19] =
+          override.catalog === false
+            ? []
+            : [
+                [
+                  11,
+                  185,
+                  null,
+                  null,
+                  null,
+                  null,
+                  null,
+                  [
+                    [17, 185],
+                    [16, 185],
+                  ],
+                ],
+                [11, 246, null, null, null, null, null, [[67, 246]]],
+              ];
+        return rpc(method, catalog);
+      }
+      if (method === "hNvQHb") {
+        if (override.noVideo) return rpc(method, [[]]);
+        const slot: unknown[] = [];
+        slot[7] = ["thumb", "https://" + (override.host ?? "contribution.usercontent.google.com") + "/video"];
+        const block: unknown[] = [];
+        block[59] = [[[[slot]]]];
+        return rpc(method, [[block]]);
+      }
+      if (parsed.searchParams.get("RID") === "rpc") {
+        const frame = override.streamFrame ?? makeStreamFrame(cid);
+        const value = JSON.stringify([
+          [1, [frame]],
+          [2, ["stop"]],
+        ]);
+        return new Response(value.length + "\n" + value);
+      }
+      const body = init.body as URLSearchParams;
+      if (body.get("count") === "0") {
+        const value = JSON.stringify([[0, ["c", "test-sid", "", 8, 12, 30000]]]);
+        return new Response(value.length + "\n" + value, { headers: { "x-http-session-id": "test-gsid" } });
+      }
+      posts.push(body);
+      return new Response(override.ackReply ?? "[0,0,0]", { status: override.response ?? 200 });
+    },
+  })() as ReturnType<typeof createGeminiFetchSession>;
+  return {
+    session,
+    posts,
+    files,
+    advance() {
+      now += 6000;
     },
   };
-  const web = geminiWebVideo(
-    (id) => id,
-    async () => ({
-      client: client as unknown as CloakAccountCdpLease["client"],
-      isHeaded: true,
-      async close() {
-        log.push("release");
-      },
-    }),
-  );
-  return { web, files, log };
 }
 
-test("CDP persists the conversation before reading MP4 and releases the lease and temporary images on error", async () => {
-  const { web, files, log } = fixture(true);
-  const input = normalizeVideo({ prompt, input_images: ["/example/ref.jpg"] }, "/", "gemini_web");
-  await expect(
-    web.run(
-      "one",
-      {
-        input,
-        images: [
-          {
-            fileName: "ref.jpg",
-            path: "/example/ref.jpg",
-            mimeType: "image/jpeg",
-            dataBase64: Buffer.from("snapshot").toString("base64"),
-            bytes: 8,
-            width: 1,
-            height: 1,
-          },
-        ],
-        recheck() {
-          log.push("recheck");
-        },
+test("Fetch serializes 5 ordered references and the approved prompt without DOM or XHR", async () => {
+  const { session, posts, files, advance } = mock();
+  await session.prepare("9:16");
+  const names = ["whale", "bud", "clover", "chestnut", "jelly"].map((x) => x + ".png");
+  for (const name of names) await session.upload(name, "image/png", "AA==");
+  expect(files).toEqual(names);
+  await session.connect();
+  await expect(session.submit(prompt, 4)).rejects.toThrow("参数");
+  await session.submit(prompt, 5);
+  await expect(session.submit(prompt, 5)).rejects.toThrow("已使用");
+  expect(posts.length).toBe(1);
+  const parts = [0, 1].map((i) => Buffer.from(posts[0]!.get("req" + i + "___data__")!, "base64"));
+  for (const f of parts) {
+    let offset = 0;
+    for (const name of names) {
+      const pos = f.indexOf(name);
+      expect(pos).toBeGreaterThan(offset);
+      offset = pos;
+    }
+  }
+  expect(parts[0]!.includes(Buffer.from([10, 2, 17, 67]))).toBeTrue();
+  expect(parts[1]!.includes(Buffer.from(prompt))).toBeTrue();
+  await Bun.sleep(1);
+  expect(await session.status()).toMatchObject({ ack: true, id: cid, ready: false });
+  advance();
+  expect((await session.status()).ready).toBeTrue();
+  expect(await session.read(200)).toBe(mp4.length);
+  expect(await session.chunk(0, mp4.length)).toBe(mp4.toString("base64"));
+});
+
+test("authentication, catalog, capability and upload errors block submission", async () => {
+  const bad = mock({ auth: false });
+  await bad.session.prepare("16:9");
+  await expect(bad.session.connect()).rejects.toThrow("未登录");
+  expect(bad.posts.length).toBe(0);
+
+  const expired = mock({ accountStatus: 1016 });
+  await expect(expired.session.prepare("9:16")).rejects.toThrow("失效");
+
+  const noCap = mock({ capabilities: [185] });
+  await expect(noCap.session.prepare("9:16")).rejects.toThrow("画幅");
+
+  const blocked = mock({ catalog: false });
+  await expect(blocked.session.prepare("9:16")).rejects.toThrow("画幅");
+
+  const image = mock({ upload: "invalid" });
+  await image.session.prepare("16:9");
+  await expect(image.session.upload("ref.png", "image/png", "AA==")).rejects.toThrow("标识");
+  expect(image.posts.length).toBe(0);
+});
+
+test("rejected Fetch is never retried, refusal reply surfaces failure, and resume only reads its own media", async () => {
+  const { session, posts } = mock({ response: 429 });
+  await session.prepare("16:9");
+  await session.connect();
+  await expect(session.submit(prompt, 0)).rejects.toThrow("429");
+  await expect(session.submit(prompt, 0)).rejects.toThrow("已使用");
+  expect(posts.length).toBe(1);
+  expect(
+    Buffer.from(posts[0]!.get("req0___data__")!, "base64").includes(Buffer.from([10, 2, 16, 67])),
+  ).toBeTrue();
+
+  const refused = mock({
+    ackReply: "7\n[1,0,0]",
+    noVideo: true,
+    streamFrame: makeStreamFrame(cid, "已达到今日视频生成上限，请明天再试。", "tok"),
+  });
+  await refused.session.prepare("9:16");
+  await refused.session.connect();
+  await refused.session.submit(prompt, 0);
+  await Bun.sleep(1);
+  expect(await refused.session.status()).toMatchObject({ id: cid, ack: true, ready: false, failure: "" });
+  refused.advance();
+  expect((await refused.session.status()).failure).toBe("");
+  refused.advance();
+  expect((await refused.session.status()).failure).toContain("上限");
+
+  const resume = mock({ host: "not-google.invalid" });
+  resume.session.resume(cid);
+  await resume.session.status();
+  resume.advance();
+  await resume.session.status();
+  await expect(resume.session.read(500)).rejects.toThrow("未知");
+  expect(resume.posts.length).toBe(0);
+});
+
+test("geminiWebVideo runs pure Fetch flow end-to-end and cleans up target", async () => {
+  const calls: Array<{ method: string; args: unknown[] }> = [];
+  let closedTarget = "";
+  let closedLease = false;
+  let recheckCount = 0;
+  let recordedTask = "";
+  let statusPolls = 0;
+
+  const lease = {
+    client: {
+      send: async (method: string, params: Record<string, unknown>) => {
+        if (method === "Target.createTarget") return { targetId: "t1" };
+        if (method === "Target.attachToTarget") return { sessionId: "s1" };
+        if (method === "Page.navigate") return {};
+        if (method === "Runtime.evaluate") {
+          if (params.returnByValue) return { result: { value: "ready" } };
+          return { result: { objectId: "obj1" } };
+        }
+        if (method === "Runtime.callFunctionOn") {
+          const fn = (params.arguments as Array<{ value: unknown }>)[0]!.value as string;
+          const args = (params.arguments as Array<{ value: unknown }>)[1]!.value as unknown[];
+          calls.push({ method: fn, args });
+          if (fn === "upload")
+            return { result: { value: calls.filter((c) => c.method === "upload").length } };
+          if (fn === "status") {
+            statusPolls += 1;
+            return {
+              result: {
+                value:
+                  statusPolls === 1
+                    ? { id: cid, ack: true, error: "", failure: "", ready: false }
+                    : { id: cid, ack: true, error: "", failure: "", ready: true },
+              },
+            };
+          }
+          if (fn === "read") return { result: { value: mp4.length } };
+          if (fn === "chunk") return { result: { value: mp4.toString("base64") } };
+          return { result: { value: undefined } };
+        }
+        if (method === "Target.closeTarget") {
+          closedTarget = String(params.targetId);
+          return {};
+        }
+        return {};
       },
-      signal,
-      (id) => log.push(id),
-    ),
-  ).rejects.toThrow("connection lost");
-  expect(log.filter((x) => !x.includes("."))).toEqual([
+    },
+    close: async () => {
+      closedLease = true;
+    },
+  } as unknown as CloakAccountCdpLease;
+
+  const web = geminiWebVideo(
+    () => "acct",
+    async () => lease,
+  );
+  const input = normalizeVideo(
+    { prompt, ratio: "9:16", duration: 10, resolution: "720p" },
+    "/tmp",
+    "gemini_web",
+  );
+  const data = await web.run(
+    "acct",
+    {
+      input,
+      images: [
+        {
+          fileName: "whale.png",
+          mimeType: "image/png",
+          dataBase64: "AA==",
+          byteSize: 1,
+          filePath: "/whale.png",
+          sizeBytes: 1,
+        },
+        {
+          fileName: "jelly.png",
+          mimeType: "image/png",
+          dataBase64: "AA==",
+          byteSize: 1,
+          filePath: "/jelly.png",
+          sizeBytes: 1,
+        },
+      ],
+      recheck() {
+        recheckCount += 1;
+      },
+    },
+    AbortSignal.timeout(15000),
+    (taskId) => {
+      recordedTask = taskId;
+    },
+  );
+
+  expect(Buffer.compare(data, mp4)).toBe(0);
+  expect(recordedTask).toBe("gw_" + cid);
+  expect(recheckCount).toBe(3); // before each of 2 uploads + before submit
+  expect(calls.map((c) => c.method)).toEqual([
     "prepare",
-    "recheck",
-    "focus",
-    "recheck",
+    "upload",
+    "upload",
+    "connect",
     "submit",
     "status",
-    "gw_12345678",
+    "status",
     "read",
-    "release",
+    "chunk",
   ]);
-  expect(log.slice(-2)).toEqual(["Target.closeTarget", "release"]);
-  expect(await Bun.file(files[0]!).exists()).toBe(false);
-});
-
-test("resuming a web task opens just the original conversation and downloads without a new turn", async () => {
-  const { web, log } = fixture();
-  const data = await web.run("one", { taskId: "gw_12345678" }, signal, () => {
-    throw new Error("new task");
-  });
-  expect(data).toEqual(mp4);
-  expect(log).toContain("https://gemini.google.com/app/12345678");
-  expect(log).not.toContain("submit");
-  await expect(web.run("one", { taskId: "gw_../app" }, signal, () => {})).rejects.toThrow("无效");
-});
-
-test("compact Gemini selects the composer's icon-only menu, video tool and portrait format", async () => {
-  const clicks: string[] = [];
-  const control = (innerText: string, name = innerText) => ({
-    innerText,
-    matches: () => false,
-    getClientRects: () => [1],
-    getAttribute: () => null,
-    closest: () => null,
-    click: () => clicks.push(name),
-  });
-  const plus = control("plus");
-  const editor = {
-    parentElement: { querySelectorAll: () => [plus] },
-    __reactFiberFake: { memoizedProps: { uploadsPending: false, onSend() {} } },
-  };
-  const pair: ReturnType<typeof control>[] = [];
-  const ratio = {
-    ...control("crop_16_9"),
-    parentElement: { parentElement: { querySelectorAll: () => pair } },
-  };
-  pair.push(ratio, control("drive_video"));
-  const portrait = control("crop_9_16");
-  const page = runInNewContext(`(${createGeminiVideoPage.toString()})`, {
-    location: { origin: "https://gemini.google.com", pathname: "/app" },
-    document: {
-      querySelector: () => editor,
-      querySelectorAll(selector: string) {
-        if (selector.includes("menuitemcheckbox")) return [control("movie", "select video")];
-        if (selector.includes("menuitemradio")) return [portrait];
-        if (clicks.includes("crop_9_16")) ratio.innerText = "crop_9_16";
-        return [
-          control("plus", "sidebar"),
-          plus,
-          ...(clicks.includes("select video") ? [control("movie"), ratio] : []),
-        ];
-      },
-    },
-  })(() => {
-    throw new Error("prepare must not submit");
-  });
-  await page.prepare("9:16");
-  expect(clicks).toEqual(["plus", "select video", "crop_16_9", "crop_9_16"]);
-});
-
-test("a missing input menu after sign-in is not reported as a login failure", async () => {
-  let now = 0;
-  const editor = { parentElement: { tagName: "FORM", querySelectorAll: () => [] } };
-  const page = runInNewContext(`(${createGeminiVideoPage.toString()})`, {
-    location: { origin: "https://gemini.google.com", pathname: "/app" },
-    document: { querySelector: () => editor, querySelectorAll: () => [] },
-    Date: { now: () => now },
-    setTimeout(resolve: () => void) {
-      now += 60_000;
-      resolve();
-    },
-  })(() => ({}));
-  await expect(page.prepare("9:16")).rejects.toThrow("已登录，但未找到输入框旁的工具菜单");
-});
-
-test("the page verifies the active composer, attachment order and ratio before invoking a single turn", async () => {
-  const sent: string[] = [];
-  const editor = {
-    innerText: prompt,
-    __reactFiberFake: {
-      memoizedProps: {
-        uploadsPending: false,
-        hasAttachments: true,
-        onSend(text: string) {
-          sent.push(text);
-          return true;
-        },
-      },
-    },
-  };
-  const buttons = [
-    "移除“1.png”",
-    "移除“2.png”",
-    "取消选择“生成视频”",
-    "宽高比，纵向 (9:16)",
-    "格式，视频",
-  ].map((ariaLabel) => ({ ariaLabel }));
-  const page = runInNewContext("(" + createGeminiVideoPage.toString() + ")", {
-    location: { origin: "https://gemini.google.com", pathname: "/app" },
-    document: { querySelector: () => editor, querySelectorAll: () => buttons },
-  })(() => ({}));
-  await expect(page.submit(prompt, "16:9", ["1.png", "2.png"])).rejects.toThrow("核对");
-  await expect(page.submit(prompt, "9:16", ["2.png", "1.png"])).rejects.toThrow("核对");
-  await expect(page.submit("wrong", "9:16", ["1.png", "2.png"])).rejects.toThrow("核对");
-  await page.submit(prompt, "9:16", ["1.png", "2.png"]);
-  await expect(page.submit(prompt, "9:16", ["1.png", "2.png"])).rejects.toThrow("核对");
-  expect(sent).toEqual([prompt]);
-});
-
-test("the page only reads the generated media from a known origin, enforces the byte limit and streams chunks", async () => {
-  const video = { currentSrc: "https://example.invalid/other.mp4" };
-  let calls = 0;
-  const page = runInNewContext("(" + createGeminiVideoPage.toString() + ")", {
-    document: { querySelector: () => ({ querySelector: () => video }) },
-    fetch: async () => {
-      calls++;
-      return new Response(mp4);
-    },
-    URL,
-    Blob,
-    btoa,
-    AbortSignal,
-  })(() => {});
-  await expect(page.read(1000)).rejects.toThrow("来源");
-  expect(calls).toBe(0);
-  video.currentSrc = "https://contribution.usercontent.google.com/video";
-  await expect(page.read(2)).rejects.toThrow("大小限制");
-  expect(await page.read(1000)).toBe(mp4.length);
-  expect(Buffer.from(await page.chunk(1, 7), "base64")).toEqual(mp4.subarray(1, 8));
+  expect(closedTarget).toBe("t1");
+  expect(closedLease).toBeTrue();
 });
