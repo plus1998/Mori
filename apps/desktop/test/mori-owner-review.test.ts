@@ -91,6 +91,10 @@ test("P1 explicit owner withdrawal competes with confirmation by CAS and does no
     expect(()=>s.waiveOwnerReview({...waive,token:ready.token})).toThrow("已变化");
     expect(()=>s.waiveOwnerReview({...waive,sourceKey:"model:fake"})).toThrow("仅原桌面主人");
     expect(s.hasPendingOwnerReview(item.id,t.id,auth)).toBeTrue();
+    // Even a real authenticated source is not a new user message if the Main
+    // uses the original same source to revise away its own freshly made hold.
+    expect(()=>s.mutateWorkItem({itemId:item.id,topicId:t.id,expectedSpecRevision:1,objective:"model rewrites objective from same source",auth,
+      sourceKey:"request",actionKey:"same-original-revise",userChange:{scopeId:auth.scopeId,principalId:auth.principalId,sourceRef:"original-message"}})).toThrow("同一原请求");
     const untouched=s.waiveOwnerReview(waive);
     expect(untouched.businessState).toBe("awaiting_review");
     expect(s.hasPendingOwnerReview(item.id,t.id,auth)).toBeFalse();

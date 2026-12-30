@@ -1669,10 +1669,18 @@ export class MoriTopicStore {
       assert(r.spec_revision === input.expectedSpecRevision, "事项目标已更新，请重新确认");
       const userChange=!!input.desktopDelivery||!!(input.userChange&&input.userChange.scopeId===input.auth.scopeId&&
         input.userChange.principalId===input.auth.principalId&&input.userChange.sourceRef.trim());
-      const held=this.hasPendingOwnerReview(input.itemId,input.topicId,input.auth);
+      const held=this.ownerReviewObligation(input.itemId,input.topicId,input.auth);
       if(r.topic_business_state==="cancelled"||held){
         assert(userChange,"取消或人工验收中的事项，须原用户明确的新请求才能修订目标。");
-        if(held)assert(input.objective.trim()!==String(r.objective).trim(),"人工验收要求仍有效；同目标不能通过修订绕过，须用户明确撤销人工验收。");
+        if(held){
+          assert(input.sourceKey!==held.row.source_key,"同一原请求不能自行取消刚登记的人工验收要求；须原用户另行明确新目标。");
+          assert(input.objective.trim()!==String(r.objective).trim(),"人工验收要求仍有效；同目标不能通过修订绕过，须用户明确撤销人工验收。");
+        }
+        if(r.topic_business_state==="cancelled"){
+          const cancelled=this.row(`SELECT source_key FROM assistant_message_bindings WHERE scope_id=? AND item_id=? AND expected_spec_revision=?
+            AND intent='review_work' AND status='committed' AND json_extract(receipt_json,'$.state')='cancelled' ORDER BY rowid DESC LIMIT 1`,input.auth.scopeId,input.itemId,r.spec_revision);
+          assert(!cancelled||cancelled.source_key!==input.sourceKey,"原取消请求不能自行重新开始，须原用户另行明确新请求。");
+        }
       }
       if (input.desktopDelivery) {
         assert(input.sourceKey.startsWith("desktop:") && input.actionKey === "revise" &&
