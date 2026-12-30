@@ -8,6 +8,10 @@ import type {
   TopicLifecycle,
   TopicSession,
   TopicLease,
+  TopicLeaseBodyBinding,
+  TopicLeaseRecoveryCandidate,
+  TopicLeaseRecoveryProof,
+  TopicLeaseRecoveryState,
   TopicWorkItem,
   TopicBusinessState,
   TopicExecutionState,
@@ -124,6 +128,14 @@ export class MoriTopicStore {
           topic_id TEXT PRIMARY KEY REFERENCES assistant_topics(id), thread_id TEXT NOT NULL, generation INTEGER NOT NULL,
           token TEXT NOT NULL, owner TEXT NOT NULL, expires_at INTEGER NOT NULL, principal_id TEXT NOT NULL,
           authority_version TEXT NOT NULL, context_fingerprint TEXT NOT NULL
+        );
+        -- A turn binding is a separate append-only receipt relation, keeping
+        -- old lease rows/IDs and their original schema readable. It is not a
+        -- second scheduler, transport or execution-resource claim.
+        CREATE TABLE IF NOT EXISTS assistant_topic_lease_bindings (
+          token TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES assistant_topics(id), generation INTEGER NOT NULL,
+          body_json TEXT, state TEXT NOT NULL, reason TEXT, evidence_json TEXT,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS assistant_message_bindings (
           id TEXT PRIMARY KEY, scope_id TEXT NOT NULL REFERENCES assistant_conversation_scopes(id),
@@ -1021,12 +1033,16 @@ export class MoriTopicStore {
     owner: string,
     now = Date.now(),
     ttlMs = 300_000,
+    body?: TopicLeaseBodyBinding,
   ): TopicLease | undefined {
     return this.transaction(() => {
       const s = this.currentSession(topicId, auth);
       assert(s && s.threadId === threadId, "当前会话绑定不匹配");
-      // Expiry is not proof that a remote worker stopped; explicit reconciliation/release is required.
+      // Expiry is not proof that an old body or its external effects stopped.
       if (this.row("SELECT 1 FROM assistant_topic_leases WHERE topic_id=?", topicId)) return undefined;
+      if(body)assert(body.scopeId===auth.scopeId&&body.sourceKey===owner&&!!body.assistantId&&!!body.threadId&&
+        !!body.commandId&&body.runId==="mori-run-"+body.commandId&&body.messageId==="mori-user-"+body.commandId&&
+        Number.isSafeInteger(body.processId)&&body.processId>0&&!!body.processEpoch,"原本体租约与执行身份不匹配");
       const token = key("lease"),
         expiresAt = now + Math.max(1, ttlMs);
       this.run(
@@ -1041,6 +1057,8 @@ export class MoriTopicStore {
         auth.authorityVersion,
         auth.contextFingerprint,
       );
+      if(body)this.run("INSERT INTO assistant_topic_lease_bindings(token,topic_id,generation,body_json,state,created_at,updated_at) VALUES(?,?,?,?,'active',?,?)",
+        token,topicId,s.generation,JSON.stringify(body),now,now);
       return {
         topicId,
         threadId,
@@ -1119,14 +1137,104 @@ export class MoriTopicStore {
     });
   }
   releaseTurn(lease: TopicLease): boolean {
-    return (
-      this.run(
-        "DELETE FROM assistant_topic_leases WHERE topic_id=? AND token=? AND generation=?",
-        lease.topicId,
-        lease.token,
-        lease.generation,
-      ).changes > 0
-    );
+    return this.transaction(()=>{
+      const released=this.run("DELETE FROM assistant_topic_leases WHERE topic_id=? AND token=? AND generation=?",
+        lease.topicId,lease.token,lease.generation).changes>0;
+      if(released)this.run("UPDATE assistant_topic_lease_bindings SET state='released',reason=NULL,evidence_json=?,updated_at=? WHERE token=? AND topic_id=? AND generation=?",
+        JSON.stringify({kind:"normal_finally"}),Date.now(),lease.token,lease.topicId,lease.generation);
+      return released;
+    });
+  }
+  /** Per-assistant host maintenance only. Never expose opaque lease IDs or proof data to a model. */
+  recoveryCandidates(topicId?:string):TopicLeaseRecoveryCandidate[]{
+    const rows=this.rows(`SELECT l.*,t.scope_id,b.body_json,b.state recovery_state,b.reason FROM assistant_topic_leases l
+      JOIN assistant_topics t ON t.id=l.topic_id
+      LEFT JOIN assistant_topic_lease_bindings b ON b.token=l.token AND b.topic_id=l.topic_id AND b.generation=l.generation
+      WHERE (? IS NULL OR l.topic_id=?) ORDER BY l.topic_id`,topicId??null,topicId??null);
+    return rows.map(r=>{
+      let body:TopicLeaseBodyBinding|undefined,bindingMalformed=false;
+      if(r.body_json)try{
+        const v=JSON.parse(r.body_json) as TopicLeaseBodyBinding;
+        if(!v||typeof v!=="object"||!v.commandId||!v.threadId||!v.scopeId||!v.assistantId||!v.processEpoch||
+          !Number.isSafeInteger(v.processId)||v.processId<=0||v.runId!=="mori-run-"+v.commandId||v.messageId!=="mori-user-"+v.commandId||
+          v.sourceKey!==r.owner)bindingMalformed=true;
+        else body=v;
+      }catch{bindingMalformed=true;}
+      return {topicId:r.topic_id,scopeId:r.scope_id,threadId:r.thread_id,generation:r.generation,token:r.token,owner:r.owner,
+        expiresAt:r.expires_at,principalId:r.principal_id,authorityVersion:r.authority_version,contextFingerprint:r.context_fingerprint,
+        ...(body?{body}:{}),...(bindingMalformed?{bindingMalformed:true}:{}),
+        ...(r.recovery_state==="needs_reconciliation"?{recovery:{state:"needs_reconciliation" as const,reason:r.reason??"原回合尚未确认。"}}:{})};
+    });
+  }
+  private exactRecoveryCandidate(candidate:TopicLeaseRecoveryCandidate):TopicLeaseRecoveryCandidate|undefined{
+    const current=this.recoveryCandidates(candidate.topicId)[0];
+    // The old token, scoped owner, session generation AND execution binding
+    // must still agree; a renewal or new lease may never be swept by this check.
+    return current&&current.token===candidate.token&&current.generation===candidate.generation&&
+      current.threadId===candidate.threadId&&current.owner===candidate.owner&&current.scopeId===candidate.scopeId&&
+      current.expiresAt===candidate.expiresAt&&current.principalId===candidate.principalId&&
+      current.authorityVersion===candidate.authorityVersion&&current.contextFingerprint===candidate.contextFingerprint&&
+      !!current.bindingMalformed===!!candidate.bindingMalformed&&canonicalHash(current.body??null)===canonicalHash(candidate.body??null)?current:undefined;
+  }
+  /** Only the original live holder extends the binding with the actual Inbox
+   * claim. A newly selected Topic later in this turn receives the same attempt. */
+  bindTurnInboxAttempt(lease:TopicLease,body:TopicLeaseBodyBinding,attemptId:string):boolean{
+    return this.transaction(()=>{
+      const current=this.recoveryCandidates(lease.topicId)[0];
+      if(!current||current.token!==lease.token||current.generation!==lease.generation||!current.body||
+        current.bindingMalformed||!body.inboxKey||!attemptId||current.body.inboxAttemptId&&current.body.inboxAttemptId!==attemptId||
+        canonicalHash({...current.body,inboxAttemptId:undefined})!==canonicalHash({...body,inboxAttemptId:undefined}))return false;
+      this.run("UPDATE assistant_topic_lease_bindings SET body_json=?,updated_at=? WHERE token=? AND topic_id=? AND generation=?",
+        JSON.stringify({...body,inboxAttemptId:attemptId}),Date.now(),lease.token,lease.topicId,lease.generation);
+      return true;
+    });
+  }
+  noteTurnReconciliation(candidate:TopicLeaseRecoveryCandidate,reason:string):boolean{
+    return this.transaction(()=>{
+      const current=this.exactRecoveryCandidate(candidate);if(!current)return false;
+      if(current.recovery?.reason===reason)return true;
+      const now=Date.now();
+      this.run(`INSERT INTO assistant_topic_lease_bindings(token,topic_id,generation,body_json,state,reason,created_at,updated_at)
+        VALUES(?,?,?,?,'needs_reconciliation',?,?,?)
+        ON CONFLICT(token) DO UPDATE SET state='needs_reconciliation',reason=excluded.reason,updated_at=excluded.updated_at`,
+        current.token,current.topicId,current.generation,current.body?JSON.stringify(current.body):null,reason.slice(0,500),now,now);
+      return true;
+    });
+  }
+  turnReconciliation(topicId:string,auth:TopicAuthority):TopicLeaseRecoveryState|undefined{
+    this.topicRow(topicId,auth);
+    const current=this.recoveryCandidates(topicId)[0];
+    // Never project another principal's recovery facts through a shared Topic.
+    // Same owner/scope may see a generic unresolved status after grant renewal.
+    return current?.scopeId===auth.scopeId&&current.principalId===auth.principalId?current.recovery:undefined;
+  }
+  /** Trusted caller has verified exact persisted V2 proof. This is a logical
+   * body-turn lease only; native project/worker and external effect fences are
+   * NEVER released or edited here. No TTL-based or user-boolean takeover. */
+  recoverProvenTurn(candidate:TopicLeaseRecoveryCandidate,proof:TopicLeaseRecoveryProof):boolean{
+    return this.transaction(()=>{
+      const current=this.exactRecoveryCandidate(candidate);
+      if(!current||current.bindingMalformed||!proof.evidenceRef||proof.body.scopeId!==current.scopeId||proof.body.sourceKey!==current.owner||
+        proof.body.runId!=="mori-run-"+proof.body.commandId||proof.body.messageId!=="mori-user-"+proof.body.commandId)return false;
+      if(current.body&&canonicalHash(current.body)!==canonicalHash(proof.body))return false;
+      // Legacy rows have no reliable pre-native boundary. Only a positively
+      // verified terminal body receipt may clear such a historical row.
+      if(!current.body&&proof.kind!=="body_completed")return false;
+      const session=this.row("SELECT * FROM assistant_topic_sessions WHERE topic_id=? AND generation=? AND state='current'",current.topicId,current.generation);
+      if(!session||session.thread_id!==current.threadId||session.principal_id!==current.principalId||
+        session.authority_version!==current.authorityVersion||session.context_fingerprint!==current.contextFingerprint)return false;
+      const removed=this.run("DELETE FROM assistant_topic_leases WHERE topic_id=? AND token=? AND generation=? AND expires_at=?",
+        current.topicId,current.token,current.generation,current.expiresAt).changes>0;
+      if(!removed)return false;
+      if(proof.retireSession)this.run("UPDATE assistant_topic_sessions SET state='interrupted',updated_at=? WHERE topic_id=? AND generation=? AND state='current'",
+        stamp(),current.topicId,current.generation);
+      const now=Date.now();
+      this.run(`INSERT INTO assistant_topic_lease_bindings(token,topic_id,generation,body_json,state,evidence_json,created_at,updated_at)
+        VALUES(?,?,?,?,'recovered',?,?,?)
+        ON CONFLICT(token) DO UPDATE SET body_json=COALESCE(assistant_topic_lease_bindings.body_json,excluded.body_json),state='recovered',reason=NULL,evidence_json=excluded.evidence_json,updated_at=excluded.updated_at`,
+        current.token,current.topicId,current.generation,JSON.stringify(proof.body),JSON.stringify(proof),now,now);
+      return true;
+    });
   }
   markSessionInterrupted(topicId: string, generation: number, confirmedStopped: boolean) {
     assert(confirmedStopped, "旧资源停止未确认");

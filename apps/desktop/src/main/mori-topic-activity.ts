@@ -1,5 +1,5 @@
 import type { AssistantWorkItemDetail } from "../shared/im-operator";
-import type { TopicAuthority, TopicExecutionState, TopicWorkItem } from "../shared/mori-topic";
+import type { TopicAuthority, TopicExecutionState, TopicLeaseRecoveryState, TopicWorkItem } from "../shared/mori-topic";
 import type {
   BoundProjectGoal,
   TopicActivityCommand,
@@ -17,6 +17,7 @@ interface ActivityRuntime {
   getDesktopTopicAuthority(threadId: string,allowSidebar?:boolean,readHistory?:boolean): TopicAuthority | undefined;
   getDesktopWorkItemControls(threadId: string, topicId: string, itemId: string,allowSidebar?:boolean): TopicActivityRuntimeFacts;
   controlWorkItem(command: TopicActivityCommand,allowSidebar?:boolean): Promise<unknown>;
+  recheckTopicLease?(topicId:string,auth:TopicAuthority):TopicLeaseRecoveryState|undefined;
 }
 
 /** Positive evidence only: ordinary native success requires the assistant's
@@ -141,11 +142,15 @@ export function listTopicActivity(
   const editableSidebar=allowSidebar&&!!service.getDesktopTopicAuthority(threadId,true);
   const moveNames=new Map<string,string>();
   const result:TopicActivityView={
-    topics: catalog.map(({ topic, items }) => ({
+    topics: catalog.map(({ topic, items }) => {
+      let leaseRecovery=store.topics.turnReconciliation(topic.id,auth);
+      if(leaseRecovery&&service.recheckTopicLease)try{leaseRecovery=service.recheckTopicLease(topic.id,auth);}catch{/* Keep the safe read-only status for revoked/old context. */}
+      return {
       id: topic.id,
       title: topic.title,
       summary: topic.summary,
       open: topic.lifecycle === "open",
+      ...(leaseRecovery?{leaseRecovery}:{}),
       items: items.map((item) => {
         const visible = store.topics.canReadWorkItemEvidence(item.id, topic.id, auth);
         // A grant to a shared topic is not a grant to each original private artifact or decision.
@@ -192,7 +197,8 @@ export function listTopicActivity(
         }
         return row;
       }),
-    })),
+      };
+    }),
   };
   // Only names of authorized destinations; never their summaries or items.
   if(allowSidebar)for(const [id,title] of moveNames)result.topics.push({id,title,summary:"",open:true,items:[]});

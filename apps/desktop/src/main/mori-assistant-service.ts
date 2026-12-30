@@ -7,7 +7,7 @@ import { availableParallelism } from "node:os";
 import { topicDirectExecutionKey } from "../shared/mori-topic";
 import type { MoriTopicStore } from "./mori-topic-store";
 import { workActivityStage,workActivityOwnerAttention } from "./mori-topic-activity";
-import type { TopicAuthority, TopicLease, TopicWorkItem, TopicReplyAddress, TopicExecutionState, TopicAction, TopicDirectWorkStart, TopicMainReviewWake, DesktopRevisionDelivery, DesktopRevisionTarget } from "../shared/mori-topic";
+import type { TopicAuthority, TopicLease, TopicLeaseBodyBinding, TopicLeaseRecoveryCandidate, TopicLeaseRecoveryProof, TopicLeaseRecoveryState, TopicWorkItem, TopicReplyAddress, TopicExecutionState, TopicAction, TopicDirectWorkStart, TopicMainReviewWake, DesktopRevisionDelivery, DesktopRevisionTarget } from "../shared/mori-topic";
 import type { TopicActivityCommand, TopicActivityRuntimeFacts, TopicSidebarSession, TopicSidebarView, TopicSidebarHistory } from "../shared/assistant-topic-activity";
 import type { MoriAssistantInbox } from "./mori-assistant-inbox";
 import {SessionResourceBusy} from "./session-execution-resources";
@@ -614,6 +614,7 @@ function wechatOrigin(commandId: string | undefined) {
  * selected desktop conversation cannot redirect tool access or streaming output.
  * Shared storage, settings, capabilities and the subtask registry remain singular.
  */
+const TOPIC_LEASE_PROCESS_EPOCH = randomUUID();
 type DirectBodyBinding={start:TopicDirectWorkStart;executionKey:string;unresolved:Map<string,"failed"|"unknown">};
 type DirectToolClass="observe"|"substantive";
 function directBodyToolClass(name:string,args:Record<string,unknown>):DirectToolClass|undefined{
@@ -694,6 +695,8 @@ class AssistantRuntimeLane {
   authorityFingerprint: string | undefined;
   topicAuthority: TopicAuthority | undefined;
   topicLeases = new Map<string, TopicLease>();
+  /** Set from the exact durable inbox/accepted V2 command BEFORE Topic selection. */
+  topicLeaseBody: TopicLeaseBodyBinding | undefined;
   selectedTopicId: string | undefined;
   sourceKey: string | undefined;
   scopeDecisionKey: string|undefined;
@@ -1372,6 +1375,8 @@ export class MoriAssistantService {
         await this.openMainDesktopConversation();
     }
     this.recoverDirectWorkReceipts();
+    // Exact native terminal/pre-native proof only; never sweep expired leases.
+    this.recoverTopicLeases();
     this.scheduleMainReviewDrain();
     if (!this.topicStore && this.workTracking) {
       for (const id of this.store.state.taskIds) {
@@ -2682,6 +2687,9 @@ export class MoriAssistantService {
           lane.freshScopeDecision=!!item.authority&&!item.topicId&&
             !!(this.topicStore?.topicSessionByThread(item.threadId)||this.deps.conversations.getThreadCoreSession(item.threadId));
           lane.sourceKey = item.sourceKey ?? item.id;
+          lane.topicLeaseBody=item.authority?{assistantId:this.assistantId,scopeId:item.authority.scopeId,
+            threadId:item.threadId,commandId:item.id,runId:"mori-run-"+item.id,messageId:item.messageId,sourceKey:lane.sourceKey,
+            ...(item.inboxKey?{inboxKey:item.inboxKey}:{}),processId:process.pid,processEpoch:TOPIC_LEASE_PROCESS_EPOCH}:undefined;
           lane.selectedTopicId = undefined;
           if (item.authority) this.assertTopicAuthority(item.authority);
           if (item.topicId) await this.selectTopic(item.topicId);
@@ -2690,6 +2698,13 @@ export class MoriAssistantService {
             const c = this.inbox.claim(item.inboxKey,{turnId:`mori-run-${item.id}`,...(current?{contentVersion:current.contentVersion+1}:{})});
             if (!c?.attemptId) throw new Error("此请求已处理、撤回或正在核对。");
             inboxAttempt = c.attemptId;
+            if(lane.topicLeaseBody){
+              const updated={...lane.topicLeaseBody,inboxAttemptId:c.attemptId};
+              for(const lease of lane.topicLeases.values())
+                if(!this.topicStore?.bindTurnInboxAttempt(lease,lane.topicLeaseBody,c.attemptId))
+                  throw new Error("原本体租约的收件尝试未能可靠绑定，未启动执行。");
+              lane.topicLeaseBody=updated;
+            }
           }
           await this.run(item.prompt, item.source, item.id, item.threadId, item.scheduled, item.images, item.knowledgeRefs);
           if (item.inboxKey && inboxAttempt) this.inbox?.settle(item.inboxKey,inboxAttempt,{state:"consumed",receipt:`mori-run-${item.id}`});
@@ -2707,6 +2722,7 @@ export class MoriAssistantService {
           this.scheduleMainReviewDrain();
           lane.selectedTopicId = undefined;
           lane.sourceKey = undefined;
+          lane.topicLeaseBody=undefined;
           lane.activeTurnRunning = false;
           lane.drainPromise = undefined;
           this.subtasks.pump();
@@ -4656,6 +4672,7 @@ export class MoriAssistantService {
   desktopTopicSidebar(pairedWechat?:string): TopicSidebarView {
     const store=this.topicStore, result:TopicSidebarView={topics:[],unassigned:[]};
     if(!store)return result;
+    this.recoverTopicLeases();
     const scopes=new Map<string,TopicAuthority>();
     const local=this.desktopSessions().filter(s=>this.isPureDesktopConversation(s.threadId));
     const all=this.store.state.sessions.filter(s=>!!this.deps.conversations.getThread(s.threadId));
@@ -4714,7 +4731,8 @@ export class MoriAssistantService {
         // archived-looking history, not an unfinished business commitment.
         const historyOnly=topic.needsClassification&&visible.length===0&&
           !sessions.some(s=>s.kind==="project"||s.state==="current");
-        let unfinished=visible.length===0&&topic.lifecycle==="open"&&!historyOnly;
+        const leaseRecovery=store.turnReconciliation(topic.id,auth);
+        let unfinished=!!leaseRecovery||visible.length===0&&topic.lifecycle==="open"&&!historyOnly;
         const projected=visible.map(item=>{
           const facts=store.readExecutionFacts(item.id,topic.id,auth).filter(f=>f.specRevision===item.specRevision&&!f.superseded).map(f=>f.state);
           const runtime=this.readDesktopWorkItemRuntime(auth,topic.id,item.id),dates=store.readWorkActivityDates(item.id,topic.id,auth);
@@ -4731,6 +4749,7 @@ export class MoriAssistantService {
           return {id:item.id,title:title(item.title,"事项"),stage,...(ownerAttention?{attention:{...ownerAttention,prompt:title(ownerAttention.prompt,"请查看原需确认内容")}}:{})};
         });
         result.topics.push({id:topic.id,title:title(topic.title,"主题"),updatedAt,unfinished,
+          ...(leaseRecovery?{leaseRecovery}:{}),
           ...(!unfinished&&!historyOnly?{completedAt:completedAt??topic.updatedAt}:{}),...(historyOnly?{historyOnly:true}:{}),open:topic.lifecycle==="open"&&!historyOnly,sessions,items:projected});
       }
     }
@@ -4819,6 +4838,89 @@ export class MoriAssistantService {
     try{this.assertTopicAuthority(auth);return true;}catch{return false;}
   }
 
+  private topicLeaseActive(candidate:TopicLeaseRecoveryCandidate):boolean {
+    return [...this.lanes.values()].some(lane=>lane.activeTurnRunning&&
+      lane.topicLeases.get(candidate.topicId)?.token===candidate.token);
+  }
+  private priorTopicProcessGone(body:TopicLeaseBodyBinding):boolean {
+    if(!Number.isSafeInteger(body.processId)||body.processId<=0)return false;
+    // Same live process/epoch or reused PID remains unresolved. ESRCH is
+    // sufficient for the process check only, never proof of a remote terminal.
+    if(body.processEpoch===TOPIC_LEASE_PROCESS_EPOCH||body.processId===process.pid)return false;
+    try{process.kill(body.processId,0);return false;}
+    catch(error){return (error as NodeJS.ErrnoException)?.code==="ESRCH";}
+  }
+  /** Legacy schema has no body binding; derive only a unique, trusted original
+   * Inbox + V2 command/turn link. Never infer from latest run, text or time. */
+  private legacyTopicLeaseBody(candidate:TopicLeaseRecoveryCandidate):TopicLeaseRecoveryProof["body"]|undefined {
+    const byOwner=this.inbox?.get(candidate.owner);
+    const commandId=byOwner
+      ?byOwner.turnId?.startsWith("mori-run-")?byOwner.turnId.slice("mori-run-".length):undefined
+      :candidate.owner;
+    if(!commandId)return;
+    const runId="mori-run-"+commandId,messageId="mori-user-"+commandId;
+    const inbox=byOwner??this.inbox?.getBySourceRef(messageId);
+    if(!inbox||inbox.scopeId!==candidate.scopeId||inbox.principalId!==candidate.principalId||
+      inbox.authorityVersion!==candidate.authorityVersion||inbox.turnId!==runId||
+      (!byOwner&&(inbox.sourceRef!==messageId||inbox.identity.sourceId!==commandId)))return;
+    if(["desktop","wechat","schedule"].includes(inbox.identity.platform)&&
+      (inbox.identity.targetId!==this.assistantId||inbox.identity.channelId!==this.assistantId||inbox.sourceRef!==messageId))return;
+    const v2=this.deps.conversations.conversationV2();
+    const threads=[...new Set(this.store.state.sessions.map(s=>s.threadId))].filter(id=>{
+      const m=v2.getMessage(id,messageId);
+      return m?.turnId===runId&&v2.hasVerifiedMoriBodyReceipt(m);
+    });
+    if(threads.length!==1)return;
+    return {assistantId:this.assistantId,scopeId:candidate.scopeId,threadId:threads[0]!,commandId,runId,messageId,
+      sourceKey:candidate.owner,inboxKey:inbox.key,...(inbox.attemptId?{inboxAttemptId:inbox.attemptId}:{})};
+  }
+  /** Startup and on-demand recovery never execute the model, replay an Inbox
+   * action, change WorkItem truth, or release a separate native/effect fence. */
+  private recoverTopicLeases(topicId?:string):void {
+    const store=this.topicStore;if(!store)return;
+    const v2=this.deps.conversations.conversationV2();
+    for(const candidate of store.recoveryCandidates(topicId)){
+      if(this.topicLeaseActive(candidate))continue;
+      try{
+        const body=candidate.bindingMalformed?undefined:candidate.body??this.legacyTopicLeaseBody(candidate);
+        const receipt=body?.inboxKey?this.inbox?.get(body.inboxKey):undefined;
+        const mismatchedReceipt=!!body?.inboxKey&&(!receipt||receipt.scopeId!==candidate.scopeId||
+          receipt.principalId!==candidate.principalId||receipt.authorityVersion!==candidate.authorityVersion||
+          receipt.turnId!==undefined&&receipt.turnId!==body.runId||
+          body.inboxAttemptId!==undefined&&receipt.attemptId!==body.inboxAttemptId);
+        let reason:string|undefined;
+        if(!body||mismatchedReceipt||body.assistantId!==this.assistantId||body.scopeId!==candidate.scopeId||body.sourceKey!==candidate.owner||
+          !this.store.state.sessions.some(s=>s.threadId===body.threadId))reason="原回合与实际执行身份尚未确认，未重复运行。";
+        else if(candidate.body&&!this.priorTopicProcessGone(candidate.body))reason="原本体进程仍可能运行，等待明确执行回执。";
+        else{
+          const evidence=v2.moriBodyLeaseEvidence(body.threadId,body.messageId,body.runId);
+          if(evidence&&(!candidate.body&&evidence.kind==="pre_native_unstarted"||
+            evidence.kind==="pre_native_unstarted"&&this.deps.conversations.listThreadFollowUps(body.threadId).some(f=>f.conversationMessageId===body.messageId))){
+            reason="原生启动状态待核对，未重复运行。";
+          }else if(evidence){
+            const auth:TopicAuthority={scopeId:candidate.scopeId,principalId:candidate.principalId,
+              authorityVersion:candidate.authorityVersion,contextFingerprint:candidate.contextFingerprint,
+              isOwner:candidate.principalId===OWNER_PRINCIPAL_ID};
+            const retireSession=!this.canUseTopicAuthority(auth);
+            if(store.recoverProvenTurn(candidate,{...evidence,body,retireSession}))continue;
+            reason="原回合绑定已变化，待核对。";
+          }else reason="原生回合结束状态尚未确认，未重复运行。";
+        }
+        if(reason)store.noteTurnReconciliation(candidate,reason);
+      }catch{/* Fail closed: old scoped lease is preserved even if a store is unavailable. */
+        try{store.noteTurnReconciliation(candidate,"原回合回执暂不可核对，未重复运行。");}catch{}
+      }
+    }
+  }
+  /** Authorized Topic-level refresh/selection can safely recheck newly
+   * available evidence without re-running a model or force-unlocking anything. */
+  recheckTopicLease(topicId:string,auth:TopicAuthority):TopicLeaseRecoveryState|undefined {
+    this.assertTopicAuthority(auth);
+    this.topicStore!.getTopic(topicId,auth);
+    this.recoverTopicLeases(topicId);
+    return this.topicStore!.turnReconciliation(topicId,auth);
+  }
+
   private releaseTopicLeases(lane: AssistantRuntimeLane): void {
     for (const lease of lane.topicLeases.values()) this.topicStore?.releaseTurn(lease);
     lane.topicLeases.clear();
@@ -4829,6 +4931,12 @@ export class MoriAssistantService {
     if(!store||!auth)throw new Error("没有经过验证的话题权限。");
     this.assertTopicAuthority(auth);
     if(this.lane.topicLeases.has(topicId)){this.lane.selectedTopicId=topicId;return;}
+    // An unresolved old Topic must not force a five-minute blind wait. A
+    // positively recovered terminal/pre-start proof instead allows selection.
+    const unresolved=this.recheckTopicLease(topicId,auth);
+    if(unresolved)throw new Error("原话题回合待核对："+unresolved.reason+" 可先处理其他话题，原任务不会重跑。");
+    const body=this.lane.topicLeaseBody;
+    if(!body)throw new Error("本体原输入身份未建立，不能开启话题写入。");
     // Each tool call is serialized per body lane. Release any previous logical
     // Topic selection only after its atomic action has returned, then acquire
     // the next Topic. Never hold two Topic locks in opposing order.
@@ -4852,12 +4960,12 @@ export class MoriAssistantService {
       session=store.bindSession({topicId,threadId,auth});
     }
     const until=Date.now()+Math.min(this.deps.foregroundTimeoutMs??300000,300000);
-    let lease=store.acquireTurn(topicId,auth,session.threadId,this.lane.sourceKey??this.lane.threadId,Date.now(),this.deps.foregroundTimeoutMs??300000);
+    let lease=store.acquireTurn(topicId,auth,session.threadId,body.sourceKey,Date.now(),this.deps.foregroundTimeoutMs??300000,body);
     while(!lease&&Date.now()<until&&!this.closed&&!this.lane.stopped){
       await new Promise(resolve=>setTimeout(resolve,100));
       this.lane.runAbort?.signal.throwIfAborted();
       this.assertTopicAuthority(auth);
-      lease=store.acquireTurn(topicId,auth,session.threadId,this.lane.sourceKey??this.lane.threadId,Date.now(),this.deps.foregroundTimeoutMs??300000);
+      lease=store.acquireTurn(topicId,auth,session.threadId,body.sourceKey,Date.now(),this.deps.foregroundTimeoutMs??300000,body);
     }
     if(!lease)throw new Error("这个话题的原回合仍在处理或待核对，本次没有重复执行。");
     this.lane.topicLeases.set(topicId,lease);
@@ -4871,6 +4979,7 @@ export class MoriAssistantService {
     const str=(k:string)=>typeof args[k]==="string"?String(args[k]).trim():"";
     const sourceKey=this.lane.sourceKey??this.activeCommand, actionKey=str("actionKey");
     if(name==="mori_topic_catalog") {
+      this.recoverTopicLeases();
       const q=str("query").toLocaleLowerCase();
       // Search the full authorized catalogue before bounding the returned page.
       // Several search terms can match different goal/summary fields; the
@@ -4883,7 +4992,7 @@ export class MoriAssistantService {
         const score=!q?0:material.includes(q)?100:words.reduce((n,word)=>n+(material.includes(word)?1:0),0);
         return {entry,score};
       }).sort((a,b)=>b.score-a.score).slice(offset,offset+limit).map(({entry})=>({
-        ...entry,items:entry.items.map(i=>({...i,ownerReviewPending:store.hasPendingOwnerReview(i.id,entry.topic.id,auth),executions:store.listTopicWorkExecutions(i.id,entry.topic.id,auth)}))}));
+        ...entry,leaseRecovery:store.turnReconciliation(entry.topic.id,auth),items:entry.items.map(i=>({...i,ownerReviewPending:store.hasPendingOwnerReview(i.id,entry.topic.id,auth),executions:store.listTopicWorkExecutions(i.id,entry.topic.id,auth)}))}));
     }
     if(name==="mori_topic_select") {
       const existing=str("topicId");

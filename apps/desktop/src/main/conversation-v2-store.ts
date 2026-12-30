@@ -4404,6 +4404,40 @@ export class ConversationV2Store {
     }catch{return false;}
   }
 
+  /** Recovery evidence for the exact Mori body turn that owns a semantic
+   * Topic lease. A projected thread status, a local failed/cancelled run or a
+   * nearby terminal is not native completion. Never infer it from text/time. */
+  moriBodyLeaseEvidence(conversationId:string,messageId:string,runId:string):
+    {kind:"body_completed"|"pre_native_unstarted";evidenceRef:string}|undefined {
+    return this.readTransaction(()=>{
+      const m=this.getMessage(conversationId,messageId);
+      if(!m||m.isDeleted||m.turnId!==runId||!this.hasVerifiedMoriBodyReceipt(m))return;
+      const owned=this.moriBodyAcceptance(m)!;
+      const events=this.db.prepare(`SELECT seq,event_id,type,payload_json,run_id,turn_id,message_id FROM conversation_events_v2
+        WHERE conversation_id=? AND (message_id=? OR turn_id=? OR run_id=?) ORDER BY seq`)
+        .all(conversationId,messageId,runId,runId) as Array<{seq:number;event_id:string;type:string;payload_json:string;run_id:string|null;turn_id:string|null;message_id:string|null}>;
+      const accepted=events.filter(e=>e.type==="message.accepted"&&e.message_id===messageId&&e.turn_id===runId);
+      if(accepted.length!==1||accepted[0]!.seq!==owned.receipt.accepted_seq)return;
+      const runs=this.db.prepare("SELECT run_id,turn_id,status FROM conversation_runs_v2 WHERE conversation_id=? AND (run_id=? OR turn_id=?)")
+        .all(conversationId,runId,runId) as Array<{run_id:string;turn_id:string;status:string}>;
+      const terminal=events.filter(e=>["run.completed","run.failed","run.cancelled","run.interrupted"].includes(e.type)&&e.run_id===runId&&e.turn_id===runId);
+      const started=events.filter(e=>e.type==="run.started"&&e.run_id===runId&&e.turn_id===runId);
+      if(m.status==="final"&&runs.length===1&&runs[0]!.run_id===runId&&runs[0]!.turn_id===runId&&runs[0]!.status==="completed"&&
+        started.length===1&&terminal.length===1&&terminal[0]!.type==="run.completed"&&terminal[0]!.seq>started[0]!.seq){
+        try{if(JSON.parse(terminal[0]!.payload_json).status==="completed")return {kind:"body_completed",evidenceRef:terminal[0]!.event_id};}catch{}
+        return;
+      }
+      // The normal body writes run.started BEFORE any native call. A pre-start
+      // receipt has just one exact accepted event and no provider input, linked
+      // dispatch, run, history target or work event of its own.
+      if(m.status!=="queued"||m.runId||m.historyTarget||runs.length||events.length!==1||this.runForAcceptedInput(conversationId,messageId))return;
+      if(this.db.prepare(`SELECT 1 FROM conversation_provider_inputs_v2 WHERE conversation_id=? AND
+        (message_id=? OR json_extract(source_json,'$.metadata.conversationV2MessageId')=? OR json_extract(source_json,'$.runAttemptId')=?) LIMIT 1`)
+        .get(conversationId,messageId,messageId,runId))return;
+      return {kind:"pre_native_unstarted",evidenceRef:accepted[0]!.event_id};
+    });
+  }
+
   /** Narrow append-only proof of the historic startup bug: the generic project
    * recovery tried an assistant body prompt before its handoff service existed.
    * That exact failure precedes all native dispatch. A normal failed attempt,

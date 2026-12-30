@@ -59,6 +59,38 @@ export interface TopicLease {
   authorityVersion: string;
   contextFingerprint: string;
 }
+/** Exact body turn identity, separate from the Topic session's physical pointer.
+ * A scope-decision body may select a Topic whose current session is another thread. */
+export interface TopicLeaseBodyBinding {
+  assistantId: string;
+  scopeId: string;
+  threadId: string;
+  commandId: string;
+  runId: string;
+  messageId: string;
+  sourceKey: string;
+  inboxKey?: string;
+  inboxAttemptId?: string;
+  processId: number;
+  processEpoch: string;
+}
+export interface TopicLeaseRecoveryState {
+  state: "needs_reconciliation";
+  reason: string;
+}
+export interface TopicLeaseRecoveryCandidate extends TopicLease {
+  scopeId: string;
+  body?: TopicLeaseBodyBinding;
+  bindingMalformed?: boolean;
+  recovery?: TopicLeaseRecoveryState;
+}
+/** Only the trusted body host constructs a proof from exact durable V2 records. */
+export interface TopicLeaseRecoveryProof {
+  kind: "body_completed" | "pre_native_unstarted";
+  body: Omit<TopicLeaseBodyBinding, "processId" | "processEpoch"> & { processId?: number; processEpoch?: string };
+  evidenceRef: string;
+  retireSession: boolean;
+}
 export type TopicBusinessState =
   | "open"
   | "awaiting_review"

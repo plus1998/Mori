@@ -362,6 +362,7 @@ export function TopicActivityPanel({
               <header>
                 <h4>{topic.title}</h4>
                 {topic.summary && <p>{topic.summary}</p>}
+                {topic.leaseRecovery&&<p role="status" className="ma-lease-recovery"><strong>{ui("原回合待核对")}</strong> · {ui(topic.leaseRecovery.reason)} {ui("打开话题时会重新核对原回执。")}</p>}
               </header>
               {topic.items.length === 0 && <p className="ma-empty">{ui("暂时没有事项")}</p>}
               {topic.items.map((item) => (

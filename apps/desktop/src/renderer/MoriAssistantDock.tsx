@@ -342,10 +342,12 @@ export function TopicSidebarList({assistantId,view,currentSessionId,sessionBusy,
           <ChevronRight size={15} className={open?"is-open":""} aria-hidden/>
           <span className="mori-sidebar-feed-copy"><strong>{topic.title}</strong>
             <span>{i18n.t("moriSidebar.topicCount",{sessions:topic.sessions.length,items:topic.items.length})}
-              {topic.historyOnly?" · "+moriOperatorUiText("历史记录 · 待分类"):!topic.open?" · "+i18n.t("moriSidebar.archived"):""}</span>
+              {topic.historyOnly?" · "+moriOperatorUiText("历史记录 · 待分类"):!topic.open?" · "+i18n.t("moriSidebar.archived"):""}
+              {topic.leaseRecovery?" · "+moriOperatorUiText("原回合待核对"):""}</span>
           </span>
         </button>
         {open?<div className="mori-topic-sidebar-detail">
+          {topic.leaseRecovery&&<p role="status" className="mori-sidebar-empty">{moriOperatorUiText(topic.leaseRecovery.reason)} {moriOperatorUiText("打开话题时会重新核对原回执。")}</p>}
           {topic.sessions.length?<><div className="mori-sidebar-group-title">{i18n.t("moriSidebar.relatedSessions")}</div>
             <ul className="mori-sidebar-feed">{topic.sessions.map(sessionRow)}</ul></>:<p className="mori-sidebar-empty">{i18n.t("moriSidebar.noRelatedSession")}</p>}
           {topic.items.length?<><div className="mori-sidebar-group-title">{i18n.t("moriSidebar.itemProgress")}</div>

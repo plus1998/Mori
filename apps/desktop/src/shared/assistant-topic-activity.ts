@@ -1,3 +1,4 @@
+import type { TopicLeaseRecoveryState } from "./mori-topic";
 /** Renderer contract: logical references are opaque and never shown or sent to an executor. */
 export const topicActivityControls = [
   "append",
@@ -66,6 +67,7 @@ export interface TopicActivityGroup {
   title: string;
   summary: string;
   open: boolean;
+  leaseRecovery?: TopicLeaseRecoveryState;
   items: TopicActivityItem[];
 }
 /** Minimum read view for an original project thread; key is an opaque stale-binding guard, not authority. */
@@ -108,6 +110,7 @@ export interface TopicSidebarView {
     /** Migration metadata with no current execution/real work, presented read-only. */
     historyOnly?: boolean;
     open: boolean;
+    leaseRecovery?: TopicLeaseRecoveryState;
     sessions: TopicSidebarSession[];
     items: Array<{ id: string; title: string; stage: TopicActivityStage;attention?:TopicSidebarAttention }>;
   }>;
