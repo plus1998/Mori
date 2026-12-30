@@ -21,6 +21,7 @@ import type {
   TopicShareApproval,
   TopicDirectWorkIntent,
   TopicDirectWorkStart,
+  TopicMainReviewWake,
   DesktopRevisionDelivery,
 } from "../shared/mori-topic";
 
@@ -1977,10 +1978,74 @@ export class MoriTopicStore {
           sourceKey: direct.review.sourceKey,
           actionKey: direct.review.actionKey,
         });
+      if (!direct.review) this.prepareMainReviewWake({itemId:current.id,topicId:current.topicId,specRevision:current.specRevision,auth,originalSourceKey:row.source_key});
       this.run("UPDATE assistant_message_bindings SET prepared_context_json=NULL WHERE id=?", actionId);
       return this.getCurrentWorkItem(current.id, auth)!;
     });
   }
+  /** A new result awaiting Main review is durable in the existing business action
+   * ledger. Do not scan/backfill old completed items and do not infer acceptance.
+   * A second event for the same exact execution set reuses the first obligation. */
+  prepareMainReviewWake(input:{itemId:string;topicId:string;specRevision:number;auth:TopicAuthority;originalSourceKey:string}):TopicMainReviewWake|undefined{
+    return this.transaction(()=>{
+      const item=this.getCurrentWorkItem(input.itemId,input.auth);
+      if(!item||item.topicId!==input.topicId||item.specRevision!==input.specRevision||item.businessState!=="awaiting_review")return;
+      if((this as MoriTopicStore&{hasPendingOwnerReview?:(itemId:string,topicId:string,auth:TopicAuthority)=>boolean})
+        .hasPendingOwnerReview?.(item.id,item.topicId,input.auth))return;
+      const facts=this.readExecutionFacts(item.id,item.topicId,input.auth).filter(f=>!f.superseded&&f.specRevision===item.specRevision)
+        .sort((a,b)=>a.executionKey.localeCompare(b.executionKey));
+      if(!facts.some(f=>f.state==="succeeded"&&f.receipt!=null)||facts.some(f=>f.state!=="succeeded"&&f.state!=="cancelled"||f.state==="succeeded"&&f.receipt==null))return;
+      const executionKeys=facts.map(f=>f.executionKey);
+      const sourceKey="main-review:"+canonicalHash([input.auth.scopeId,item.id,item.specRevision,executionKeys]);
+      const actionKey="verify_results";
+      const prior=this.findActionForSource(input.auth.scopeId,sourceKey,actionKey,input.auth);
+      if(prior)return this.mainReviewWake(prior.id,input.auth);
+      // The immutable evidence cites true persisted execution receipts; result text
+      // is data for Main, never a programmatically generated business decision.
+      const snapshot={topicId:item.topicId,itemId:item.id,specRevision:item.specRevision,title:item.title.slice(0,2000),objective:item.objective.slice(0,16000),
+        evidenceTruncated:item.objective.length>16000,executions:facts.map(f=>({...f,receipt:JSON.stringify(f.receipt??null),
+          superseded:undefined}))};
+      const receiptLimit=Math.max(500,Math.min(12000,Math.floor(30000/facts.length)));
+      for(const f of snapshot.executions)if(f.receipt.length>receiptLimit){f.receipt=f.receipt.slice(0,receiptLimit);snapshot.evidenceTruncated=true;}
+      let body=JSON.stringify(snapshot);
+      // Preserve a valid bounded evidence envelope. If the original objective or
+      // any receipt cannot fit, the Main must not infer a complete verification.
+      if(body.length>60000)body=JSON.stringify({...snapshot,evidenceTruncated:true,executions:snapshot.executions.slice(0,24).map(f=>({...f,receipt:f.receipt.slice(0,500)}))});
+      if(body.length>60000)body=JSON.stringify({topicId:item.topicId,itemId:item.id,specRevision:item.specRevision,title:item.title.slice(0,1000),
+        objective:item.objective.slice(0,8000),evidenceTruncated:true,executions:[]});
+      const a=this.commitAction({sourceKey,actionKey,scopeId:input.auth.scopeId,topicId:item.topicId,itemId:item.id,intent:"main_review_wake",
+        targetRef:item.id,expectedSpecRevision:item.specRevision,payload:{executionKeys,body},auth:input.auth});
+      const wake:TopicMainReviewWake={...input,actionId:a.id,sourceKey,actionKey,executionKeys,body};
+      this.run("UPDATE assistant_message_bindings SET prepared_context_json=? WHERE id=? AND status='prepared'",JSON.stringify(wake),a.id);
+      return wake;
+    });
+  }
+  mainReviewWake(id:string,auth:TopicAuthority):TopicMainReviewWake|undefined{
+    const r=this.row("SELECT * FROM assistant_message_bindings WHERE id=? AND intent='main_review_wake' AND status IN ('prepared','committed')",id);
+    if(!r||!r.prepared_context_json||r.scope_id!==auth.scopeId||r.principal_id!==auth.principalId||
+       r.authority_version!==auth.authorityVersion||r.context_fingerprint!==auth.contextFingerprint)return;
+    const wake=JSON.parse(r.prepared_context_json) as TopicMainReviewWake;
+    const item=this.getCurrentWorkItem(wake.itemId,auth);
+    if(!item||item.topicId!==wake.topicId||item.specRevision!==wake.specRevision)return;
+    return wake;
+  }
+  isMainReviewDue(wake:TopicMainReviewWake):boolean{
+    const item=this.getCurrentWorkItem(wake.itemId,wake.auth);
+    if(!item||item.topicId!==wake.topicId||item.specRevision!==wake.specRevision||item.businessState!=="awaiting_review")return false;
+    const facts=this.readExecutionFacts(item.id,item.topicId,wake.auth).filter(f=>!f.superseded&&f.specRevision===item.specRevision);
+    return facts.some(f=>f.state==="succeeded"&&f.receipt!=null)&&facts.every(f=>f.state==="cancelled"||f.state==="succeeded"&&f.receipt!=null)&&
+      canonicalHash(facts.map(f=>f.executionKey).sort())===canonicalHash([...wake.executionKeys].sort());
+  }
+  pendingMainReviewWakes():TopicMainReviewWake[]{
+    return this.rows("SELECT prepared_context_json FROM assistant_message_bindings WHERE intent='main_review_wake' AND status='prepared' AND prepared_context_json IS NOT NULL ORDER BY created_at,id")
+      .map(r=>JSON.parse(r.prepared_context_json));
+  }
+  finishMainReviewRegistration(wake:TopicMainReviewWake,busMessageId:string):void{
+    const current=this.mainReviewWake(wake.actionId,wake.auth);
+    if(!current||current.sourceKey!==wake.sourceKey)return;
+    this.settleAction(wake.actionId,"committed",{busMessageId});
+  }
+
   private mapShare(r: Row): TopicShareGrant {
     return {
       id: r.id,

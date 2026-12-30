@@ -672,3 +672,42 @@ test("direct Main execution binding is durable across reopen and an uncertain ol
     expect(()=>f.s.beginDirectWork({...start,runId:"new-attempt",sourceKey:"other",actionKey:"other"})).toThrow("已有执行");
   }finally{f.o.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test("Main review wake atomically survives SQLite restart, with no inferred review or historical backfill",()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"main-review-outbox-"));
+  const file=path.join(dir,"operator.sqlite");
+  let f=fixture(new DatabaseSync(file));
+  try{
+    const {sc,auth}=f.scope(),topic=f.s.createTopic({scopeId:sc.id,title:"Main review",auth});
+    const item=f.o.createTopicWorkItem({topicId:topic.id,title:"Direct",objective:"Verify and deliver",sourceKey:"original",actionKey:"create",auth});
+    // Model completion intent alone is not evidence. Exact Main native proof is
+    // required before the outbox exists.
+    const direct=f.s.commitAction({scopeId:auth.scopeId,itemId:item.id,topicId:topic.id,sourceKey:"original",actionKey:"direct",intent:"direct_completion",
+      targetRef:item.id,payload:{evidence:"actual result"},expectedSpecRevision:1,auth});
+    f.s.prepareDirectWork({actionId:direct.id,itemId:item.id,topicId:topic.id,specRevision:1,auth,threadId:"main",runId:"actual",evidence:"actual"});
+    expect(f.s.pendingMainReviewWakes()).toHaveLength(0);
+    f.s.finishDirectWork(direct.id,{threadId:"main",runId:"actual",answerIds:["stored-answer"]},auth);
+    const wake=f.s.pendingMainReviewWakes()[0]!;
+    expect(wake).toMatchObject({itemId:item.id,topicId:topic.id,specRevision:1,originalSourceKey:"original"});
+    expect(f.s.getCurrentWorkItem(item.id,auth)?.businessState).toBe("awaiting_review");
+    f.o.close();f=fixture(new DatabaseSync(file));
+    expect(f.s.pendingMainReviewWakes()).toEqual([wake]);
+    expect(f.s.mainReviewWake(wake.actionId,auth)).toEqual(wake);
+    expect(f.s.prepareMainReviewWake({itemId:item.id,topicId:topic.id,specRevision:1,auth,originalSourceKey:"another-evidence-event"})).toEqual(wake);
+    expect(f.s.isMainReviewDue(wake)).toBeTrue();
+    f.s.finishMainReviewRegistration(wake,"durable-bus-id");
+    f.o.close();f=fixture(new DatabaseSync(file));
+    expect(f.s.pendingMainReviewWakes()).toHaveLength(0);
+    expect(f.s.mainReviewWake(wake.actionId,auth)).toEqual(wake);
+    expect(f.s.getCurrentWorkItem(item.id,auth)?.businessState).toBe("awaiting_review");
+    const changed=f.s.mutateWorkItem({itemId:item.id,topicId:topic.id,expectedSpecRevision:1,objective:"new user requirement",sourceKey:"new",actionKey:"revision",auth});
+    expect(changed.specRevision).toBe(2);
+    expect(f.s.mainReviewWake(wake.actionId,auth)).toBeUndefined();
+    expect(f.s.isMainReviewDue(wake)).toBeFalse();
+    const historical=f.o.createTopicWorkItem({topicId:topic.id,title:"Old unrelated",objective:"Legacy completed native result",sourceKey:"old",actionKey:"item",auth});
+    f.s.registerExecution({executionKey:"old-native",itemId:historical.id,topicId:topic.id,specRevision:1,attempt:"old",auth,execution:{key:"old-native",status:"running",threadId:"project"}});
+    f.s.recordExecution({executionKey:"old-native",itemId:historical.id,topicId:topic.id,specRevision:1,attempt:"old",state:"succeeded",auth,receipt:{native:"old"}});
+    expect(f.s.getCurrentWorkItem(historical.id,auth)?.businessState).toBe("awaiting_review");
+    expect(f.s.pendingMainReviewWakes()).toHaveLength(0);
+  }finally{f.o.close();fs.rmSync(dir,{recursive:true,force:true});}
+});

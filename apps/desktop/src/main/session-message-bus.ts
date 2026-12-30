@@ -1548,6 +1548,11 @@ export class SessionMessageBus {
     const merged={...previous,...ack};
     if(!ack.detail && (ack.state==="accepted"||ack.state==="stopped"||ack.state==="consumed"))delete merged.detail;
     if(!ack.detail && ack.state==="unknown")merged.detail="原生消费状态待核对，不自动重投。";
+    // Persist a derived business obligation before a verified consumed receipt
+    // becomes terminal. The hook is synchronous/idempotent, not native dispatch.
+    const adapter=this.adapters.get(record.command.assistantId);
+    if(ack.state==="consumed"&&adapter?.prepareReceipt&&adapter.authorize(record.command))
+      adapter.prepareReceipt(structuredClone(record.command),{...structuredClone(merged),busMessageId:previous.busMessageId});
     if (ack.state==="not_delivered") {
       // Known non-delivery, including a steer race: preserve the same message and its text
       // for a later native turn; unknown dispatch must never fall through to this branch.

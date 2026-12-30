@@ -394,6 +394,24 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      await callMcp(tasks,'mori_run_project_bash',request.args);
    })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.includes('[本体内部验收]')){
+   (async()=>{
+     const raw=text.split('\\n').find(line=>line.startsWith('{"topicId":'));
+     if(!raw)throw Error('missing exact review evidence');
+     const evidence=JSON.parse(raw);
+     const reviewMode=evidence.objective.includes('自动验收成功')||evidence.title==='review-auto-worker';
+     const failedMode=evidence.objective.includes('验收原生中断');
+     if(failedMode){send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:'synthetic native review failure'}}}});return;}
+     if(reviewMode){
+       let rejected=false;
+       try{await callMcp(tasks,'mori_run_project_bash',{command:'printf BAD >> guard-proof.txt',actionKey:'review-duplicate-write'},false,true);}
+       catch(error){rejected=true;}
+       if(!rejected)throw Error('review wake must not execute another effect');
+       await callMcp(tasks,'mori_topic_review',{topicId:evidence.topicId,itemId:evidence.itemId,expectedSpecRevision:evidence.specRevision,decision:'accepted',evidence:'已核对原执行回执和目标，实际结果符合要求',actionKey:'review-main-exact'},false,true);
+     }
+     text=reviewMode?'内部核对通过。':'内部核对仍待更充分证据。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
   else if(text.startsWith('fixture-direct-')){
    (async()=>{
      const mode=text.split('\\n')[0].split(' ')[0];
@@ -418,7 +436,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
        item=await invoke('mori_topic_revise_item',{topicId:topic.id,itemId:prior.items[0].id,objective:prior.items[0].objective+'；补充核对',expectedSpecRevision:prior.items[0].specRevision,actionKey:'revise-original'});
      } else {
        topic=await invoke('mori_topic_select',{title:'签到调查',actionKey:'new-topic'});
-       item=await invoke('mori_topic_create_item',{topicId:topic.id,title:'核对签到流程',objective:'调查并交付核对结果',actionKey:'new-item'});
+       item=await invoke('mori_topic_create_item',{topicId:topic.id,title:'核对签到流程',objective:mode==='fixture-direct-review-auto'?'调查并交付核对结果；自动验收成功':mode==='fixture-direct-review-failed'?'调查并交付核对结果；验收原生中断':'调查并交付核对结果',actionKey:'new-item'});
      }
      await invoke('mori_topic_begin_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,actionKey:'direct-start'});
      if(mode==='fixture-direct-revoke'){
@@ -433,7 +451,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
        text='已经执行部分操作，仍需完成验收。';complete();return;
      }
      await invoke('mori_topic_complete_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,evidence:'真实文件写入和读回通过',actionKey:'direct-complete'});
-     if(mode==='fixture-direct-await-review'){text='已有直接工作结果，仍待正式验收。';complete();return;}
+     if(['fixture-direct-await-review','fixture-direct-review-auto','fixture-direct-review-failed'].includes(mode)){text='已有直接工作结果，仍待正式验收。';complete();return;}
      if(mode==='fixture-direct-after-complete'){
        await denied('mori_run_project_bash',{command:'printf BAD >> guard-proof.txt',actionKey:'late-after-completion'});
        await denied('mori_topic_review',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,decision:'accepted',evidence:'不应通过',actionKey:'late-review'});
@@ -6506,3 +6524,83 @@ test("v3 Main late substantive call invalidates persisted direct completion inst
     expect(await fs.readFile(path.join(f.service.workspacePath,"guard-proof.txt"),"utf8")).toBe("A");
   }finally{await f.close();}
 },15000);
+
+
+test("v3 missing direct Main review gets one actual scoped native review wake, never another project side effect",async()=>{
+  const f=await directTopicDecisionFixture();
+  const reviews=()=>f.db.prepare("SELECT bus_message_id,endpoint_state,endpoint_receipt FROM session_messages WHERE json_extract(endpoint_request,'$.payload.mainReviewActionId') IS NOT NULL").all() as Array<{bus_message_id:string;endpoint_state:string;endpoint_receipt:string}>;
+  try{
+    await f.send("fixture-direct-review-auto","direct-auto");
+    const result=f.operator.topics.catalog(f.auth.scopeId,f.auth)[0]!,item=result.items[0]!;
+    expect(item.businessState).toBe("awaiting_review");
+    expect(f.operator.topics.pendingMainReviewWakes()).toHaveLength(1);
+    expect(f.operator.topics.readExecutionFacts(item.id,result.topic.id,f.auth)).toMatchObject([{state:"succeeded"}]);
+    for(let n=0;n<500&&reviews()[0]?.endpoint_state!=="consumed";n++)await Bun.sleep(10);
+    const rows=reviews();expect(rows).toHaveLength(1);expect(rows[0]?.endpoint_state).toBe("consumed");
+    expect(f.operator.topics.getCurrentWorkItem(item.id,f.auth)?.businessState).toBe("accepted");
+    const receipt=JSON.parse(rows[0]!.endpoint_receipt);
+    const v2=f.conversations.conversationV2();
+    expect(receipt.turnId).toBe("mori-run-"+rows[0]!.bus_message_id);
+    expect(receipt.nativeId).toBe(f.operator.topics.currentSession(result.topic.id,f.auth)?.threadId);
+    expect(v2.getRun(receipt.nativeId,receipt.turnId)?.status).toBe("completed");
+    expect(v2.toolsPage(receipt.nativeId,receipt.turnId).tools.find(t=>t.name==="mori_topic_review")?.status).toBe("completed");
+    expect(await fs.readFile(path.join(f.service.workspacePath,"guard-proof.txt"),"utf8")).toBe("A");
+    expect(f.operator.topics.readExecutionFacts(item.id,result.topic.id,f.auth)).toHaveLength(1);
+    await f.service["drainMainReviews"]();await f.bus.drainEndpoints(f.service.assistantId);
+    expect(reviews()).toHaveLength(1);
+  }finally{await f.close();}
+},20000);
+
+test("v3 native review failure is unknown and not retried or falsely accepted",async()=>{
+  const f=await directTopicDecisionFixture();
+  try{
+    await f.send("fixture-direct-review-failed","direct-review-failed");
+    const result=f.operator.topics.catalog(f.auth.scopeId,f.auth)[0]!,item=result.items[0]!;
+    const rows=()=>f.db.prepare("SELECT bus_message_id,endpoint_state,endpoint_receipt FROM session_messages WHERE json_extract(endpoint_request,'$.payload.mainReviewActionId') IS NOT NULL").all() as Array<{bus_message_id:string;endpoint_state:string;endpoint_receipt:string}>;
+    for(let n=0;n<500&&(!rows()[0]||rows()[0]?.endpoint_state!=="unknown"||!JSON.parse(rows()[0]!.endpoint_receipt).nativeId);n++)await Bun.sleep(10);
+    expect(rows()).toHaveLength(1);expect(rows()[0]?.endpoint_state).toBe("unknown");
+    const receipt=JSON.parse(rows()[0]!.endpoint_receipt);
+    expect(f.conversations.conversationV2().getRun(receipt.nativeId,receipt.turnId)?.status).toBe("failed");
+    expect(f.operator.topics.getCurrentWorkItem(item.id,f.auth)?.businessState).toBe("awaiting_review");
+    for(let i=0;i<3;i++){await f.service["drainMainReviews"]();await f.bus.drainEndpoints(f.service.assistantId);}
+    expect(rows()).toHaveLength(1);expect(rows()[0]?.endpoint_state).toBe("unknown");
+    expect(await fs.readFile(path.join(f.service.workspacePath,"guard-proof.txt"),"utf8")).toBe("A");
+  }finally{await f.close();}
+},20000);
+
+test("v3 consumed native worker result with missing decision gets one Main-only review wake",async()=>{
+  const f=await scopedWorkerFixture();
+  try{
+    // Inject a separate business-ledger write failure exactly at native receipt
+    // advancement. The actual result has completed in the native Main; the Bus
+    // must not seal consumption until the durable new review obligation exists.
+    const originalPrepare=f.operator.topics.prepareMainReviewWake.bind(f.operator.topics);
+    let blocked=true,failures=0;
+    f.operator.topics.prepareMainReviewWake=input=>{
+      if(blocked){failures++;throw Error("synthetic business-ledger write failure");}
+      return originalPrepare(input);
+    };
+    const {item,task}=await f.start("review-auto-worker","short factual report");
+    const results=()=>f.db.prepare("SELECT bus_message_id,endpoint_state,endpoint_request FROM session_messages WHERE meta_kind='endpoint.result'").all() as Array<{bus_message_id:string;endpoint_state:string;endpoint_request:string}>;
+    for(let n=0;n<500&&!failures;n++)await Bun.sleep(10);
+    expect(failures).toBeGreaterThan(0);
+    const delivery=results().find(r=>JSON.parse(r.endpoint_request).from.kind==="subtask")!;
+    expect(delivery).toBeDefined();
+    expect(delivery.endpoint_state).not.toBe("consumed");
+    expect(f.operator.topics.pendingMainReviewWakes()).toHaveLength(0);
+    const deliveredId=delivery.bus_message_id;
+    expect(f.conversations.conversationV2().getRun(f.threadId,"mori-run-"+deliveredId)?.status).toBe("completed");
+    blocked=false;
+    for(let n=0;n<1200&&f.operator.topics.getCurrentWorkItem(item.id,f.auth)?.businessState!=="accepted";n++){
+      if(n%50===0)await f.bus.drainEndpoints(f.service.assistantId);
+      await Bun.sleep(10);
+    }
+    expect(task.status).toBe("completed");
+    expect(f.operator.topics.getCurrentWorkItem(item.id,f.auth)?.businessState).toBe("accepted");
+    for(let n=0;n<200&&results().some(r=>r.endpoint_state!=="consumed");n++)await Bun.sleep(10);
+    const all=results();
+    expect(all.filter(r=>JSON.parse(r.endpoint_request).from.kind==="subtask")).toMatchObject([{bus_message_id:deliveredId,endpoint_state:"consumed"}]);
+    expect(all.filter(r=>JSON.parse(r.endpoint_request).payload.mainReviewActionId)).toMatchObject([{endpoint_state:"consumed"}]);
+    expect(f.operator.topics.readExecutionFacts(item.id,f.topic.id,f.auth)).toHaveLength(1);
+  }finally{await f.close();}
+},25000);

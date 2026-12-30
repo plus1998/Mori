@@ -52,6 +52,10 @@ export interface SessionEndpointAdapter {
     command: SessionEndpointCommand,
     attempt: { busMessageId: string; receipt?: SessionEndpointReceipt },
   ): Promise<SessionEndpointAck | undefined>;
+  /** Persist idempotent derived business obligations before a verified receipt
+   * advances. Failure leaves the prior receipt available for native reconcile.
+   * No native effects, notifications or model runs in this hook. */
+  prepareReceipt?(command: SessionEndpointCommand, receipt: SessionEndpointReceipt): void;
   onReceipt?(command: SessionEndpointCommand, receipt: SessionEndpointReceipt): void;
 }
 export type SessionEndpointBus = Pick<

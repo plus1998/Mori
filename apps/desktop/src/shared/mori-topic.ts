@@ -192,6 +192,21 @@ export interface TopicDirectWorkIntent {
   review?: { sourceKey: string; actionKey: string; evidence: string };
 }
 
+/** Durable outbox for one Main-only re-evaluation of an exact, already executed
+ * WorkItem version. This is not a native execution retry or an acceptance. */
+export interface TopicMainReviewWake {
+  actionId:string;
+  itemId:string;
+  topicId:string;
+  specRevision:number;
+  auth:TopicAuthority;
+  originalSourceKey:string;
+  sourceKey:string;
+  actionKey:string;
+  executionKeys:string[];
+  body:string;
+}
+
 /** Recorded by a trusted desktop confirmation, not an externally writable grant. */
 export type DesktopRevisionTarget =
   | { kind: "subtask"; id: string; runId: string }
