@@ -396,6 +396,14 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      text='我找到了两项名称相同但目标不同的部署：'+same.flatMap(x=>x.items.map(i=>i.objective)).join('；')+'。你指的是哪一个？';complete();
    })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
   }
+  else if(text.startsWith('fixture-wake-existing:')){
+   (async()=>{
+     const a=JSON.parse(text.slice('fixture-wake-existing:'.length).split('\\n')[0]);
+     await callMcp(tasks,'mori_im_acknowledge_messages',{messageIds:[a.original]},false,true);
+     await callMcp(tasks,'mori_im_send_message',{channelId:a.channelId,chatId:a.chatId,chatType:'group',replyToMessageId:a.wake,text:'又一次确认'},false,true);
+     text='原业务消息已有确认。';complete();
+   })().catch(error=>send({method:'turn/completed',params:{threadId:thread,turn:{id:'turn-'+turn,status:'failed',error:{message:String(error)}}}}));
+  }
   else if(text.startsWith('fixture-wake-project:')){
    (async()=>{
      const a=JSON.parse(text.slice('fixture-wake-project:'.length).split('\\n')[0]);
@@ -5891,7 +5899,7 @@ test("v3 background result wakes original authorized body and only the body send
   }finally{await f.close();}
 },35000);
 
-test.each(["new","legacy","legacy-edited","recalled","multiple"] as const)("v3 ignored request + pure @ + project result replies once to proven business message (%s)",async(mode)=>{
+test.each(["new","legacy","legacy-edited","recalled","multiple","already-replied"] as const)("v3 ignored request + pure @ + project result replies once to proven business message (%s)",async(mode)=>{
   const project=await fs.realpath(await temp());
   const f=await scopedWorkerFixture({realTaskMessages:true},service=>{service["deps"].desktopProjects=()=>[{path:project,name:"测试项目"}];});
   try{
@@ -5930,18 +5938,42 @@ test.each(["new","legacy","legacy-edited","recalled","multiple"] as const)("v3 i
     expect(resolver.resolveFeishuWakeBusinessReply(meta,auth,otherUser.record.platformMessageId)).toBeUndefined();
     const item=f.operator.createTopicWorkItem({topicId:topic.id,title:"图片弹窗重试",objective:"修复图片超时",sourceKey:waking.key,actionKey:"item",auth});
     const outbound:Array<{text:string;replyToMessageId:string}>=[];let ack=0;
+    if(mode==="already-replied"){
+      const address={platform:"feishu",channelId,chatId,chatType:"group",threadKey:"reply:"+original,replyToMessageId:original};
+      const p=f.operator.enqueueOutbox({channelId,opType:"send_message",intentKey:"prior-confirmation",payload:{address,text:"原 Main 已确认方案 B",sourceKey:original,opts:{replyInThread:false},authority:auth}});
+      f.operator.claimOutbox(p.id);f.operator.updateOutboxStatus(p.id,"sent",{messageId:"prior-sent-receipt"});
+      f.operator.recordOutboundMessage({channelId,platformMessageId:"prior-sent-receipt",chatId,chatType:"group",replyToMessageId:original,msgType:"text",contentPreview:"原 Main 已确认方案 B"});
+    }
     f.service.onImToolCall=async(name,args,m,a)=>{
       if(name==="mori_im_acknowledge_messages"){ack++;const ids=mode==="multiple"?[original,otherUser.record.platformMessageId]:[original];
-        expect(args.messageIds).toEqual(ids);return {results:ids.map(messageId=>({messageId,status:"added"}))};}
+        expect(args.messageIds).toEqual(ids);
+        if(mode==="already-replied"){
+          const proof=resolver.resolveFeishuWakeBusinessReply(m!,auth,original)!;
+          const wakeReplyCoverage=resolver["wakeBusinessCoverage"](m!,auth,proof);
+          expect(wakeReplyCoverage).toMatchObject({sent:true,messageId:"prior-sent-receipt"});
+          return {results:[{messageId:original,status:"already_replied"}],wakeReplyCoverage};
+        }
+        return {results:ids.map(messageId=>({messageId,status:"added"}))};}
       expect(name).toBe("mori_im_send_message");expect(a).toEqual(auth);
       if(m?.businessReplyTarget){
         expect(resolver.resolveFeishuWakeBusinessReply(m,auth,m.businessReplyTarget.messageId)).toEqual(m.businessReplyTarget);
+      }
+      if(mode==="already-replied"){
+        expect(args.replyToMessageId).toBe(original);
+        expect(m?.businessReplyTarget?.messageId).toBe(original);
+        return resolver["wakeBusinessCoverage"](m!,auth,m!.businessReplyTarget!);
       }
       const text=String(args.text),replyToMessageId=String(args.replyToMessageId),id="sent-"+(outbound.length+1);
       outbound.push({text,replyToMessageId});
       f.operator.recordOutboundMessage({channelId,platformMessageId:id,chatId,chatType:"group",replyToMessageId,msgType:"text",contentPreview:text});
       return {sent:true,messageId:id,...args};
     };
+    if(mode==="already-replied"){
+      await f.service.send("fixture-wake-existing:"+JSON.stringify({channelId,chatId,original,wake}),"feishu","wake-existing",[],{targetThreadId:thread,topicAuthority:auth,topicId:topic.id,imMeta:meta});
+      expect(ack).toBe(1);expect(outbound).toEqual([]);expect(f.service.store.state.taskIds).toEqual([]);
+      expect(f.operator.wakeBusinessOutbox(channelId,chatId,original).filter(r=>r.status==="sent")).toHaveLength(1);
+      return;
+    }
     await f.service.send("fixture-wake-project:"+JSON.stringify({itemId:item.id,project,original,...(mode==="multiple"?{selected:[original,otherUser.record.platformMessageId]}:{})}),"feishu","wake-dispatch",[],
       {topicId:topic.id,topicAuthority:auth,targetThreadId:thread,sourceKey:waking.key,imMeta:meta});
     expect(ack).toBe(1);
@@ -5952,7 +5984,7 @@ test.each(["new","legacy","legacy-edited","recalled","multiple"] as const)("v3 i
     if(mode==="legacy"||mode==="legacy-edited")delete binding.origin.wakeBusinessReply; // existing on-disk execution, reconstruct from exact ACK + dispatch
     const recall=()=>f.operator.inbox.recall({platform:"feishu",channelId,targetId:"work_default",sourceId:original},chatId,[scope.id]);
     if(mode==="recalled")expect(recall()).toBe(1);
-    expect(outbound.map(m=>m.replyToMessageId)).toEqual([wake]); // dispatch acknowledgement, not final result
+    expect(outbound.map(m=>m.replyToMessageId)).toEqual([original]); // canonical initial acknowledgement, not final result
     const v2=f.conversations.conversationV2(),requestId=v2.latestUserMessageId(work)!;
     const event={conversationId:work,runId:"project-completed",turnId:"native-project-completed",occurredAt:new Date().toISOString()};
     v2.appendRuntime({...event,type:"run.started",eventId:randomUUID(),payload:{status:"running"}});

@@ -7492,7 +7492,21 @@ export class MoriAssistantService {
         if ("workUpdates" in input) throw new Error("只能在回复原飞书主人消息时提交跟进事项。");
         return call(toolName, input, source === "feishu" || source==="task" ? imMeta : undefined, origin?.topicWork?.auth??this.lane.topicAuthority);
       };
-      return reply ? reply.call(name, args, (input) => invoke(name, input)) : invoke(name, args);
+      const result=await (reply ? reply.call(name, args, (input) => invoke(name, input)) : invoke(name, args));
+      if(!worker&&name==="mori_im_acknowledge_messages"&&reply&&imMeta&&!imMeta.topicResultReply&&this.lane.topicAuthority){
+        const ids=Array.isArray(args.messageIds)?[...new Set(args.messageIds)]:[];
+        const ack=result as {results?:Array<{messageId?:string;status?:string}>;wakeReplyCoverage?:unknown}|undefined;
+        // A real tool selection is semantic evidence of which older message
+        // the empty mention refers to. Do not infer this from group adjacency,
+        // matching text, or a model's explanation.
+        if(ids.length===1&&typeof ids[0]==="string"&&ack?.results?.length===1&&ack.results[0]!.messageId===ids[0]&&
+           ["added","duplicate","pending_triage","already_replied","reply_pending"].includes(ack.results[0]!.status??"")){
+          const proof=this.resolveFeishuWakeBusinessReply?.(imMeta,this.lane.topicAuthority,ids[0]);
+          if(proof&&reply.bindWakeBusinessReply(proof,ack.wakeReplyCoverage))imMeta.businessReplyTarget=proof;
+          else if(imMeta.businessReplyTarget?.messageId!==ids[0]){reply.releaseWakeBusinessReply();delete imMeta.businessReplyTarget;}
+        }else if(ids.length>1){reply.releaseWakeBusinessReply();delete imMeta.businessReplyTarget;}
+      }
+      return result;
     }
     if (MORI_KNOWLEDGE_TOOL_NAME_SET.has(name)) {
       if (!this.onKnowledgeToolCall) {

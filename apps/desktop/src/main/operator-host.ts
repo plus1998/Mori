@@ -2567,6 +2567,45 @@ export class OperatorHost {
     return {messageId,sourceRef:original.id,inboxKey:source.key,contentVersion:source.contentVersion};
   }
 
+  /** A selected pure mention can be satisfied by the other turn's exact
+   * business reply, but only if it was actually sent after the mention arrived.
+   * A prior completed response may instead be the subject of a real follow-up.
+   * Pending/unknown transport intents are never counted as sent or reissued. */
+  private wakeBusinessCoverage(meta:MoriAssistantImMessageMeta,auth:TopicAuthority,proof:import("../shared/mori-assistant").MoriFeishuBusinessReply){
+    const live=this.resolveFeishuWakeBusinessReply(meta,auth,proof.messageId);
+    if(!live||live.sourceRef!==proof.sourceRef||live.inboxKey!==proof.inboxKey||live.contentVersion!==proof.contentVersion)
+      throw new Error("补接的原业务消息已变化，未发送。");
+    const wake=this.store.findInboundEventByPlatformMessageId(meta.channelId!,meta.platformMessageId!)!;
+    const original=this.store.inboundEvent(proof.sourceRef)!;
+    const rows=this.store.wakeBusinessOutbox(meta.channelId!,meta.chatId!,proof.messageId).filter(row=>{
+      const p=row.payload, a=p.address as ChannelAddress|undefined, owner=p.authority as TopicAuthority|undefined;
+      return a?.platform==="feishu"&&a.channelId===meta.channelId&&a.chatType==="group"&&a.chatId===meta.chatId&&a.replyToMessageId===proof.messageId&&
+        owner?.scopeId===auth.scopeId&&owner.principalId===auth.principalId&&owner.authorityVersion===auth.authorityVersion&&
+        (p.originalReplyRef===undefined?proof.contentVersion===1:p.originalReplyRef===proof.inboxKey&&p.originalReplyVersion===proof.contentVersion)&&
+        row.createdAt>=original.receivedAt;
+    });
+    for(const row of rows){
+      if(row.status!=="sent"||!row.messageId)continue;
+      const out=this.store.outboundByReceipt(meta.channelId!,row.messageId);
+      if(!out||out.recalledAt||out.createdAt<wake.receivedAt||out.chatId!==meta.chatId||out.replyToMessageId!==proof.messageId||!this.store.workGroupSentText(out))continue;
+      return {state:"sent" as const,sent:true,channelId:meta.channelId!,chatId:meta.chatId!,replyToMessageId:proof.messageId,messageId:row.messageId,alreadyReplied:true};
+    }
+    for(const row of rows){
+      if(row.status!=="sent"||(row.updatedAt>=wake.receivedAt&&!row.messageId))
+        return {state:row.status==="pending"||row.status==="sending"?"pending" as const:"unknown" as const,sent:false,replyToMessageId:proof.messageId};
+      // A sent record without a matching, visible audit receipt must never be
+      // treated as successful coverage, nor recreated on the wake's address.
+      if(row.messageId&&row.updatedAt>=wake.receivedAt&&!this.store.outboundByReceipt(meta.channelId!,row.messageId))
+        return {state:"unknown" as const,sent:false,replyToMessageId:proof.messageId};
+    }
+    // When Gate 1 has positively admitted the exact source and the original
+    // owner turn is still running, a naked wake is not another task. A merely
+    // discretionary/ignored message must still be eligible for real pickup.
+    const source=this.store.inbox.get(proof.inboxKey),batch=original.batchId?this.store.getMessageBatch(original.batchId):undefined;
+    if(source?.classification==="related"&&batch&&["queued","triaging"].includes(batch.status))
+      return {state:"pending" as const,sent:false,replyToMessageId:proof.messageId};
+  }
+
   /**
    * Privileged Owner-only IM Bot Tool execution surface for MoriAssistantService.
    * Allows Mori to actively list chats/members/messages, reply with @mentions,
@@ -2615,7 +2654,7 @@ export class OperatorHost {
     const resolveChannelId = (): string => str("channelId") || this.defaultFeishuChannelId;
 
     if (name === "mori_im_acknowledge_messages")
-      return this.acknowledgeSelectedMessages(meta, args.messageIds);
+      return this.acknowledgeSelectedMessages(meta, args.messageIds,capturedAuthority);
 
     if (name === "mori_im_list_channels") {
       return this.listChannelsWithLiveStatus().map((ch) => {
@@ -2943,6 +2982,10 @@ export class OperatorHost {
       };
       const authority=capturedAuthority??this.authorityFromImMeta(meta);
       if(meta?.senderPlatformId&&!authority)throw new Error("原请求权限已失效，未发送");
+      if(meta?.businessReplyTarget&&!meta.topicResultReply&&authority){
+        const coverage=this.wakeBusinessCoverage(meta,authority,meta.businessReplyTarget);
+        if(coverage)return coverage;
+      }
       const res=await this.sendViaOutbox(address,"send_message",{text},{replyInThread,
         ...(mentions.length?{mentions}:{})},meta?.businessReplyTarget?.messageId??meta?.platformMessageId??randomUUID(),authority,false,meta?.businessReplyTarget?.inboxKey,meta?.businessReplyTarget?.contentVersion,
         meta?.topicResultReply&&args.progressOnly!==true?meta.topicResultReplyId:undefined);
@@ -5055,7 +5098,7 @@ export class OperatorHost {
     }
   }
 
-  private async acknowledgeSelectedMessages(meta: MoriAssistantImMessageMeta | undefined, ids: unknown) {
+  private async acknowledgeSelectedMessages(meta: MoriAssistantImMessageMeta | undefined, ids: unknown,authority?:TopicAuthority) {
     if (meta?.platform !== "feishu" || !meta.mentionedBot || meta.chatType !== "group" ||
         !meta.senderIsOwner || !meta.channelId || !meta.chatId || !meta.senderPlatformId ||
         this.store.findPrincipalByIdentity(meta.channelId, meta.senderPlatformId)?.role !== "owner")
@@ -5066,6 +5109,9 @@ export class OperatorHost {
       throw new Error("只能选择本轮 @ 提供的候选消息编号。");
     this.assertImChannelReadyForOutbound(channelId);
     const selected = [...new Set<string>(ids)];
+    const proof=selected.length===1&&authority?this.resolveFeishuWakeBusinessReply(meta,authority,selected[0]!):undefined;
+    const coverage=proof&&authority?this.wakeBusinessCoverage(meta,authority,proof):undefined;
+    if(coverage)return {results:[{messageId:proof!.messageId,status:coverage.state==="sent"?"already_replied":"reply_pending"}],wakeReplyCoverage:coverage};
     const candidates = this.store.mentionCandidates(channelId, chatId, selected);
     if (candidates.length !== selected.length) throw new Error("部分消息已不符合补点条件，未发送。");
     const results = await Promise.all(candidates.map(async ({ messageId, pendingBatchId }) => {

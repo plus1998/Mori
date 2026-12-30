@@ -1,4 +1,4 @@
-import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
+import type { MoriAssistantImMessageMeta, MoriFeishuBusinessReply } from "../shared/mori-assistant";
 import type { AssistantWorkItemRecord } from "../shared/im-operator";
 import { parseWorkUpdates, workUpdatePrompt, type WorkUpdate } from "./mori-feishu-work";
 import { redactThreadError } from "./mori-thread-errors";
@@ -69,10 +69,45 @@ export class FeishuReplyDelivery {
   private delivered = false;
   private completing = false;
   private businessTextDelivered=false;
+  private wakeReplyDeferred=false;
+  private wakeAlreadyHandled=false;
   private failure?: string;
   private preDispatchFailure?: string;
 
-  private constructor(private readonly destination: Destination, private readonly work?: WorkReview, private readonly wakeMessageId?:string) {}
+  private constructor(private destination: Destination, private readonly work?: WorkReview, private wakeMessageId?:string,private readonly taskResult=false) {}
+
+  /** The native Get tool selected an exact, host-verified business message.
+   * The selection alone never constitutes a send receipt. */
+  bindWakeBusinessReply(proof:MoriFeishuBusinessReply,coverage?:unknown):boolean {
+    if(this.taskResult||this.destination.chatType!=="group"||(!this.wakeMessageId&&this.delivered))return false;
+    if(this.wakeMessageId&&this.destination.replyToMessageId!==proof.messageId){this.releaseWakeBusinessReply();return false;}
+    this.wakeMessageId??=this.destination.replyToMessageId;
+    this.destination={...this.destination,replyToMessageId:proof.messageId,replyInThread:false};
+    this.observeWakeCoverage(coverage);
+    return true;
+  }
+  releaseWakeBusinessReply(){
+    if(!this.taskResult&&this.wakeMessageId){
+      this.destination={...this.destination,replyToMessageId:this.wakeMessageId};
+      this.wakeMessageId=undefined;this.wakeReplyDeferred=false;this.wakeAlreadyHandled=false;
+    }
+  }
+  private observeWakeCoverage(value:unknown){
+    if(!this.wakeMessageId||this.taskResult||!value||typeof value!=="object")return false;
+    const receipt=value as Record<string,unknown>;
+    if(receipt.replyToMessageId!==this.destination.replyToMessageId)return false;
+    if(receipt.state==="sent"&&receipt.sent===true&&receipt.channelId===this.destination.channelId&&receipt.chatId===this.destination.chatId&&typeof receipt.messageId==="string"&&receipt.messageId.trim()){
+      this.delivered=true;this.businessTextDelivered=true;this.wakeReplyDeferred=false;this.wakeAlreadyHandled=true;return true;
+    }
+    if((receipt.state==="pending"||receipt.state==="unknown")&&receipt.sent===false){
+      // No fictitious delivery: a distinct original turn/transport owns this
+      // action. Do not synthesize a second reply or reissue an uncertain send.
+      this.wakeReplyDeferred=true;this.wakeAlreadyHandled=true;
+      if(receipt.state==="unknown")this.uncertainAttempt=true;
+      return true;
+    }
+    return false;
+  }
 
   get workPrompt() {
     return this.work?.items.length ? `\n\n${workUpdatePrompt(this.work.items)}` : "";
@@ -92,7 +127,7 @@ export class FeishuReplyDelivery {
     return new FeishuReplyDelivery({
       channelId: meta.channelId, chatId: meta.chatId, chatType: meta.chatType,
       replyToMessageId: meta.businessReplyTarget?.messageId??meta.platformMessageId, replyInThread: meta.businessReplyTarget?false:meta.inThread === true,
-    }, work, meta.businessReplyTarget?meta.platformMessageId:undefined);
+    }, work, meta.businessReplyTarget?meta.platformMessageId:undefined, meta.topicResultReply===true);
   }
 
   private matches(args: Record<string, unknown>) {
@@ -103,6 +138,8 @@ export class FeishuReplyDelivery {
   }
 
   checkTool(name: string) {
+    if(this.wakeAlreadyHandled&&["mori_start_task","mori_start_subtask"].includes(name))
+      throw new Error("本次 @ 选中的原业务消息已有处理或送达记录，不重复派发任务。");
     if (this.completing && (name !== "mori_im_send_message" || this.completingAttempted))
       throw new Error("飞书回复阶段只允许向原消息发送一次文本回复，禁止重复执行任务。");
   }
@@ -117,8 +154,8 @@ export class FeishuReplyDelivery {
     ) return invoke(args);
     const progressOnly = name === "mori_im_send_message" && args.progressOnly === true && !this.completing;
     if(this.wakeMessageId){
-      if(this.uncertainAttempt)throw new Error("原业务结果送达状态待核对，禁止重复发送。");
-      if(name==="mori_im_send_message"&&(this.businessTextDelivered||progressOnly))
+      if(this.uncertainAttempt&&(this.taskResult||!this.wakeReplyDeferred))throw new Error("原业务结果送达状态待核对，禁止重复发送。");
+      if(this.taskResult&&name==="mori_im_send_message"&&(this.businessTextDelivered||progressOnly))
         throw new Error("任务结果只需向原业务消息发送一次最终简明总结，无需额外进度或重复回复。");
       if((args.channelId&&args.channelId!==this.destination.channelId)||(args.chatId&&args.chatId!==this.destination.chatId)||
          (args.chatType&&args.chatType!==this.destination.chatType)||args.platformUserId||
@@ -145,10 +182,11 @@ export class FeishuReplyDelivery {
       ? parseWorkUpdates(workUpdates, this.work.items) : [];
     try {
       const result = await invoke(args);
+      if(this.observeWakeCoverage(result))return result;
       const receipt = result as Record<string, unknown> | undefined;
       if (receipt?.sent === true && receipt.channelId === this.destination.channelId &&
           typeof receipt.messageId === "string" && receipt.messageId.trim() && this.matches(receipt)) {
-        if (!progressOnly) this.delivered = true;
+        if (!progressOnly||(this.wakeMessageId&&!this.taskResult)) this.delivered = true;
         if(this.wakeMessageId&&name==="mori_im_send_message"&&!progressOnly)this.businessTextDelivered=true;
         if (updates.length) {
           try {
@@ -175,7 +213,7 @@ export class FeishuReplyDelivery {
   }
 
   async finish(ask: (prompt: string) => Promise<void>) {
-    if (this.delivered) return;
+    if (this.delivered||this.wakeReplyDeferred) return;
     // Never retry a send whose delivery is uncertain, or copy a desktop answer to a group.
     // Pre-dispatch failures (such as image upload permission errors) never reached the message send API,
     // so allow a single text-only follow-up reply to explain the result to the original Feishu chat.

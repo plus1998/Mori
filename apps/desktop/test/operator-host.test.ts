@@ -20,6 +20,7 @@ import { readFeishuRooms } from "../src/main/feishu-rooms";
 import { RESPONSE_LABELS } from "../src/shared/feishu-rooms";
 import { FEISHU_CAPABILITIES, type FeishuAdapterConfig } from "../src/main/feishu-im-adapter";
 import { DEFAULT_FEISHU_CHANNEL_ID, OperatorHost } from "../src/main/operator-host";
+import { FeishuReplyDelivery } from "../src/main/mori-feishu-reply";
 import type { ProviderStore } from "../src/main/provider-store";
 import { resolveReceptionRoute } from "../src/main/operator-reception-route";
 import type { OperatorSecretCodec } from "../src/main/operator-store";
@@ -2587,5 +2588,78 @@ test("pure @ business result uses actual original-source Outbox receipt and bloc
     expect(host.store.inbox.recall({platform:"feishu",channelId,targetId:"work_default",sourceId:original.platformMessageId},chatId,[auth.scopeId])).toBe(1);
     await expect(host.executeMoriImTool("mori_im_send_message",{...args,text:"禁止重发"},resultMeta,auth)).rejects.toThrow("撤回");
     expect(adapter.sentTexts).toHaveLength(2);
+  }finally{await host.close();}
+});
+
+
+test("pure @ wake after B reuses the other Main turn's actual Outbox receipt; independent follow-ups remain independent",async()=>{
+  let adapter!:FakeFeishuAdapter;
+  const host=new OperatorHost({dataDir:"/tmp",dbPath:":memory:",secretCodec:createTestSecretCodec(),desktopProjects:()=>[],broadcastChanged:()=>{},
+    createFeishuAdapter:cfg=>(adapter=new FakeFeishuAdapter(cfg)),resolveTriageModelRoute:testJevRoute,runOwnerOperator:async()=>""});
+  try{
+    await host.initialize();
+    const channelId=DEFAULT_FEISHU_CHANNEL_ID,chatId="oc_test_group_1",senderPlatformId="ou_owner_001";
+    await host.saveFeishuChannel({config:{appId:"cli_wake_ack",processingMode:"active",groupScopeMode:"allowlist",allowedChatIds:[chatId],groupRequireMention:false,directMessageMode:"owner_only"},appSecret:"fixture"});
+    host.publishPolicy({bundle:{...DEFAULT_OPERATOR_POLICY_BUNDLE,triageModel:{providerId:"prov_jev",modelId:"jev-latest",candidateModelId:"cand_jev"}},requireTriageModel:true});
+    await host.toggleChannel({channelId,enabled:true});host.bindOwnerIdentity({channelId,platformUserId:senderPlatformId});
+    const principal=host.store.findPrincipalByIdentity(channelId,senderPlatformId)!;
+    const stage=(id:string,text:string,mentionedBot:boolean)=>{
+      const m=makeInbound({platformEventId:"evt-"+id,platformMessageId:id,text,mentionedBot,senderType:"user",rawMeta:{senderType:"user",messageType:"text",inThread:false},
+        address:{platform:"feishu",channelId,chatId,chatType:"group",threadKey:id,replyToMessageId:id}});
+      const authority=host.topicAuthority(m,principal);
+      const input=host.store.stageInbound(m,{platform:"feishu",channelId,targetId:"work_default",sourceId:id,scopeId:authority.scopeId,principalId:principal.id,authorityVersion:authority.authorityVersion});
+      return {input,authority};
+    };
+    const args=(id:string,text:string)=>({channelId,chatId,chatType:"group",replyToMessageId:id,replyInThread:false,text});
+    const meta=(id:string,mentionedBot:boolean,ids?:string[])=>({platform:"feishu",channelId,chatId,chatType:"group" as const,senderPlatformId,
+      senderIsOwner:true,mentionedBot,platformMessageId:id,requireFeishuReply:true,...(ids?{mentionCandidateIds:ids}:{})});
+    const b=stage("om_B","B",false),auth=b.authority;
+    host.store.inbox.classifySource(b.input.record.id,"ambient_pending");
+    const claimed=host.store.inbox.claim(b.input.key)!;host.store.inbox.settle(b.input.key,claimed.attemptId!,{state:"consumed"});
+    await Bun.sleep(5);stage("om_ping","",true);
+    // Other original Main turn really sends after the pure @ has arrived.
+    await Bun.sleep(5);
+    const first=await host.executeMoriImTool("mori_im_send_message",args("om_B","收到，按方案 B 开始处理。"),meta("om_B",false),auth);
+    expect(first).toMatchObject({sent:true,messageId:"om_reply_1"});
+    const wakeMeta=meta("om_ping",true,["om_B"]);
+    const ack=await host.executeMoriImTool("mori_im_acknowledge_messages",{messageIds:["om_B"]},wakeMeta,auth) as {results:unknown[];wakeReplyCoverage:unknown};
+    expect(ack.results).toEqual([{messageId:"om_B",status:"already_replied"}]);
+    const proof=host.resolveFeishuWakeBusinessReply(wakeMeta,auth,"om_B")!;
+    const tracker=FeishuReplyDelivery.forMessage(wakeMeta)!;
+    expect(tracker.bindWakeBusinessReply(proof,ack.wakeReplyCoverage)).toBe(true);
+    expect(tracker.isDelivered).toBe(true);
+    // Model tries the old redundant @ confirmation anyway; actual transport is not called again.
+    expect(await tracker.call("mori_im_send_message",args("om_ping","已经派单，没有重复执行。"),input=>host.executeMoriImTool("mori_im_send_message",input,{...wakeMeta,businessReplyTarget:proof},auth))).toMatchObject({sent:true,messageId:"om_reply_1",alreadyReplied:true});
+    await tracker.finish(async()=>{throw Error("must not compensate");});
+    expect(adapter.sentTexts).toHaveLength(1);
+    // The earlier actual reply predates a later genuine nudge, and text in a
+    // new @ is independent: neither is collapsed into B.
+    await Bun.sleep(5);stage("om_later","",true);stage("om_new","顺便查一下其他项目",true);
+    const laterMeta=meta("om_later",true,["om_B"]);
+    expect(host.resolveFeishuWakeBusinessReply(meta("om_new",true,["om_B"]),auth,"om_B")).toBeUndefined();
+    await host.executeMoriImTool("mori_im_send_message",args("om_later","当前正在执行。"),laterMeta,auth);
+    await host.executeMoriImTool("mori_im_send_message",args("om_new","收到另一项独立请求。"),meta("om_new",true),auth);
+    expect(adapter.sentTexts.map(x=>x.address.replyToMessageId)).toEqual(["om_B","om_later","om_new"]);
+    // Exact outbox unknown is not a fake successful delivery and must not be reissued.
+    const uncertain=stage("om_uncertain","未确认的原业务",false);await Bun.sleep(5);stage("om_unknown_ping","",true);
+    const unknownMeta=meta("om_unknown_ping",true,["om_uncertain"]),unknownProof=host.resolveFeishuWakeBusinessReply(unknownMeta,auth,"om_uncertain")!;
+    const pending=host.store.enqueueOutbox({channelId,opType:"send_message",intentKey:"prior-unknown",payload:{address:{platform:"feishu",channelId,chatId,chatType:"group",threadKey:"reply:om_uncertain",replyToMessageId:"om_uncertain"},text:"发送状态未知",sourceKey:"om_uncertain",authority:auth,opts:{replyInThread:false}}});
+    host.store.claimOutbox(pending.id);
+    // An in-flight intent is sufficient to keep the wake deferred; host may
+    // later persist UNKNOWN without allowing a second send.
+    const pendingAck=await host.executeMoriImTool("mori_im_acknowledge_messages",{messageIds:["om_uncertain"]},unknownMeta,auth) as {results:unknown[];wakeReplyCoverage:unknown};
+    expect(pendingAck.results).toEqual([{messageId:"om_uncertain",status:"reply_pending"}]);
+    const deferred=FeishuReplyDelivery.forMessage(unknownMeta)!;
+    deferred.bindWakeBusinessReply(unknownProof,pendingAck.wakeReplyCoverage);
+    expect(deferred.isDelivered).toBe(false);
+    expect(()=>deferred.checkTool("mori_start_task")).toThrow("不重复派发");
+    host.store.updateOutboxStatus(pending.id,"unknown",{lastError:"synthetic transport uncertainty"});
+    expect(await deferred.call("mori_im_send_message",args("om_unknown_ping","不应另发"),input=>host.executeMoriImTool("mori_im_send_message",input,{...unknownMeta,businessReplyTarget:unknownProof},auth))).toMatchObject({state:"unknown",sent:false});
+    expect(deferred.hasUncertainAttempt).toBe(true);
+    await deferred.finish(async()=>{throw Error("must not send again");});
+    expect(adapter.sentTexts).toHaveLength(3);
+    expect(host.store.inbox.recall({platform:"feishu",channelId,targetId:"work_default",sourceId:"om_B"},chatId,[auth.scopeId])).toBe(1);
+    await expect(host.executeMoriImTool("mori_im_acknowledge_messages",{messageIds:["om_B"]},wakeMeta,auth)).rejects.toThrow("撤回");
+    expect(adapter.sentTexts).toHaveLength(3);
   }finally{await host.close();}
 });

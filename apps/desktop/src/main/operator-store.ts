@@ -2976,6 +2976,21 @@ export class OperatorStore {
     const row=this.db.prepare("SELECT * FROM im_outbox WHERE channel_id=? AND intent_key=?").get(channelId,intentKey) as OutboxRow|undefined;
     return row?this.mapOutboxRow(row):undefined;
   }
+  /** Exact business address and source, never compare message text or merely
+   * another delivery in the same group. Host rechecks authority and version. */
+  wakeBusinessOutbox(channelId:string,chatId:string,messageId:string):OutboxRecord[] {
+    const rows=this.db.prepare(`SELECT * FROM im_outbox WHERE channel_id=? AND op_type='send_message'
+      AND status IN ('sent','pending','sending','unknown')
+      AND json_extract(payload_json,'$.sourceKey')=?
+      AND json_extract(payload_json,'$.address.chatId')=?
+      AND json_extract(payload_json,'$.address.replyToMessageId')=?
+      ORDER BY updated_at DESC`).all(channelId,messageId,chatId,messageId) as unknown as OutboxRow[];
+    return rows.map(row=>this.mapOutboxRow(row));
+  }
+  outboundByReceipt(channelId:string,messageId:string):OutboundMessageRecord|undefined {
+    const row=this.db.prepare(`SELECT * FROM im_outbound_messages WHERE channel_id=? AND platform_message_id=?`).get(channelId,messageId) as OutboundMessageRow|undefined;
+    return row?this.mapOutboundMessageRow(row):undefined;
+  }
   getOutboxRecord(id: string): OutboxRecord | undefined {
     const row = this.db.prepare("SELECT * FROM im_outbox WHERE id = ?").get(id) as OutboxRow | undefined;
     return row ? this.mapOutboxRow(row) : undefined;
