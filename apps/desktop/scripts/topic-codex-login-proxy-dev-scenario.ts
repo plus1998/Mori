@@ -3,7 +3,6 @@ import {createServer as createHttpServer} from "node:http";
 import {createServer as createHttpsServer} from "node:https";
 import {connect} from "node:net";
 import {spawnSync} from "node:child_process";
-import {X509Certificate} from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -17,15 +16,13 @@ export async function runCodexLoginProxyScenario(page:Page,app:ElectronApplicati
   if(generated.status!==0)throw Error("TLS fixture creation failed");
   const pem=await fs.readFile(cert,"utf8");
   await app.evaluate(({app},expected)=>{
-    const {X509Certificate}=require("node:crypto");
     app.on("certificate-error",(event,_contents,url,_error,certificate,callback)=>{
       // Only this synthetic, unresolvable fixture host and the exact generated certificate.
       if(new URL(url).hostname!=="oauth-proxy-fixture.invalid")return;
       event.preventDefault();
-      let valid=false;try{valid=new X509Certificate(certificate.data).fingerprint256===expected;}catch{}
-      callback(valid);
+      callback(certificate.data.replace(/\s+/gu,"")===expected);
     });
-  },new X509Certificate(pem).fingerprint256);
+  },pem.replace(/\s+/gu,""));
   let originRequests=0;
   const origin=createHttpsServer({key:await fs.readFile(key),cert:pem},(req,res)=>{
     const url=new URL(req.url??"/","https://oauth-proxy-fixture.invalid");
