@@ -25,7 +25,7 @@
 .first-run-heading p { margin:2px 0 0;font-size:14px;line-height:1.55;color:var(--text-muted); }
 .first-run-form { width:min(100%,566px); margin:0 auto; min-width:0; }
 .first-run-label { display:block;font-size:13px;font-weight:580;margin:12px 0 6px; }
-.first-run-choice-list,.first-run-fields {border:1px solid var(--border-subtle);border-radius:9px;overflow:visible;background:var(--bg-card,var(--bg-main));}
+.first-run-choice-list,.first-run-fields {border:1px solid var(--border-subtle);border-radius:9px;overflow:visible;background:transparent;}
 .first-run-choice-list {overflow:hidden;}
 .first-run-choice { color:var(--text-primary);background:transparent;display:flex;align-items:center;justify-content:flex-start;gap:12px;min-height:43px;width:100%;padding:9px 12px;border:0;text-align:start;cursor:pointer; }
 .first-run-choice+.first-run-choice,.first-run-row+.first-run-row {border-top:1px solid var(--border-subtle);}
@@ -121,3 +121,14 @@ html[data-theme=dark] .first-run-orbit-mori{background:#2d2d2d;border-color:#484
 .first-run-personal .first-run-choice{min-height:37px;padding-block:7px;}
 .first-run-personal .first-run-row{min-height:38px;padding-block:7px;}
 @media(max-width:480px){.mori-settings .first-run-personal label.first-run-row:not(.mori-check):not(.mori-account):not(.mori-toggle){flex-direction:column;align-items:stretch;gap:5px;}.mori-settings .first-run-personal label.first-run-row>input,.mori-settings .first-run-personal label.first-run-row>textarea{max-width:100%;}}
+
+/* The personal first-run guide shares the modal surface rather than adding a second header band. */
+.mori-customization-dialog:has(.first-run-personal) > .mori-customization-header { border-bottom:0; background:transparent; }
+.mori-customization-dialog:has(.first-run-personal) > .mori-customization-header {
+  justify-content:flex-end;
+  padding:9px 18px 0;
+}
+.mori-customization-dialog:has(.first-run-personal) .mori-customization-header-copy {
+  /* Keep the existing aria-labelledby target available to screen readers. */
+  position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+}

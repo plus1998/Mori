@@ -144,7 +144,7 @@ export function FirstRunAccountConnection({method,methodName,defaultProtocol,onB
       }catch(cause){if(!stopped){setError(cause);pendingRef.current=undefined;setPending(undefined);void cancel(target).catch(()=>{});}}
     };
     const off=target.kind==="openaiAccounts"?api.onCodexOauthLoginResult(result=>{
-      if(result.accountId!==target.id||(target.ticket&&result.loginId!==target.ticket)||stopped)return;
+      if(result.accountId!==target.id||(target.ticket&&result.loginId&&result.loginId!==target.ticket)||stopped)return;
       if(!result.success){setError(result.message);pendingRef.current=undefined;setPending(undefined);}
     }):target.kind==="chatgptAccounts"?api.onChatGptSubscriptionLoginResult(result=>{
       const a=result.account as {accountId?:string}|undefined;

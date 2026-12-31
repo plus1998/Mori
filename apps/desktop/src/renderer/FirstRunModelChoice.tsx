@@ -129,7 +129,8 @@ export function FirstRunModelChoice({route,onRoute,onReady,assistantId,onModelSe
   const selectedMethod=configuredMethods.some(m=>m===method)?method:configuredMethods[0]!;
   const methodName=(tab:FirstRunConnectionMethod)=>t(tab==="openaiAccounts"?"firstRun.login":tab==="chatgptAccounts"?"firstRun.oauth":tab==="grokApiKeys"?"firstRun.grokAccount":tab==="antigravityAccounts"?"firstRun.antigravityAccount":"firstRun.provider");
   const chosenLabel=route.model?.providerId==="openai"?f?.login.find(a=>a.id===route.model?.accountId&&a.isLoggedIn)?.name:route.model?.providerId==="eco-coding-chatgpt"?f?.oauth.find(a=>a.accountId===route.model?.accountId&&oauthAvailable(a))?.displayName:f?.modelSettings.providers.find(p=>p.id===route.model?.providerId&&p.enabled&&!p.credentialError)?.name;
-  const currentAccountLabel=account?.name??chosenLabel??connectedAccount?.name;
+  const newAccountLabel=connectedAccount&&f?f.login.find(a=>a.id===connectedAccount.id&&a.isLoggedIn)?.name??f.oauth.find(a=>a.accountId===connectedAccount.id&&oauthAvailable(a))?.displayName??f.grok.find(a=>a.id===connectedAccount.id&&grokAvailable(a))?.name??f.agy.find(a=>a.id===connectedAccount.id&&agyAvailable(a))?.name??f.modelSettings.providers.find(p=>p.id===connectedAccount.id&&p.enabled&&!p.credentialError)?.name:undefined;
+  const currentAccountLabel=account?.name??chosenLabel??newAccountLabel;
   if(connection&&f)return <FirstRunAccountConnection key={connection} method={connection} methodName={methodName(connection)}
     defaultProtocol={route.harness==="claude"?"anthropic":route.harness==="codex"?"openai_responses":"openai_chat_completions"}
     onBack={closeConnection} onConnected={connectionComplete}/>;

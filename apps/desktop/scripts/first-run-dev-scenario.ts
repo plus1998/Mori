@@ -61,7 +61,22 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
   if(skip){
     if(skipModel){
       await software.getByRole("button",{name:"开始使用",exact:true}).click();await expect(software.getByRole("heading",{name:"选择一个 AI 引擎"})).toBeVisible();
-      await expect(software.getByRole("button",{name:"继续",exact:true})).toBeDisabled();await software.getByRole("button",{name:"稍后连接",exact:true}).click();
+      await expect(software.getByRole("button",{name:"继续",exact:true})).toBeDisabled();
+      if(darkCompact){
+        await geometryCheck(software,5);
+        await software.locator(".first-run-harness-list").getByRole("button",{name:/Pi/}).click();
+        await software.getByRole("button",{name:"添加账号",exact:true}).click();
+        await assertSingleForm(software,true);
+        await software.getByRole("button",{name:"Switch to English",exact:true}).click();
+        await expect(software.getByRole("heading",{name:"Add account",exact:true})).toBeVisible();
+        await expect(software.getByRole("textbox",{name:"Provider name",exact:true})).toBeVisible();
+        await page.screenshot({path:path.join(root,"first-run-compact-account-dark-en.png")});
+        await software.getByRole("button",{name:"Return to setup",exact:true}).click();
+        await geometryCheck(software,5);
+        await page.screenshot({path:path.join(root,"first-run-compact-harness-dark-en.png")});
+        await software.getByRole("button",{name:"Switch to Simplified Chinese",exact:true}).click();
+      }
+      await software.getByRole("button",{name:"稍后连接",exact:true}).click();
       await expect(software.getByRole("button",{name:/^通用工作区/})).toHaveAttribute("aria-pressed","true");await software.getByRole("button",{name:"进入工作台",exact:true}).click();
     }else await software.getByRole("button",{name:"先浏览工作台",exact:true}).click();
     await expect(software).toHaveCount(0);await checkState({software:"skipped",assistant:"pending"});
@@ -93,6 +108,34 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
       await expect(software.locator(".first-run-harness-list")).toBeVisible();
       expect(await accountCount()).toEqual(counts);
     }
+    // Actual account creation is followed by a test-only refusal of the
+    // outgoing login IPC, before opening an auth browser/WAN. This exercise
+    // reproduces the user's exact proxy error without forging login success.
+    await software.locator(".first-run-harness-list").getByRole("button",{name:/Codex/}).click();
+    await software.getByRole("button",{name:"添加账号",exact:true}).click();
+    const login=await assertSingleForm(software,false);
+    await login.getByRole("textbox",{name:"账号名称",exact:true}).fill("离线待授权样本");
+    await app.evaluate(()=>{(globalThis as any).__moriFirstRunFailAuth=true;});
+    await login.getByRole("button",{name:"开始授权",exact:true}).click();
+    await expect(login.getByRole("alert").locator("p")).toContainText(/代理/,{timeout:15000});
+    await expect(login.getByRole("alert").locator("p")).not.toContainText("ERR_PROXY_CONNECTION_FAILED");
+    await page.screenshot({path:path.join(root,"first-run-authorization-proxy-failed-zh.png")});
+    const account=await page.evaluate(async()=>{
+      const rows=(await window.eco!.openAIAccountsList()).filter(a=>a.name==="离线待授权样本");
+      if(rows.length!==1)throw Error("Account creation duplicated");
+      return {id:rows[0]!.id,loggedIn:rows[0]!.isLoggedIn};
+    });expect(account.loggedIn).toBe(false);
+    await login.getByRole("button",{name:"重新授权",exact:true}).click();
+    await expect(login.getByRole("alert").locator("p")).toContainText(/代理/);
+    expect(await page.evaluate(async name=>(await window.eco!.openAIAccountsList()).filter(a=>a.name===name).length,"离线待授权样本")).toBe(1);
+    await software.getByRole("button",{name:"Switch to English",exact:true}).click();
+    await expect(login.getByRole("alert").locator("p")).toContainText(/proxy/i);
+    await page.screenshot({path:path.join(root,"first-run-authorization-proxy-failed-en.png")});
+    await software.getByRole("button",{name:"Switch to Simplified Chinese",exact:true}).click();
+    await login.getByRole("button",{name:"返回引导",exact:true}).click();
+    await expect(software.getByRole("button",{name:"继续",exact:true})).toBeDisabled();
+    await app.evaluate(()=>{(globalThis as any).__moriFirstRunFailAuth=false;});
+    await software.locator(".first-run-harness-list").getByRole("button",{name:/Pi/}).click();
     // A disposable loopback service deliberately resets the actual request,
     // then serves a genuine models catalog on the user's explicit Retry.
     // No online login, token, or model completion is called.
@@ -109,7 +152,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     const connection=await assertSingleForm(software,true);
     await connection.getByRole("textbox",{name:"服务商名称",exact:true}).fill("隔离引导服务商");
     await connection.getByRole("textbox",{name:"API 地址",exact:true}).fill(`http://127.0.0.1:${address.port}/v1`);
-    await connection.getByRole("combobox",{name:"接口协议",exact:true}).selectOption("openai_responses");
+    await connection.getByRole("combobox",{name:"接口协议",exact:true}).click();await page.getByRole("option",{name:"OpenAI Responses",exact:true}).click();
     await connection.getByRole("button",{name:"保存并获取模型",exact:true}).click();
     await expect(connection.getByRole("alert")).toBeVisible({timeout:20000});
     await expect(connection.getByRole("alert").locator("p")).not.toContainText(/Error invoking remote method|net::|ECONNRESET|TypeError/);
@@ -124,7 +167,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     available=true;
     await connection.getByRole("button",{name:"重新获取模型",exact:true}).click();
     await expect(connection.getByRole("combobox",{name:"选择模型",exact:true})).toBeEnabled({timeout:15000});
-    await connection.getByRole("combobox",{name:"选择模型",exact:true}).selectOption("onboarding-fixture-model");
+    await connection.getByRole("combobox",{name:"选择模型",exact:true}).click();await page.getByRole("option",{name:"隔离引导模型",exact:true}).click();
     await page.screenshot({path:path.join(root,"first-run-provider-models-retry.png")});
     await connection.getByRole("button",{name:"保存并返回",exact:true}).click();
     await expect(software.locator(".first-run-harness-list")).toBeVisible();
@@ -139,7 +182,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     configuredProviderId=actualProvider.provider.id;configuredCandidateId=actualProvider.candidate.id;
     expect(requests.length).toBeGreaterThanOrEqual(2);expect(requests.every(p=>p.endsWith("/models"))).toBe(true);
     probe.close();
-    await fs.writeFile(path.join(root,"first-run-provider-probe.json"),JSON.stringify({oneProvider:configuredProviderId,oneCandidate:configuredCandidateId,actualRequests:requests,rawErrorNotShown:true,noAccountCreatedOnBack:true},null,2));
+    await fs.writeFile(path.join(root,"first-run-provider-probe.json"),JSON.stringify({oneProvider:configuredProviderId,oneCandidate:configuredCandidateId,actualRequests:requests,rawErrorNotShown:true,noAccountCreatedOnBack:true,actualPendingAccountId:account.id,actualPendingAccountNotAuthorized:true,loginFailureFixture:"intercepted before browser/WAN; actual account record saved once"},null,2));
     await page.screenshot({path:path.join(root,"first-run-model-selected.png")});
     await software.getByRole("button",{name:"继续",exact:true}).click();
     await expect(software.getByRole("heading",{name:"选择一个工作区"})).toBeVisible({timeout:15000});
