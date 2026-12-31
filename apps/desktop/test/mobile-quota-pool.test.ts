@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { DesktopEventCenter } from "../src/main/event-center";
 import { dispatchRemoteRequest } from "../src/main/remote-control";
 import { QuotaPoolStore } from "../src/main/quota-pool-store";
-import { buildMobileQuotaSnapshot, readMobileQuotaRequest, registerMobileQuotaBridge, resolveGrokQuotaReadTarget, publishQuotaPoolsChange, type MobileQuotaAccountSources, type MobileQuotaSnapshot } from "../src/main/mobile-quota-pool";
+import { buildMobileQuotaSnapshot, readMobileQuotaRequest, registerMobileQuotaBridge, resolveGrokQuotaReadTarget, publishQuotaPoolsChange, assertMobileHarnessSwitchTarget, type MobileQuotaAccountSources, type MobileQuotaSnapshot } from "../src/main/mobile-quota-pool";
 import type { ThreadSummary, CoreAvailabilitySnapshot } from "../src/shared/ipc";
 import type { OpenAIAccount } from "../src/shared/openai-account";
 
@@ -125,4 +125,13 @@ test("Grok draft explicitly selects actual account; existing thread cannot fake 
   expect(()=>resolveGrokQuotaReadTarget("missing","x2",find,valid)).toThrow();
   expect(()=>resolveGrokQuotaReadTarget("","missing",find,valid)).toThrow();
   expect(()=>resolveGrokQuotaReadTarget("",undefined,find,valid)).toThrow();
+});
+
+
+test("remote native handoff refuses Mori ownership even with whitespace around the same actual session ID",()=>{
+  const isMori=(id:string)=>id==="assistant-thread";
+  expect(()=>assertMobileHarnessSwitchTarget({source:"mobile"},{threadId:"assistant-thread"},isMori)).toThrow();
+  expect(()=>assertMobileHarnessSwitchTarget({source:"mobile"},{threadId:"  assistant-thread  ",moriOpen:false},isMori)).toThrow();
+  expect(()=>assertMobileHarnessSwitchTarget(undefined,{threadId:"project"},isMori)).toThrow();
+  expect(()=>assertMobileHarnessSwitchTarget({source:"mobile"},{threadId:"project"},isMori)).not.toThrow();
 });

@@ -5,7 +5,7 @@ import { createAssistantSdkBindingFactory } from "./mori-assistant-sdk-binding";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sendGitInput } from "./git-stdin";
 import { QuotaPoolStore } from "./quota-pool-store";
-import { registerMobileQuotaBridge, resolveGrokQuotaReadTarget, publishQuotaPoolsChange, type MobileQuotaContext } from "./mobile-quota-pool";
+import { registerMobileQuotaBridge, resolveGrokQuotaReadTarget, publishQuotaPoolsChange, assertMobileHarnessSwitchTarget, type MobileQuotaContext } from "./mobile-quota-pool";
 import type { QuotaPoolsState } from "../shared/quota-pool";
 import { GrokQuotaRequests } from "./dispatch-quota-refresh";
 import { createRecommendedAccountSelector, type AntigravityRecommendationSources, type CurrentAccount } from "./recommended-account-resolver";
@@ -12513,9 +12513,7 @@ async function registerIpcHandlers(): Promise<void> {
     );
   };
   registerDesktopCommand(IPC_CHANNELS.threadSwitchHarness, switchThreadHarness, async (origin, payload) => {
-    if (origin?.source !== "mobile" || !isRecord(payload) || typeof payload.threadId !== "string" ||
-        moriAssistantManager?.findBySessionThreadId(payload.threadId))
-      throw new Error("Cannot switch Harness for this conversation.");
+    assertMobileHarnessSwitchTarget(origin, payload, id => Boolean(moriAssistantManager?.findBySessionThreadId(id)));
     return switchThreadHarness(payload);
   });
 

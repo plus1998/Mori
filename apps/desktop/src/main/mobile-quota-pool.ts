@@ -319,6 +319,19 @@ export function resolveGrokQuotaReadTarget(
   return { ...(thread ? { threadId: thread.id } : {}), ...(selectedId ? { selectedId } : {}) };
 }
 
+/** The remote transport is authenticated by dispatchRemoteRequest. Do not
+ * trust client whitespace or a client-supplied Mori flag for the actual target. */
+export function assertMobileHarnessSwitchTarget(
+  origin: { source: string } | undefined,
+  payload: unknown,
+  isMoriThread: (id: string) => boolean,
+): void {
+  const raw = record(payload)?.threadId;
+  const id = typeof raw === "string" ? raw.trim() : "";
+  if (origin?.source !== "mobile" || !id || isMoriThread(id))
+    throw new Error("Cannot switch Harness for this conversation.");
+}
+
 export interface MobileQuotaBridgeDeps {
   store: QuotaPoolStore;
   listAccounts: () => Promise<MobileQuotaAccountSources>;
