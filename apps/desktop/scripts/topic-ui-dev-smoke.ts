@@ -51,7 +51,7 @@ await Promise.all(
     fs.mkdir(path.isAbsolute(d) ? d : path.join(root, d), { recursive: true }),
   ),
 );
-const firstRunMode=process.argv.includes("--first-run-fresh")||process.argv.includes("--first-run-skip");
+const firstRunMode=process.argv.includes("--first-run-fresh")||process.argv.includes("--first-run-skip")||process.argv.includes("--first-run-unconfigured");
 const projectOrigin = process.argv.includes("--project-origin");
 const dockOverlap = process.argv.includes("--dock-overlap");
 const modelComposer=process.argv.includes("--composer-model");
@@ -474,7 +474,7 @@ try {
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
   if(firstRunMode){
-    await runFirstRunScenario({page,app:app!,root,profile,workspace,skip:process.argv.includes("--first-run-skip"),reopen:async()=>{await app!.close();app=undefined;return openRealDesktop();}});
+    await runFirstRunScenario({page,app:app!,root,profile,workspace,skip:process.argv.includes("--first-run-skip")||process.argv.includes("--first-run-unconfigured"),skipModel:process.argv.includes("--first-run-unconfigured"),reopen:async()=>{await app!.close();app=undefined;return openRealDesktop();}});
   }else if(globalLocaleMode){
     await runGlobalLocaleScenario(app!,page,root,process.argv.includes("--native-locale"));
   }else if(assistantBilingualMode&&groupFixture){
