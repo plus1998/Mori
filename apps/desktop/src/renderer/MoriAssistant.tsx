@@ -435,7 +435,9 @@ function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, 
       else if (!next) onClose();else {setForm(cleanCustomizationForm);setTab(next);}};
     if(tab==="setup"&&assistantId===PERSONAL_ASSISTANT_ID&&!floating){
       setGuideExitBusy(true);void desktopApi().finishFirstRun("assistant","skipped").then(leave).catch(e=>setGuideExitError(String(e))).finally(()=>setGuideExitBusy(false));
-    }else if(next==="setup"&&floating){void desktopApi().moriTrayOpenMain(assistantId).then(()=>desktopApi().moriAssistantFloating(false));onClose();}
+    }else if(next==="setup"&&floating){
+      setGuideExitBusy(true);void desktopApi().moriTrayOpenMain(assistantId).then(async()=>{await desktopApi().moriAssistantFloating(false);onClose();}).catch(e=>setGuideExitError(String(e))).finally(()=>setGuideExitBusy(false));
+    }
     else leave();
   };
   const request = (next?: MoriCustomizationLocation,global?:AssistantGlobalSettings) => {
@@ -1448,7 +1450,7 @@ export function MoriAssistantPanel({
   const [creatingAssistant,setCreatingAssistant]=useState(false);
   const [removalTarget,setRemovalTarget]=useState<string>();
   const openCustomization = (tab: MoriCustomizationLocation) => {
-    if(floating&&tab==="setup"){void desktopApi().moriTrayOpenMain(activeAssistantId).then(()=>desktopApi().moriAssistantFloating(false));return;}
+    if(floating&&tab==="setup"){void desktopApi().moriTrayOpenMain(activeAssistantId).then(()=>desktopApi().moriAssistantFloating(false)).catch(e=>setError(String(e)));return;}
     setSidebarTab("customize");
     if(!floating)onOpenCards?.();
     setCustomization({ assistantId: activeAssistantId, tab });
