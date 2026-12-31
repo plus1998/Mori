@@ -1,3 +1,4 @@
+import {runQuickConnectionScenario} from "./topic-quick-connection-dev-scenario";
 import {runFirstRunScenario} from "./first-run-dev-scenario";
 import {runAssistantBilingualScenario} from "./topic-assistant-bilingual-dev-scenario";
 /**
@@ -56,6 +57,7 @@ const firstRunMode=process.argv.includes("--first-run-fresh")||process.argv.incl
 const projectOrigin = process.argv.includes("--project-origin");
 const dockOverlap = process.argv.includes("--dock-overlap");
 const modelComposer=process.argv.includes("--composer-model");
+const quickConnectionMode=process.argv.includes("--quick-connection");
 const assistantBilingualMode=process.argv.includes("--assistant-bilingual");
 const workGroupMode=process.argv.includes("--work-group")||assistantBilingualMode;
 const trayPrimaryMode=process.argv.includes("--tray-primary");
@@ -476,6 +478,8 @@ try {
   const page = await openRealDesktop();
   if(firstRunMode){
     await runFirstRunScenario({page,app:app!,root,profile,workspace,skip:process.argv.includes("--first-run-skip")||process.argv.includes("--first-run-unconfigured"),skipModel:process.argv.includes("--first-run-unconfigured"),reopen:async()=>{await app!.close();app=undefined;return openRealDesktop();}});
+  }else if(quickConnectionMode){
+    await runQuickConnectionScenario(page,root);
   }else if(globalLocaleMode){
     await runGlobalLocaleScenario(app!,page,root,process.argv.includes("--native-locale"));
   }else if(assistantBilingualMode&&groupFixture){

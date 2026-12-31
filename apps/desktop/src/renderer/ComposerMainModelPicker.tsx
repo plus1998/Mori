@@ -136,6 +136,7 @@ export function ComposerMainModelPicker({
   invalidLabel,
   onSelect,
   onAddProvider,
+  quickConnectLabel,
   onEditProvider,
   openRequest = 0,
   initialOpen = false,
@@ -197,6 +198,8 @@ export function ComposerMainModelPicker({
   invalidLabel?: string | undefined;
   onSelect: (model: ModelRef) => void | Promise<void>;
   onAddProvider?: (() => void) | undefined;
+  /** Show the shared connection action even when configured models exist. */
+  quickConnectLabel?: string | undefined;
   onEditProvider?: ((providerId: string) => void) | undefined;
 }) {
   const { t, i18n } = useTranslation();
@@ -871,10 +874,10 @@ export function ComposerMainModelPicker({
           </div> : null}
         </div>
       </div>
-      {onAddProvider && !readOnly && !loadingData.has("custom") && candidates.length === 0 ? <button type="button"
+      {onAddProvider && !readOnly && (quickConnectLabel || (!loadingData.has("custom") && candidates.length === 0)) ? <button type="button"
         className="composer-main-model-picker-add-provider"
         onClick={() => { setOpen(false); onAddProvider(); }}>
-        {t("composer.model.addProvider")}
+        {quickConnectLabel ?? t("composer.model.addProvider")}
       </button> : null}
       {displayError ? <div className="composer-main-model-picker-error" role="alert">
         {displayError}

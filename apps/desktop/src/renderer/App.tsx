@@ -16051,6 +16051,7 @@ function App() {
         readOnly={isSavingSettings || !canEditComposerModel}
         onSelect={selectComposerMainModel}
         onAddProvider={openQuickModelConnection}
+        quickConnectLabel={t("quickConnection.add")}
         onEditProvider={(providerId) => openProviderSettings("providers", providerId)}
       />
     );
