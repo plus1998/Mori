@@ -148,7 +148,7 @@ void main() {
         find.text('Cached quota. Current availability is unconfirmed.'),
         findsOneWidget,
       );
-      await tester.tap(find.text('Refresh usage'));
+      await tester.tap(find.byTooltip('Refresh usage'));
       await tester.pumpAndSettle();
       expect(
         wire.calls

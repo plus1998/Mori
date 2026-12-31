@@ -4465,7 +4465,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get quotaPoolTitle => '额度池';
 
   @override
-  String get quotaPoolDescription => '按订阅类型管理额度池。桌面端推荐账号，你决定是否切换。';
+  String get quotaPoolDescription => '推荐来自额度池，切换由你决定。';
+
+  @override
+  String get quotaPoolOutsideTitle => '未加入额度池';
+
+  @override
+  String get quotaPoolEmptyMembers => '暂无池内账号，可从下方加入。';
 
   @override
   String quotaPoolMemberCount(String count) {

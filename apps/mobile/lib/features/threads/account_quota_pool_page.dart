@@ -5,6 +5,8 @@ import 'package:intl/intl.dart';
 import '../../core/locale/app_localizations_ext.dart';
 import '../../core/models/account_quota_pool_models.dart';
 import '../../core/theme/eco_theme.dart';
+import '../../core/theme/eco_icons.dart';
+import '../../core/widgets/eco_action_sheet.dart';
 import '../../core/widgets/eco_grouped_list.dart';
 import '../../core/widgets/eco_modal_sheet.dart';
 import 'account_quota_pool_provider.dart';
@@ -25,6 +27,7 @@ Future<void> showAccountQuotaPool({
   context: context,
   isScrollControlled: true,
   useSafeArea: true,
+  backgroundColor: ecoColors(context).bgMain,
   builder: (_) => FractionallySizedBox(
     heightFactor: .92,
     child: AccountQuotaPoolPage(request: request, onSwitch: onSwitch),
@@ -180,148 +183,175 @@ class _AccountQuotaPoolPageState extends ConsumerState<AccountQuotaPoolPage> {
     }
     final l = context.l10n;
     final eco = ecoColors(context);
+    final inPool =
+        view?.accounts.where((a) => a.inPool).toList(growable: false) ??
+        const <AccountQuotaPoolAccount>[];
+    final outside =
+        view?.accounts.where((a) => !a.inPool).toList(growable: false) ??
+        const <AccountQuotaPoolAccount>[];
+    Widget section(String title, List<AccountQuotaPoolAccount> accounts) =>
+        _PoolSection(
+          title: title,
+          emptyText: l.quotaPoolEmptyMembers,
+          rows: [
+            for (final account in accounts)
+              _AccountRow(
+                key: ValueKey('$selected:${account.id}'),
+                account: account,
+                current: account.id == view?.currentId,
+                recommended: account.id == view?.poolRecommendedId,
+                disabled: disabled,
+                onMembership: snapshot?.pools[selected]?.hasError == true
+                    ? null
+                    : () => _membership(selected, account),
+                onRefresh: account.refreshable
+                    ? () => _refreshQuota(selected, account)
+                    : null,
+                onSwitch:
+                    widget.onSwitch != null &&
+                        snapshot != null &&
+                        snapshot.allows(snapshot.target(selected, account))
+                    ? () => _switch(snapshot.target(selected, account))
+                    : null,
+              ),
+          ],
+        );
     return SafeArea(
       top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    l.quotaPoolTitle,
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-                IconButton(
-                  tooltip: l.commonRefresh,
-                  onPressed: disabled
-                      ? null
-                      : () => _run(() async {
-                          await _fresh();
-                        }),
-                  icon: const Icon(Icons.refresh),
-                ),
-                IconButton(
-                  tooltip: l.commonClose,
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
-            ),
-            Text(
-              l.quotaPoolDescription,
-              style: TextStyle(color: eco.textSecondary, fontSize: 13),
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              children: [
-                for (final provider in accountQuotaPoolProviders)
-                  ChoiceChip(
-                    label: Text(accountQuotaProviderLabel(provider)),
-                    selected: selected == provider,
-                    onSelected: _busy
+      child: ColoredBox(
+        color: eco.bgMain,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const EcoSheetGrabber(),
+              Row(
+                children: [
+                  _QuotaIconAction(
+                    icon: EcoIcons.refresh,
+                    label: l.commonRefresh,
+                    onPressed: disabled
                         ? null
-                        : (_) => setState(() {
-                            _selected = provider;
-                            _message = null;
+                        : () => _run(() async {
+                            await _fresh();
                           }),
                   ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            SizedBox(
-              height: 3,
-              child: disabled
-                  ? const LinearProgressIndicator(minHeight: 3)
-                  : null,
-            ),
-            if (_message != null)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(_message!, style: TextStyle(color: eco.danger)),
-              ),
-            Expanded(
-              child: state.hasError
-                  ? _PoolEmpty(
-                      text: l.quotaPoolReadFailed,
-                      retry: () => ref.invalidate(
-                        accountQuotaPoolSnapshotProvider(widget.request),
-                      ),
-                    )
-                  : view == null
-                  ? _PoolEmpty(text: l.codexQuotaLoading)
-                  : ListView(
-                      padding: const EdgeInsets.only(top: 10, bottom: 16),
-                      children: [
-                        Text(
-                          l.quotaPoolMemberCount(
-                            view.accounts
-                                .where((a) => a.inPool)
-                                .length
-                                .toString(),
-                          ),
-                          style: Theme.of(context).textTheme.titleSmall,
-                        ),
-                        if (snapshot!.pools[selected]?.hasError == true)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Text(
-                              l.quotaPoolReadFailed,
-                              style: TextStyle(color: eco.danger),
-                            ),
-                          ),
-                        if (view.blockedReason != null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Text(
-                              _blockText(context, view.blockedReason!),
-                              style: TextStyle(color: eco.textSecondary),
-                            ),
-                          ),
-                        if (view.accounts.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 20),
-                            child: Text(
-                              l.quotaPoolNoAccounts,
-                              style: TextStyle(color: eco.textSecondary),
-                            ),
-                          ),
-                        for (final account in view.accounts)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: _AccountCard(
-                              key: ValueKey('$selected:${account.id}'),
-                              account: account,
-                              current: account.id == view.currentId,
-                              recommended: account.id == view.poolRecommendedId,
-                              disabled: disabled,
-                              onMembership:
-                                  snapshot.pools[selected]?.hasError == true
-                                  ? null
-                                  : () => _membership(selected, account),
-                              onRefresh: account.refreshable
-                                  ? () => _refreshQuota(selected, account)
-                                  : null,
-                              onSwitch:
-                                  widget.onSwitch != null &&
-                                      snapshot.allows(
-                                        snapshot.target(selected, account),
-                                      )
-                                  ? () => _switch(
-                                      snapshot.target(selected, account),
-                                    )
-                                  : null,
-                            ),
-                          ),
-                      ],
+                  Expanded(
+                    child: Text(
+                      l.quotaPoolTitle,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.titleMedium,
                     ),
-            ),
-          ],
+                  ),
+                  _QuotaIconAction(
+                    icon: EcoIcons.close,
+                    label: l.commonClose,
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              Text(
+                l.quotaPoolDescription,
+                textAlign: TextAlign.center,
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: eco.textMuted),
+              ),
+              const SizedBox(height: 12),
+              _ProviderSegments(
+                selected: selected,
+                onSelected: _busy
+                    ? null
+                    : (provider) => setState(() {
+                        _selected = provider;
+                        _message = null;
+                      }),
+              ),
+              const SizedBox(height: 6),
+              // Preserve layout while the real cache or an action is busy.
+              SizedBox(
+                height: 2,
+                child: disabled
+                    ? const LinearProgressIndicator(minHeight: 2)
+                    : null,
+              ),
+              if (_message != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Text(
+                    _message!,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: eco.danger),
+                  ),
+                ),
+              Expanded(
+                child: state.hasError
+                    ? _PoolEmpty(
+                        text: l.quotaPoolReadFailed,
+                        retry: () => ref.invalidate(
+                          accountQuotaPoolSnapshotProvider(widget.request),
+                        ),
+                      )
+                    : view == null
+                    ? _PoolEmpty(text: l.codexQuotaLoading)
+                    : ListView(
+                        key: PageStorageKey('quota-pool-$selected'),
+                        padding: const EdgeInsets.only(top: 6, bottom: 12),
+                        children: [
+                          if (snapshot!.pools[selected]?.hasError == true)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Text(
+                                l.quotaPoolReadFailed,
+                                style: TextStyle(color: eco.danger),
+                              ),
+                            ),
+                          if (view.blockedReason != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(
+                                    EcoIcons.info,
+                                    size: 14,
+                                    color: eco.textMuted,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      _blockText(context, view.blockedReason!),
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.bodySmall,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          if (view.accounts.isEmpty)
+                            _PoolSection(
+                              title: l.quotaPoolMemberCount('0'),
+                              emptyText: l.quotaPoolNoAccounts,
+                              rows: const [],
+                            )
+                          else ...[
+                            section(
+                              l.quotaPoolMemberCount(inPool.length.toString()),
+                              inPool,
+                            ),
+                            if (outside.isNotEmpty) ...[
+                              const SizedBox(height: 16),
+                              section(l.quotaPoolOutsideTitle, outside),
+                            ],
+                          ],
+                        ],
+                      ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -358,8 +388,188 @@ class _PoolEmpty extends StatelessWidget {
   );
 }
 
-class _AccountCard extends StatelessWidget {
-  const _AccountCard({
+/// Real harness assets, shared by the composer; the selected segment is a
+/// quiet native inset control rather than three independently sized chips.
+class _ProviderSegments extends StatelessWidget {
+  const _ProviderSegments({required this.selected, this.onSelected});
+  final String selected;
+  final ValueChanged<String>? onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final eco = ecoColors(context);
+    final theme = Theme.of(context);
+    return Material(
+      color: eco.cardSurface,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: Row(
+          children: [
+            for (final provider in accountQuotaPoolProviders)
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  enabled: onSelected != null,
+                  onTap: onSelected == null
+                      ? null
+                      : () => onSelected!(provider),
+                  selected: selected == provider,
+                  label: accountQuotaProviderLabel(provider),
+                  excludeSemantics: true,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(9),
+                    onTap: onSelected == null
+                        ? null
+                        : () => onSelected!(provider),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 120),
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 7,
+                        horizontal: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: selected == provider
+                            ? eco.accentSoft
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Image.asset(
+                            'assets/harness-icons/$provider.png',
+                            width: 20,
+                            height: 20,
+                            excludeFromSemantics: true,
+                          ),
+                          const SizedBox(height: 3),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              accountQuotaProviderLabel(provider),
+                              maxLines: 1,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                fontWeight: selected == provider
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                color: selected == provider
+                                    ? eco.accentText
+                                    : eco.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _QuotaIconAction extends StatelessWidget {
+  const _QuotaIconAction({
+    required this.icon,
+    required this.label,
+    this.onPressed,
+  });
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: label,
+    onPressed: onPressed,
+    icon: Icon(icon, size: 19),
+    style: IconButton.styleFrom(
+      minimumSize: const Size.square(44),
+      padding: const EdgeInsets.all(11),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+  );
+}
+
+class _PoolSection extends StatelessWidget {
+  const _PoolSection({
+    required this.title,
+    required this.rows,
+    required this.emptyText,
+  });
+  final String title, emptyText;
+  final List<Widget> rows;
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final eco = ecoColors(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+          child: Text(
+            title,
+            style: theme.textTheme.labelMedium?.copyWith(color: eco.textMuted),
+          ),
+        ),
+        EcoGroupedSurface(
+          margin: EdgeInsets.zero,
+          child: rows.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Text(emptyText, style: theme.textTheme.bodySmall),
+                )
+              : Column(
+                  children: [
+                    for (var index = 0; index < rows.length; index++) ...[
+                      if (index > 0)
+                        const EcoGroupedDivider(indent: 12, soft: true),
+                      rows[index],
+                    ],
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+class _QuotaTextAction extends StatelessWidget {
+  const _QuotaTextAction({
+    required this.label,
+    required this.onPressed,
+    this.primary = false,
+  });
+  final String label;
+  final VoidCallback? onPressed;
+  final bool primary;
+  @override
+  Widget build(BuildContext context) {
+    final eco = ecoColors(context);
+    return TextButton(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        minimumSize: const Size(44, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        foregroundColor: primary ? eco.accentText : eco.textSecondary,
+        textStyle: Theme.of(context).textTheme.labelMedium?.copyWith(
+          fontSize: 13,
+          fontWeight: primary ? FontWeight.w600 : FontWeight.w500,
+        ),
+      ),
+      child: Text(label, textAlign: TextAlign.center),
+    );
+  }
+}
+
+class _AccountRow extends StatelessWidget {
+  const _AccountRow({
     super.key,
     required this.account,
     required this.current,
@@ -381,95 +591,143 @@ class _AccountCard extends StatelessWidget {
     String time(int ms) => DateFormat.Md(
       Localizations.localeOf(context).toLanguageTag(),
     ).add_Hm().format(DateTime.fromMillisecondsSinceEpoch(ms));
-    return EcoGroupedSurface(
-      margin: EdgeInsets.zero,
-      padding: const EdgeInsets.all(12),
+    final largeText = MediaQuery.textScalerOf(context).scale(13) >= 17;
+    final identity = Wrap(
+      alignment: WrapAlignment.start,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 7,
+      runSpacing: 3,
+      children: [
+        Text(
+          account.name,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleSmall,
+        ),
+        if (current)
+          _StatusLabel(label: l.quotaPoolCurrent, color: eco.textMuted),
+        if (recommended && account.inPool && account.eligible)
+          _StatusLabel(
+            label: l.quotaPoolRecommended,
+            color: eco.accentText,
+            icon: EcoIcons.checkCircle,
+          ),
+        if (!account.eligible)
+          _StatusLabel(label: l.quotaPoolIneligible, color: eco.danger),
+      ],
+    );
+    final switchAction = onSwitch == null
+        ? null
+        : _QuotaTextAction(
+            label: l.quotaPoolUseAccount,
+            primary: true,
+            onPressed: disabled ? null : onSwitch,
+          );
+    final updated = account.quotaFetchedAt == null
+        ? const SizedBox.shrink()
+        : Text(
+            l.codexQuotaUpdatedAt(time(account.quotaFetchedAt!)),
+            style: theme.textTheme.labelSmall?.copyWith(color: eco.textMuted),
+          );
+    final actions = [
+      if (onRefresh != null)
+        _QuotaIconAction(
+          icon: EcoIcons.refresh,
+          label: l.codexQuotaRefresh,
+          onPressed: disabled ? null : onRefresh,
+        ),
+      _QuotaTextAction(
+        label: account.inPool ? l.quotaPoolRemove : l.quotaPoolAdd,
+        primary: !account.inPool,
+        onPressed: disabled ? null : onMembership,
+      ),
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 10, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(account.name, style: theme.textTheme.titleSmall),
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            children: [
-              if (current)
-                _Tag(label: l.quotaPoolCurrent, color: eco.textSecondary),
-              if (recommended && account.inPool && account.eligible)
-                _Tag(label: l.quotaPoolRecommended, color: eco.accent),
-              if (!account.eligible)
-                _Tag(label: l.quotaPoolIneligible, color: eco.danger),
-            ],
-          ),
+          if (largeText) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: identity,
+            ),
+            if (switchAction != null)
+              Align(alignment: Alignment.centerRight, child: switchAction),
+          ] else
+            Row(
+              children: [
+                Expanded(child: identity),
+                switchAction ?? const SizedBox(height: 40),
+              ],
+            ),
           if (account.quotaState == 'unknown')
             Padding(
-              padding: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.only(bottom: 5),
               child: Text(
                 account.windows.isEmpty
                     ? l.codexQuotaUnknown
                     : l.quotaPoolCachedUnknown,
-                style: TextStyle(color: eco.textMuted, fontSize: 12),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: eco.textMuted,
+                ),
               ),
             )
           else if (account.quotaState == 'blocked')
             Padding(
-              padding: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.only(bottom: 5),
               child: Text(
                 l.quotaPoolQuotaBlocked,
-                style: TextStyle(color: eco.danger, fontSize: 12),
+                style: theme.textTheme.bodySmall?.copyWith(color: eco.danger),
               ),
             ),
           for (final window in account.windows)
             _AccountQuotaWindow(window: window),
-          if (account.quotaFetchedAt != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                l.codexQuotaUpdatedAt(time(account.quotaFetchedAt!)),
-                style: TextStyle(color: eco.textMuted, fontSize: 12),
-              ),
+          if (largeText) ...[
+            updated,
+            Wrap(alignment: WrapAlignment.end, children: actions),
+          ] else
+            Row(
+              children: [
+                Expanded(child: updated),
+                ...actions,
+              ],
             ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              OutlinedButton(
-                onPressed: disabled ? null : onMembership,
-                child: Text(
-                  account.inPool ? l.quotaPoolRemove : l.quotaPoolAdd,
-                ),
-              ),
-              if (onRefresh != null)
-                TextButton(
-                  onPressed: disabled ? null : onRefresh,
-                  child: Text(l.codexQuotaRefresh),
-                ),
-              if (onSwitch != null)
-                FilledButton.tonal(
-                  onPressed: disabled ? null : onSwitch,
-                  child: Text(l.quotaPoolUseAccount),
-                ),
-            ],
-          ),
         ],
       ),
     );
   }
 }
 
-class _Tag extends StatelessWidget {
-  const _Tag({required this.label, required this.color});
+class _StatusLabel extends StatelessWidget {
+  const _StatusLabel({required this.label, required this.color, this.icon});
   final String label;
   final Color color;
+  final IconData? icon;
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
     decoration: BoxDecoration(
       color: color.withValues(alpha: .09),
-      borderRadius: BorderRadius.circular(5),
+      borderRadius: BorderRadius.circular(4),
     ),
-    child: Text(label, style: TextStyle(color: color, fontSize: 11)),
+    child: Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (icon != null) ...[
+          Icon(icon, size: 12, color: color),
+          const SizedBox(width: 3),
+        ],
+        Text(
+          label,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            color: color,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ],
+    ),
   );
 }
 
@@ -480,6 +738,7 @@ class _AccountQuotaWindow extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final eco = ecoColors(context);
+    final theme = Theme.of(context);
     final locale = Localizations.localeOf(context).toLanguageTag();
     final percent = window.remainingPercent;
     final count = window.remainingCount;
@@ -510,41 +769,77 @@ class _AccountQuotaWindow extends StatelessWidget {
         : count != null
         ? l.quotaPoolRemainingCount(number.format(count))
         : l.quotaPoolWindowUnknown;
+    final labelStyle = theme.textTheme.labelMedium?.copyWith(
+      color: eco.textSecondary,
+      fontWeight: FontWeight.w400,
+    );
+    final valueStyle = theme.textTheme.labelMedium?.copyWith(
+      color: eco.textPrimary,
+      fontWeight: FontWeight.w500,
+    );
+    Widget track() => LinearProgressIndicator(
+      value: percent! / 100,
+      minHeight: 5,
+      color: eco.accent,
+      backgroundColor: eco.borderSubtle,
+      borderRadius: BorderRadius.circular(99),
+    );
     return Padding(
-      padding: const EdgeInsets.only(top: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.only(bottom: 5),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact =
+              constraints.maxWidth >= 240 &&
+              MediaQuery.textScalerOf(context).scale(13) < 17;
+          final labelText = Text(label, style: labelStyle);
+          final remainingText = Text(
+            remaining,
+            style: valueStyle,
+            textAlign: TextAlign.end,
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Text(label, style: const TextStyle(fontSize: 12)),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    flex: compact && percent != null ? 4 : 6,
+                    child: labelText,
+                  ),
+                  if (compact && percent != null) ...[
+                    const SizedBox(width: 8),
+                    Expanded(flex: 3, child: track()),
+                  ],
+                  const SizedBox(width: 8),
+                  Flexible(
+                    flex: 4,
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: remainingText,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              Text(remaining, style: const TextStyle(fontSize: 12)),
-            ],
-          ),
-          if (percent != null) ...[
-            const SizedBox(height: 5),
-            LinearProgressIndicator(
-              value: percent / 100,
-              minHeight: 5,
-              color: eco.accent,
-              backgroundColor: eco.borderSubtle,
-              borderRadius: BorderRadius.circular(99),
-            ),
-          ],
-          if (window.resetAt != null)
-            Text(
-              l.codexQuotaResetsAt(
-                DateFormat.Md(locale).add_Hm().format(
-                  DateTime.fromMillisecondsSinceEpoch(window.resetAt!),
+              if (!compact && percent != null) ...[
+                const SizedBox(height: 4),
+                track(),
+              ],
+              if (window.resetAt != null)
+                Text(
+                  l.codexQuotaResetsAt(
+                    DateFormat.Md(locale).add_Hm().format(
+                      DateTime.fromMillisecondsSinceEpoch(window.resetAt!),
+                    ),
+                  ),
+                  textAlign: TextAlign.end,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: eco.textMuted,
+                  ),
                 ),
-              ),
-              style: TextStyle(color: eco.textMuted, fontSize: 11),
-            ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }

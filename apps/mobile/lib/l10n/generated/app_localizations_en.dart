@@ -4753,7 +4753,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get quotaPoolDescription =>
-      'Manage subscription accounts in each pool. Desktop recommends an account; you choose whether to switch.';
+      'Recommendations from your pool. You decide when to switch.';
+
+  @override
+  String get quotaPoolOutsideTitle => 'Outside the pool';
+
+  @override
+  String get quotaPoolEmptyMembers =>
+      'No accounts in this pool. Add one below.';
 
   @override
   String quotaPoolMemberCount(String count) {

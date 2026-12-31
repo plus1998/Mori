@@ -1723,7 +1723,9 @@
   "updateErrorInstallFailed": "Unable to open the Android installer. Please try again.",
   "updateErrorGeneric": "Update failed. Please try again.",
   "quotaPoolTitle": "Quota pools",
-  "quotaPoolDescription": "Manage subscription accounts in each pool. Desktop recommends an account; you choose whether to switch.",
+  "quotaPoolDescription": "Recommendations from your pool. You decide when to switch.",
+  "quotaPoolOutsideTitle": "Outside the pool",
+  "quotaPoolEmptyMembers": "No accounts in this pool. Add one below.",
   "quotaPoolMemberCount": "{count} accounts in pool",
   "@quotaPoolMemberCount": {
     "placeholders": {

@@ -8297,8 +8297,20 @@ abstract class AppLocalizations {
   /// No description provided for @quotaPoolDescription.
   ///
   /// In en, this message translates to:
-  /// **'Manage subscription accounts in each pool. Desktop recommends an account; you choose whether to switch.'**
+  /// **'Recommendations from your pool. You decide when to switch.'**
   String get quotaPoolDescription;
+
+  /// No description provided for @quotaPoolOutsideTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Outside the pool'**
+  String get quotaPoolOutsideTitle;
+
+  /// No description provided for @quotaPoolEmptyMembers.
+  ///
+  /// In en, this message translates to:
+  /// **'No accounts in this pool. Add one below.'**
+  String get quotaPoolEmptyMembers;
 
   /// No description provided for @quotaPoolMemberCount.
   ///
