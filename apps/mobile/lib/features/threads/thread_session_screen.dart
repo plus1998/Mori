@@ -56,6 +56,7 @@ import '../composer/follow_up_queue_bar.dart';
 import '../composer/session_composer.dart';
 import '../composer/account_quota_pool_suggestion.dart';
 import 'account_quota_pool_page.dart';
+import 'account_quota_pool_provider.dart';
 import '../composer/workspace_changes_pill.dart';
 import '../projects/project_providers.dart';
 import '../scheduling/schedule_editor.dart';
@@ -353,9 +354,25 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       (previous, next) {
         if (next != null && next != previous) {
           ref.read(runtimeConfigProvider.notifier).state = next;
+          if (previous == null || quotaPoolRouteIdentity(previous) != quotaPoolRouteIdentity(next)) {
+            ref.invalidate(accountQuotaPoolSnapshotProvider(AccountQuotaPoolRequest(threadId: widget.threadId)));
+          }
         }
       },
     );
+    // Session policy and the selected Harness are authoritative on the paired
+    // desktop. A stream token is not a policy change; invalidate only on real
+    // route/lifecycle changes or an actual switch receipt.
+    ref.listen(threadSessionProvider(widget.threadId).select((state) => (
+      coreKind: state.thread?.coreKind,
+      acpAgentId: state.thread?.acpAgentId,
+      status: state.thread?.status,
+      cancelling: state.thread?.cancelling,
+    )), (previous, next) {
+      if (previous != next) {
+        ref.invalidate(accountQuotaPoolSnapshotProvider(AccountQuotaPoolRequest(threadId: widget.threadId)));
+      }
+    });
     final session = ref.watch(
       threadSessionProvider(widget.threadId).select(
         (state) => (
@@ -1621,6 +1638,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       }
       ref.read(threadSessionProvider(id).notifier).applyThreadSummary(saved);
       ref.read(runtimeConfigProvider.notifier).state = saved.runtimeConfig;
+      ref.invalidate(accountQuotaPoolSnapshotProvider(request));
       return true;
     } catch (_) {
       // The sheet/prompt presents translated retry guidance. A failed or
