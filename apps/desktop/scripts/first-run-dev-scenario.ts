@@ -120,12 +120,54 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
         await card(software,"在自己的浏览器上授权").click();
         await expect(software.getByRole("button",{name:"生成授权链接",exact:true})).toBeVisible();
         await expect(software.getByRole("textbox",{name:"账号名称",exact:true})).toHaveCount(0);
+        await expect(software.getByLabel(/代理（可选）/)).toHaveAttribute("type","password");
         await back(software);
       }
       await page.screenshot({path:path.join(root,"first-run-subscription-"+brand.toLowerCase()+".png")});
       await back(software);
       expect(await accountCount()).toEqual(counts);
     }
+    // Every supported subscription uses its real exact account proxy, never
+    // the system network setting. Intercept only the actual login command
+    // before any provider can open a browser or reach WAN. Account creation,
+    // proxy updates, fresh reads and restoration all use production IPC.
+    const syntheticProxies={grok:"socks5://fixture:fixture@127.0.0.1:21121",antigravity:"https://127.0.0.1:21122",codex:"http://127.0.0.1:21123",second:"socks4://127.0.0.1:21124"};
+    const actualProxy=async(kind:"codex"|"grok"|"antigravity",id?:string)=>page.evaluate(async ({kind,id})=>{
+      const rows=kind==="codex"?await window.eco!.openAIAccountsList():kind==="grok"?await window.eco!.listGrokApiKeys():await window.eco!.listAntigravityAccounts();
+      const item=id?rows.find(a=>a.id===id):rows[0];
+      if(!item)throw Error("No isolated account");
+      const detail=kind==="codex"?await window.eco!.openAIAccountsGetDetails(item.id):kind==="antigravity"?await window.eco!.getAntigravityAccountDetails(item.id):item;
+      return {id:item.id,count:rows.length,mode:detail.proxyMode??"system",url:detail.proxyUrl??"",name:detail.name};
+    },{kind,id});
+    const assertNoProxyDraft=async(value:string)=>expect(await page.evaluate(secret=>Object.keys(localStorage).filter(key=>key.startsWith("mori:quick-connection:")).some(key=>(localStorage.getItem(key)??"").includes(secret)),value)).toBe(false);
+    const panel=software.locator(".first-run-connection-panel"),proxy=panel.getByLabel(/代理（可选）/);
+    const invalidProxy="file://proxy-fixture-invalid-credentials";
+    const proxyFacts:any[]=[];
+    await app.evaluate(()=>{(globalThis as any).__moriFirstRunFailAuth=true;});
+    for(const [brand,kind] of [["Grok","grok"],["Gemini","antigravity"]] as const){
+      await card(software,brand).click();await card(software,"在自己的浏览器上授权").click();
+      await expect(proxy).toHaveAttribute("type","password");await expect(proxy).toHaveValue("");
+      await proxy.fill(invalidProxy);await panel.getByRole("button",{name:"生成授权链接",exact:true}).click();
+      await expect(panel.getByRole("alert").locator("p")).toContainText(/有效/);
+      await expect(panel.getByRole("alert")).not.toContainText(invalidProxy);
+      expect(await accountCount()).toEqual({...counts,...(kind==="antigravity"?{grok:1}:{})});
+      await proxy.fill(syntheticProxies[kind]);await panel.getByRole("button",{name:"生成授权链接",exact:true}).click();
+      await expect(panel.getByRole("alert").locator("p")).toContainText(/无法连接代理/,{timeout:15000});
+      const saved=await actualProxy(kind);expect(saved).toMatchObject({count:1,mode:"manual",url:syntheticProxies[kind]});
+      await assertNoProxyDraft(syntheticProxies[kind]);
+      await back(software);await back(software);await card(software,brand).click();await card(software,"在自己的浏览器上授权").click();
+      await expect(proxy).toHaveValue(syntheticProxies[kind]);
+      await proxy.fill("");await panel.getByRole("button",{name:"生成授权链接",exact:true}).click();
+      await expect(panel.getByRole("alert").locator("p")).toContainText(/无法连接代理/,{timeout:15000});
+      expect(await actualProxy(kind,saved.id)).toMatchObject({id:saved.id,count:1,mode:"system",url:""});
+      await proxy.fill(syntheticProxies[kind]);await panel.getByRole("button",{name:"生成授权链接",exact:true}).click();
+      await expect(panel.getByRole("alert").locator("p")).toContainText(/无法连接代理/,{timeout:15000});
+      expect(await actualProxy(kind,saved.id)).toMatchObject({id:saved.id,count:1,mode:"manual",url:syntheticProxies[kind]});
+      proxyFacts.push({kind,sameId:true,modeChangedAndRestored:true,invalidRejectedBeforeCreate:true,noRendererSecret:true});
+      await back(software);await back(software);
+    }
+    const countsWithOtherSubscriptions=await accountCount();
+    expect(countsWithOtherSubscriptions).toEqual({...counts,grok:1,agy:1});
     await card(software,"Codex").click();
     await card(software,"在 Mori 内登录").click();
     await card(software,"我需要更安全的多账号隔离").click();
@@ -134,22 +176,37 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     await checkAccess(software);
     await expect(software.getByRole("button",{name:"稍后连接",exact:true})).toBeEnabled();
     await card(software,"已有账号订阅").click();await card(software,"Codex").click();
-    expect(await accountCount()).toEqual(counts);
-    await card(software,"在自己的浏览器上授权").click();
+    expect(await accountCount()).toEqual(countsWithOtherSubscriptions);
+    await card(software,"在 Mori 内登录").click();await card(software,"使用 Mori 浏览器").click();
     const login=software.locator(".first-run-connection-panel");
     await expect(login.getByRole("textbox",{name:"账号名称",exact:true})).toHaveCount(0);
-    // First an explicit IPC proxy failure, without any browser/WAN request.
-    await app.evaluate(()=>{(globalThis as any).__moriFirstRunFailAuth=true;});
-    await login.getByRole("button",{name:"生成授权链接",exact:true}).click();
-    await expect(login.getByRole("alert").locator("p")).toContainText(/代理/,{timeout:15000});
-    const account=await page.evaluate(async()=>{
-      const rows=await window.eco!.openAIAccountsList();
-      if(rows.length!==1)throw Error("Account creation duplicated");
-      return {id:rows[0]!.id,loggedIn:rows[0]!.isLoggedIn};
-    });expect(account.loggedIn).toBe(false);
-    await login.getByRole("button",{name:"生成授权链接",exact:true}).click();
+    await expect(proxy).toHaveValue("");await expect(proxy).toHaveAttribute("type","password");
+    const start=login.getByRole("button",{name:"开始授权",exact:true});
+    const proxyBounds=await proxy.boundingBox(),startBounds=await start.boundingBox();
+    expect(proxyBounds!.y+proxyBounds!.height).toBeLessThan(startBounds!.y);
+    await page.screenshot({path:path.join(root,"first-run-codex-builtin-proxy-empty.png")});
+    await proxy.fill(invalidProxy);await start.click();await expect(login.getByRole("alert").locator("p")).toContainText(/有效/);
+    await expect(login.getByRole("alert")).not.toContainText(invalidProxy);
+    expect(await accountCount()).toEqual(countsWithOtherSubscriptions);
+    await proxy.fill(syntheticProxies.codex);await start.click();
+    await expect(login.getByRole("alert").locator("p")).toContainText(/无法连接代理/,{timeout:15000});
+    const account=await actualProxy("codex");expect(account).toMatchObject({count:1,mode:"manual",url:syntheticProxies.codex});
+    await assertNoProxyDraft(syntheticProxies.codex);
+    await back(software);await back(software);await back(software);await card(software,"Codex").click();
+    await card(software,"在自己的浏览器上授权").click();
+    await expect(proxy).toHaveValue(syntheticProxies.codex);
+    await expect(login.getByText(/不会改变你自己的浏览器代理/)).toBeVisible();
+    const generate=login.getByRole("button",{name:"生成授权链接",exact:true});
+    await proxy.fill("");await generate.click();
+    await expect(login.getByRole("alert").locator("p")).toContainText(/无法连接代理/,{timeout:15000});
+    expect(await actualProxy("codex",account.id)).toMatchObject({id:account.id,count:1,mode:"system",url:""});
+    await proxy.fill(syntheticProxies.codex);await generate.click();
+    await expect(login.getByRole("alert").locator("p")).toContainText(/无法连接代理/,{timeout:15000});
+    expect(await actualProxy("codex",account.id)).toMatchObject({id:account.id,count:1,mode:"manual",url:syntheticProxies.codex});
+    await generate.click();
     await expect(login.getByRole("alert").locator("p")).toContainText(/代理/);
     expect(await page.evaluate(async()=> (await window.eco!.openAIAccountsList()).length)).toBe(1);
+    proxyFacts.push({kind:"codex",sameId:true,modeChangedAndRestored:true,invalidRejectedBeforeCreate:true,noRendererSecret:true});
     await software.getByRole("button",{name:"Switch to English",exact:true}).click();
     await expect(login.getByRole("alert").locator("p")).toContainText(/proxy/i);
     await page.screenshot({path:path.join(root,"first-run-authorization-proxy-failed-en.png")});
@@ -167,6 +224,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     expect(await page.evaluate(()=>(window as any).__isolatedCopiedAuth)).toBe(firstLink);
     await page.screenshot({path:path.join(root,"first-run-external-authorization.png")});
     await back(software);await card(software,"在自己的浏览器上授权").click();
+    await expect(proxy).toHaveValue(syntheticProxies.codex);
     await login.getByRole("button",{name:"生成授权链接",exact:true}).click();
     await expect(authLink).toHaveValue(/^https:\/\/auth\.openai\.com\//,{timeout:15000});
     const secondLink=await authLink.inputValue();expect(secondLink).not.toBe(firstLink);
@@ -190,6 +248,23 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     await software.getByRole("button",{name:"Switch to Simplified Chinese",exact:true}).click();
     await software.getByRole("button",{name:"添加账号",exact:true}).click();
     await checkAccess(software);
+    // Explicitly starting another Codex account cannot inherit or overwrite
+    // the first account's proxy; it starts with the system-default blank field.
+    await app.evaluate(()=>{(globalThis as any).__moriFirstRunFailAuth=true;});
+    await card(software,"已有账号订阅").click();await card(software,"Codex").click();
+    await card(software,"在 Mori 内登录").click();await card(software,"使用 Mori 浏览器").click();
+    await expect(proxy).toHaveValue("");
+    await proxy.fill(syntheticProxies.second);
+    await login.getByRole("button",{name:"开始授权",exact:true}).click();
+    await expect(login.getByRole("alert").locator("p")).toContainText(/无法连接代理/,{timeout:15000});
+    const secondId=await page.evaluate(async first=>(await window.eco!.openAIAccountsList()).find(row=>row.id!==first)?.id,account.id);
+    expect(secondId).toBeTruthy();
+    expect(await actualProxy("codex",secondId)).toMatchObject({count:2,mode:"manual",url:syntheticProxies.second});
+    expect(await actualProxy("codex",account.id)).toMatchObject({id:account.id,count:2,mode:"manual",url:syntheticProxies.codex,name:"隔离已授权 Codex"});
+    proxyFacts.push({kind:"codex-second",separateAccount:true,originalUnchanged:true});
+    await back(software);await back(software);await back(software);await back(software);await checkAccess(software);
+    await app.evaluate(()=>{(globalThis as any).__moriFirstRunFailAuth=false;});
+    await fs.writeFile(path.join(root,"first-run-account-proxy-proof.json"),JSON.stringify(proxyFacts,null,2));
     await card(software,"通过 API 接入").click();await card(software,"官方 API").click();
     await card(software,"OpenAI").click();
     await expect(software.getByRole("textbox",{name:"API 地址",exact:true})).toHaveValue("https://api.openai.com/v1");

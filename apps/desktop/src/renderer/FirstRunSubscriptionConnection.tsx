@@ -5,9 +5,15 @@ import { SettingsButton, SettingsInput } from "./components/SettingsControls";
 import { FirstRunError, type FirstRunConnectedAccount } from "./FirstRunAccountConnection";
 import { isCloakBrowserReadyForAccount } from "./cloakbrowser-store";
 import type { OpenAIAccountProxyMode } from "../shared/openai-account";
+import { parseOptionalCodexLoginProxy } from "../shared/codex-login-proxy";
 
 export type FirstRunSubscriptionKind="codex"|"grok"|"antigravity";
 type AuthMode="external"|"builtin"|"cloakbrowser";
+type OptionalLoginProxy=ReturnType<typeof parseOptionalCodexLoginProxy>;
+type LoginProxyFact={id:string;name:string;proxyMode:OpenAIAccountProxyMode;proxyUrl?:string};
+function sameProxy(a:{proxyMode:OpenAIAccountProxyMode;proxyUrl?:string},b:{proxyMode:OpenAIAccountProxyMode;proxyUrl?:string}){
+  return a.proxyMode===b.proxyMode&&(a.proxyMode!=="manual"||a.proxyUrl?.trim()===b.proxyUrl?.trim());
+}
 type Draft={id:string;temporaryName:string;proposedName?:string};
 type AccountFact={id:string;name:string;connected:boolean;version?:string;proxyMode?:OpenAIAccountProxyMode};
 type Pending={id:string;token:string;mode:AuthMode;ticket?:string;expiresAt?:number;link?:string};
@@ -65,11 +71,29 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onDefer,onConn
   const [draft,setDraft]=useState<Draft>();
   const [pending,setPending]=useState<Pending>();
   const [name,setName]=useState(""),[code,setCode]=useState(""),[copied,setCopied]=useState(false);
+  const [proxyInput,setProxyInput]=useState("");
+  // This sensitive value exists only in the mounted input. The native account
+  // store owns saved proxy credentials; provisional renderer markers hold IDs/names only.
+  const proxyBaseline=useRef<LoginProxyFact|undefined>(undefined);
+  const proxySecrets=useRef(new Set<string>());
   const [busy,setBusy]=useState(false),[checking,setChecking]=useState(true),[error,setError]=useState<unknown>(),[cancelFailed,setCancelFailed]=useState(false);
   const [cloakReady,setCloakReady]=useState<boolean>();
   const live=useRef(true),busyRef=useRef(false),pendingRef=useRef<Pending|undefined>(undefined),done=useRef(false);
   const draftRef=useRef<Draft|undefined>(undefined);
   const updateDraft=(value:Draft|undefined)=>{draftRef.current=value;setDraft(value);rememberDraft(kind,value);};
+  const readProxy=async(account:AccountFact):Promise<LoginProxyFact>=>{
+    const details=kind==="codex"?await api.openAIAccountsGetDetails(account.id)
+      :kind==="grok"?(await api.listGrokApiKeys()).find(a=>a.id===account.id&&a.oauthExpiresAt!==undefined)
+      :await api.getAntigravityAccountDetails(account.id);
+    if(!details||details.id!==account.id||details.name!==account.name)throw Error(t("firstRun.changed"));
+    const {id,name,proxyUrl}=details,proxyMode=details.proxyMode??"system";
+    if(proxyUrl)proxySecrets.current.add(proxyUrl);
+    return {id,name,proxyMode,...(proxyUrl?{proxyUrl}:{})};
+  };
+  const showSavedProxy=(detail:LoginProxyFact)=>{
+    proxyBaseline.current=detail;
+    setProxyInput(detail.proxyMode==="manual"?detail.proxyUrl??"":"");
+  };
   const updatePending=(value:Pending|undefined)=>{pendingRef.current=value;setPending(value);};
   const run=async(action:()=>Promise<void>)=>{
     if(busyRef.current)return;
@@ -79,7 +103,7 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onDefer,onConn
   };
   const advanceName=(account:AccountFact)=>{
     if(!live.current||!account.connected||account.id!==draftRef.current?.id)return;
-    updatePending(undefined);setCode("");setCopied(false);setError(undefined);setName(draftRef.current?.proposedName??"");setPhase("name");
+    updatePending(undefined);setCode("");setCopied(false);setError(undefined);setProxyInput("");proxyBaseline.current=undefined;setName(draftRef.current?.proposedName??"");setPhase("name");
   };
   const cancelNative=async(p:Pending|undefined)=>{
     if(!p)return;
@@ -102,6 +126,10 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onDefer,onConn
       if(!actual||(actual.name!==saved.temporaryName&&!(actual.connected&&actual.name===saved.proposedName))){updateDraft(undefined);return;}
       updateDraft(saved);
       if(actual.connected)advanceName(actual);
+      else{
+        const detail=await readProxy(actual);
+        if(current)showSavedProxy(detail);
+      }
     };
     void restore().catch(cause=>{if(current)setError(cause);}).finally(()=>{if(current)setChecking(false);});
     return()=>{current=false;live.current=false;void cancelNative(pendingRef.current).catch(()=>{});};
@@ -117,14 +145,15 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onDefer,onConn
     }).catch(cause=>{if(current){setCloakReady(false);setError(cause);}});
     return()=>{current=false;};
   },[phase,api,kind]);
-  const ensureDraft=async(selectedMode:AuthMode):Promise<AccountFact>=>{
+  const ensureDraft=async(selectedMode:AuthMode,selectedProxy?:OptionalLoginProxy):Promise<AccountFact>=>{
     // Always re-read the exact remembered ID: a stale localStorage marker
     // cannot cause us to claim or rename another profile.
     const saved=draftRef.current??storedDraft(kind);
     if(saved){
       const actual=await actualAccount(kind,saved.id);
       if(actual&&(actual.name===saved.temporaryName||actual.connected&&actual.name===saved.proposedName)){if(!draftRef.current)updateDraft(saved);return actual;}
-      updateDraft(undefined);
+      updateDraft(undefined);proxyBaseline.current=undefined;setProxyInput("");
+      throw Error(t("firstRun.changed"));
     }
     const recovered=await recoverReserved(kind,t("firstRun.creationAmbiguous"));
     if(recovered){
@@ -137,11 +166,11 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onDefer,onConn
     reserveName(kind,temporaryName);
     let id:string;
     if(kind==="codex"){
-      const a=await api.openAIAccountsCreate({name:temporaryName,proxyMode:"system",initialBrowser:selectedMode==="cloakbrowser"?"cloakbrowser":"builtin"});id=a.id;
+      const a=await api.openAIAccountsCreate({name:temporaryName,...(selectedProxy??{proxyMode:"system"}),initialBrowser:selectedMode==="cloakbrowser"?"cloakbrowser":"builtin"});id=a.id;
     }else if(kind==="grok"){
-      const a=await api.saveGrokApiKey({name:temporaryName,authKind:"oauth",proxyMode:"system",enabled:true});id=a.id;
+      const a=await api.saveGrokApiKey({name:temporaryName,authKind:"oauth",...(selectedProxy??{proxyMode:"system"}),enabled:true});id=a.id;
     }else{
-      const a=await api.saveAntigravityAccount({name:temporaryName,proxyMode:"system"});id=a.id;
+      const a=await api.saveAntigravityAccount({name:temporaryName,...(selectedProxy??{proxyMode:"system"})});id=a.id;
     }
     const next={id,temporaryName};
     if(live.current)updateDraft(next);else rememberDraft(kind,next);
@@ -151,9 +180,45 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onDefer,onConn
     return actual;
   };
   const start=()=>void run(async()=>{
-    const account=await ensureDraft(mode);
+    let desiredProxy:OptionalLoginProxy;
+    // All three actual subscription clients use the same validated proxy format.
+    // Validate before any create or mutation; never include a malformed URL in errors.
+    try{desiredProxy=parseOptionalCodexLoginProxy(proxyInput);}
+    catch{throw Error(t("firstRun.proxyInvalid"));}
+    if(proxyInput.trim())proxySecrets.current.add(proxyInput.trim());
+    let account=await ensureDraft(mode,desiredProxy);
     if(!live.current)return;
     if(account.connected){advanceName(account);return;}
+    {
+      const detail=await readProxy(account);
+      if(!live.current)return;
+      const baseline=proxyBaseline.current;
+      // A stale or unread draft must not silently replace the actual saved
+      // proxy. Restore it and require an explicit second confirmation.
+      if((baseline?.id===account.id&&!sameProxy(baseline,detail))||(!sameProxy(detail,desiredProxy)&&baseline?.id!==account.id)){
+        showSavedProxy(detail);throw Error(t("firstRun.proxyRestored"));
+      }
+      const current=await actualAccount(kind,account.id);
+      if(!current||current.name!==account.name)throw Error(t("firstRun.changed"));
+      if(current.connected){advanceName(current);return;}
+      if(!sameProxy(detail,desiredProxy)){
+        const proxyPatch={name:account.name,proxyMode:desiredProxy.proxyMode,proxyUrl:desiredProxy.proxyMode==="manual"?desiredProxy.proxyUrl:""};
+        if(kind==="codex"){
+          const result=await api.openAIAccountsUpdate({accountId:account.id,...proxyPatch});
+          if(!result.success)throw Error(t("firstRun.proxySaveFailed"));
+        }else if(kind==="grok")await api.saveGrokApiKey({id:account.id,authKind:"oauth",...proxyPatch});
+        else await api.saveAntigravityAccount({id:account.id,...proxyPatch});
+      }
+      const verified=await readProxy(account);
+      if(!sameProxy(verified,desiredProxy))throw Error(t("firstRun.proxySaveFailed"));
+      if(!live.current)return;
+      showSavedProxy(verified);
+      const refreshed=await actualAccount(kind,account.id);
+      if(!refreshed||refreshed.name!==account.name)throw Error(t("firstRun.changed"));
+      account=refreshed;
+      if(account.connected){advanceName(account);return;}
+    }
+    if(!live.current)return;
     setCode("");setCopied(false);
     const token=crypto.randomUUID();
     let next:Pending={id:account.id,token,mode};
@@ -165,7 +230,7 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onDefer,onConn
         }
         await api.setAccountWebBrowserPreference("codex",account.id,mode);
       }
-      const result=mode==="external"?await api.openAIAccountsStartLogin(account.id,"external"):await api.openAIAccountsStartLogin(account.id,"codex",mode);
+      const result=mode==="external"?await api.openAIAccountsStartLogin(account.id,"external",undefined,false):await api.openAIAccountsStartLogin(account.id,"codex",mode,false);
       if(!result.success||!result.loginId||mode==="external"&&!result.authUrl){
         if(result.loginId)await api.openAIAccountsCancelLogin(account.id,result.loginId);
         throw Error(result.message||t("firstRun.authIncomplete"));
@@ -235,7 +300,11 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onDefer,onConn
       updateDraft({...saved,proposedName:desired});
       if(kind==="codex")await api.openAIAccountsUpdate({accountId:saved.id,name:desired});
       else if(kind==="grok")await api.saveGrokApiKey({id:saved.id,name:desired,authKind:"oauth"});
-      else await api.saveAntigravityAccount({id:saved.id,name:desired,proxyMode:before.proxyMode??"system"});
+      else{
+        // Renaming an authorized account must keep the exact saved proxy.
+        const proxy=await readProxy(before);
+        await api.saveAntigravityAccount({id:saved.id,name:desired,proxyMode:proxy.proxyMode,...(proxy.proxyMode==="manual"&&proxy.proxyUrl?{proxyUrl:proxy.proxyUrl}:{})});
+      }
       // If the following read fails, this is still the same provisional ID on retry.
       updateDraft({id:saved.id,temporaryName:desired});
     }
@@ -269,6 +338,11 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onDefer,onConn
       <SettingsButton type="button" variant="primary" disabled={busy||!name.trim()} onClick={saveName}>{t("common.save")}</SettingsButton>
     </div>:<div className="first-run-connection-form">
       <p className="first-run-hint">{t(mode==="external"?"firstRun.externalAuthorizationHint":"firstRun.insideMoriDesc")}</p>
+      <label className="first-run-connection-field">
+        <span>{t("firstRun.proxyOptional")}</span>
+        <SettingsInput type="password" autoComplete="off" spellCheck={false} value={proxyInput} onChange={e=>setProxyInput(e.target.value)} disabled={busy||!!pending} placeholder="http://127.0.0.1:7890"/>
+        <small>{t(mode==="external"?"firstRun.proxyExternalHint":"firstRun.proxyHint")}</small>
+      </label>
       {!pending?<SettingsButton type="button" variant="primary" disabled={busy} onClick={start}>{busy?<LoaderCircle className="spinning" size={16}/>:null}{t(mode==="external"?"firstRun.generateAuthorizationLink":"firstRun.startAuthorization")}</SettingsButton>:<div className="first-run-authorization">
         <p className="first-run-auth-pending" role="status"><LoaderCircle size={18} className="spinning"/>{t("firstRun.awaitAuthorization")}</p>
         {pending.link?<><label className="first-run-connection-field"><span>{t("settings.openaiAccounts.externalAuthUrl")}</span><SettingsInput readOnly value={pending.link} onFocus={e=>e.currentTarget.select()}/></label>
@@ -284,7 +358,7 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onDefer,onConn
       </div>}
       {draft?<p className="first-run-hint">{t("firstRun.provisionalHint")}</p>:null}
     </div>}
-    <FirstRunError error={error} secrets={[code,pending?.link??""]}/>
+    <FirstRunError error={error} secrets={[code,pending?.link??"",proxyInput,...proxySecrets.current]}/>
     {cancelFailed?<SettingsButton type="button" variant="secondary" onClick={onBack}>{t("firstRun.leaveAuthorization")}</SettingsButton>:null}
   </section>;
 }
