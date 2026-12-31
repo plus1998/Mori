@@ -143,7 +143,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     const probe=createServer((req,res)=>{
       requests.push(req.url??"");
       if(!available){res.destroy();return;}
-      if(req.url?.endsWith("/models")){res.writeHead(200,{"Content-Type":"application/json"});res.end(JSON.stringify({object:"list",data:[{id:"onboarding-fixture-model",display_name:"隔离引导模型"}]}));}
+      if(req.url==="/v1/models"){res.writeHead(200,{"Content-Type":"application/json"});res.end(JSON.stringify({object:"list",data:[{id:"onboarding-fixture-model",display_name:"隔离引导模型"}]}));}
       else {res.writeHead(404);res.end();}
     });
     await new Promise<void>((resolve,reject)=>probe.once("error",reject).listen(0,"127.0.0.1",resolve));probe.unref();
@@ -151,7 +151,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     await software.getByRole("button",{name:"添加账号",exact:true}).click();
     const connection=await assertSingleForm(software,true);
     await connection.getByRole("textbox",{name:"服务商名称",exact:true}).fill("隔离引导服务商");
-    await connection.getByRole("textbox",{name:"API 地址",exact:true}).fill(`http://127.0.0.1:${address.port}/v1`);
+    await connection.getByRole("textbox",{name:"API 地址",exact:true}).fill(`http://127.0.0.1:${address.port}/wrong/v1`);
     await connection.getByRole("combobox",{name:"接口协议",exact:true}).click();await page.getByRole("option",{name:"OpenAI Responses",exact:true}).click();
     await connection.getByRole("button",{name:"保存并获取模型",exact:true}).click();
     await expect(connection.getByRole("alert")).toBeVisible({timeout:20000});
@@ -164,6 +164,12 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     await expect(connection.getByRole("alert").locator("p")).not.toContainText(/Error invoking remote method|net::|ECONNRESET|TypeError|[\u4e00-\u9fff]/);
     await page.screenshot({path:path.join(root,"first-run-provider-failed-en.png")});
     await software.getByRole("button",{name:"Switch to Simplified Chinese",exact:true}).click();
+    // Correct the same already stored provider with no second record.
+    await connection.getByRole("button",{name:"修改连接信息",exact:true}).click();
+    await expect(connection.getByRole("textbox",{name:"API 地址",exact:true})).toHaveValue(`http://127.0.0.1:${address.port}/wrong/v1`);
+    await connection.getByRole("textbox",{name:"API 地址",exact:true}).fill(`http://127.0.0.1:${address.port}/v1`);
+    await connection.getByRole("button",{name:"保存并获取模型",exact:true}).click();
+    await expect(connection.getByRole("alert")).toBeVisible({timeout:20000});
     available=true;
     await connection.getByRole("button",{name:"重新获取模型",exact:true}).click();
     await expect(connection.getByRole("combobox",{name:"选择模型",exact:true})).toBeEnabled({timeout:15000});
@@ -180,7 +186,9 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
       return {provider:p[0]!,candidate:candidates[0]!};
     });
     configuredProviderId=actualProvider.provider.id;configuredCandidateId=actualProvider.candidate.id;
-    expect(requests.length).toBeGreaterThanOrEqual(2);expect(requests.every(p=>p.endsWith("/models"))).toBe(true);
+    expect(requests).toEqual(["/wrong/v1/models","/v1/models","/v1/models"]);
+    expect(actualProvider.provider.baseUrl).toBe(`http://127.0.0.1:${address.port}`);
+    expect(actualProvider.provider.requestPath).toBe("");expect(actualProvider.provider.version).toBe("v1");
     probe.close();
     await fs.writeFile(path.join(root,"first-run-provider-probe.json"),JSON.stringify({oneProvider:configuredProviderId,oneCandidate:configuredCandidateId,actualRequests:requests,rawErrorNotShown:true,noAccountCreatedOnBack:true,actualPendingAccountId:account.id,actualPendingAccountNotAuthorized:true,loginFailureFixture:"intercepted before browser/WAN; actual account record saved once"},null,2));
     await page.screenshot({path:path.join(root,"first-run-model-selected.png")});

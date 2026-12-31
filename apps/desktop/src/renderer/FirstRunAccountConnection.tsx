@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 import type { CandidateModelView, ProviderConfigView, UpstreamModelOption } from "../shared/ipc";
 import type { ChatApiCompat } from "../shared/api-compat";
 import { SettingsButton, SettingsInput, SettingsSelect } from "./components/SettingsControls";
-import { safeOrigin } from "./candidate-model-controls";
+import { endpointAddress, safeOrigin } from "./candidate-model-controls";
+import { splitFirstRunProviderAddress } from "./first-run-provider-address";
 import { getUserFacingError } from "./user-facing-error";
 
 export type FirstRunConnectionMethod="openaiAccounts"|"chatgptAccounts"|"providers"|"grokApiKeys"|"antigravityAccounts";
@@ -30,7 +31,7 @@ export function FirstRunAccountConnection({method,methodName,defaultProtocol,onB
   const [protocol,setProtocol]=useState<ChatApiCompat>(defaultProtocol);
   const [grokMode,setGrokMode]=useState<"key"|"oauth">("key");
   const [busy,setBusy]=useState(false),[error,setError]=useState<unknown>(),[cancelFailed,setCancelFailed]=useState(false);
-  const [provider,setProvider]=useState<ProviderConfigView>(),[models,setModels]=useState<UpstreamModelOption[]>(),[selectedModel,setSelectedModel]=useState(""),[manual,setManual]=useState(false);
+  const [provider,setProvider]=useState<ProviderConfigView>(),[editingProvider,setEditingProvider]=useState(false),[models,setModels]=useState<UpstreamModelOption[]>(),[selectedModel,setSelectedModel]=useState(""),[manual,setManual]=useState(false);
   const [created,setCreated]=useState<{id:string;name:string}>(),[pending,setPending]=useState<Pending>(),[code,setCode]=useState(""),[copied,setCopied]=useState(false);
   const credentialSecrets=useRef<string[]>([]);
   const live=useRef(true),pendingRef=useRef<Pending|undefined>(undefined),busyRef=useRef(false),doneRef=useRef(false);
@@ -53,16 +54,32 @@ export function FirstRunAccountConnection({method,methodName,defaultProtocol,onB
     finally{busyRef.current=false;if(live.current)setBusy(false);}
   };
   const readModels=async(p:ProviderConfigView)=>{
+    setModels(undefined);setSelectedModel("");
     const result=await api.listProviderModels({providerId:p.id});
     if(!result.ok)throw Error(result.error||t("firstRun.modelListFailed"));
     if(live.current){setModels(result.models);setSelectedModel("");setManual(result.models.length===0);}
   };
+  const startProviderEdit=()=>{
+    if(!provider)return;
+    setName(provider.name);setProtocol(provider.apiCompat as ChatApiCompat);
+    setBaseUrl(endpointAddress({id:"default",name:"",baseUrl:provider.baseUrl,requestPath:provider.requestPath,version:provider.version,apiCompat:provider.apiCompat})??provider.baseUrl);
+    setKey("");setError(undefined);setEditingProvider(true);
+  };
   const createProvider=()=>void run(async()=>{
-    if(!name.trim()||!safeOrigin(baseUrl))throw Error(t("firstRun.invalidProvider"));
+    const address=splitFirstRunProviderAddress(baseUrl);
+    if(!name.trim()||!address)throw Error(t("firstRun.invalidProvider"));
+    if(provider){
+      const latest=(await api.getModelSettings()).providers.find(p=>p.id===provider.id);
+      if(!latest||latest.updatedAt!==provider.updatedAt||!latest.enabled)throw Error(t("firstRun.changed"));
+      // Reuse a stored key only at its original origin. A different origin
+      // requires the user to explicitly type a replacement credential; the
+      // renderer never sends a stored credential to the new destination.
+      if(latest.hasApiKey&&safeOrigin(latest.baseUrl)!==safeOrigin(address.baseUrl)&&!key.trim())throw Error(t("firstRun.replaceKeyForNewOrigin"));
+    }
     if(key.trim())credentialSecrets.current.push(key.trim());
-    const saved=await api.saveProvider({name:name.trim(),baseUrl:baseUrl.trim(),apiCompat:protocol,authMethod:"api_key",defaultModel:"",enabled:true,...(key.trim()?{apiKey:key.trim()}:{})});
+    const saved=await api.saveProvider({...(provider?{id:provider.id}:{}),name:name.trim(),...address,apiCompat:protocol,authMethod:"api_key",defaultModel:provider?.defaultModel??"",enabled:true,...(key.trim()?{apiKey:key.trim()}:{})});
     if(!live.current)return;
-    setProvider(saved);setKey("");
+    setProvider(saved);setEditingProvider(false);setKey("");
     await readModels(saved);
   });
   const addModel=()=>void run(async()=>{
@@ -70,7 +87,7 @@ export function FirstRunAccountConnection({method,methodName,defaultProtocol,onB
     const offered=models?.find(m=>m.id===selectedModel);
     if(!manual&&!offered)throw Error(t("firstRun.chooseModel"));
     const current=await api.getModelSettings();
-    if(!current.providers.some(p=>p.id===provider.id&&p.enabled&&!p.credentialError&&p.baseUrl===provider.baseUrl&&p.apiCompat===provider.apiCompat))throw Error(t("firstRun.changed"));
+    if(!current.providers.some(p=>p.id===provider.id&&p.enabled&&!p.credentialError&&p.baseUrl===provider.baseUrl&&p.requestPath===provider.requestPath&&p.version===provider.version&&p.apiCompat===provider.apiCompat))throw Error(t("firstRun.changed"));
     const candidate=await api.saveCandidateModel({providerId:provider.id,modelId:selectedModel.trim(),...(offered?.displayName?{displayName:offered.displayName}:{}),...(offered?.codexGatewayReasoningEfforts?{codexGatewayReasoningEfforts:offered.codexGatewayReasoningEfforts}:{}),endpointId:"default"});
     finish({id:provider.id,name:provider.name,candidate});
   });
@@ -163,18 +180,20 @@ export function FirstRunAccountConnection({method,methodName,defaultProtocol,onB
     <button type="button" className="first-run-subpage-back" disabled={busy} onClick={goBack}><ArrowLeft size={19} aria-hidden/>{t("firstRun.returnToGuide")}</button>
     <h2 id="first-run-account-title">{t("firstRun.addAccount")}</h2>
     <p className="first-run-connection-intro">{methodName}</p>
-    {method==="providers"?provider?<div className="first-run-connection-form">
+    {method==="providers"?provider&&!editingProvider?<div className="first-run-connection-form">
       <div className="first-run-created-account"><KeyRound size={19}/><strong>{provider.name}</strong><small>{t("firstRun.providerSaved")}</small></div>
       {models?.length&&!manual?<label className="first-run-connection-field"><span>{t("firstRun.chooseModel")}</span><SettingsSelect value={selectedModel} disabled={busy} onChange={e=>setSelectedModel(e.target.value)}><option value="">{t("firstRun.chooseModel")}</option>{models.map(m=><option key={m.id} value={m.id}>{m.displayName??m.id}</option>)}</SettingsSelect></label>:null}
       {manual?<label className="first-run-connection-field"><span>{t("firstRun.manualModel")}</span><SettingsInput autoComplete="off" value={selectedModel} onChange={e=>setSelectedModel(e.target.value)} disabled={busy}/><small>{t("firstRun.manualModelHint")}</small></label>:null}
-      <div className="first-run-connection-actions"><SettingsButton type="button" variant="secondary" disabled={busy} onClick={()=>void run(()=>readModels(provider))}>{t("firstRun.fetchModels")}</SettingsButton><SettingsButton type="button" variant="ghost" disabled={busy} onClick={()=>{setManual(v=>!v);setSelectedModel("");}}>{t(manual?"firstRun.chooseModel":"firstRun.manualModel")}</SettingsButton></div>
+      <div className="first-run-connection-actions"><SettingsButton type="button" variant="secondary" disabled={busy} onClick={()=>void run(()=>readModels(provider))}>{t("firstRun.fetchModels")}</SettingsButton>{!manual||!!models?.length?<SettingsButton type="button" variant="ghost" disabled={busy} onClick={()=>{setManual(v=>!v);setSelectedModel("");}}>{t(manual?"firstRun.chooseModel":"firstRun.manualModel")}</SettingsButton>:null}<SettingsButton type="button" variant="ghost" disabled={busy} onClick={startProviderEdit}>{t("firstRun.editConnection")}</SettingsButton></div>
       <SettingsButton type="button" variant="primary" disabled={busy||!selectedModel.trim()} onClick={addModel}>{t("firstRun.saveModel")}</SettingsButton>
     </div>:<div className="first-run-connection-form">
       <label className="first-run-connection-field"><span>{t("firstRun.providerName")}</span><SettingsInput value={name} onChange={e=>setName(e.target.value)} disabled={busy} autoComplete="off" placeholder={t("firstRun.provider")}/></label>
       <label className="first-run-connection-field"><span>{t("firstRun.baseUrl")}</span><SettingsInput value={baseUrl} onChange={e=>setBaseUrl(e.target.value)} disabled={busy} autoComplete="off" placeholder="https://api.example.com/v1"/></label>
       <label className="first-run-connection-field"><span>{t("firstRun.protocol")}</span><SettingsSelect value={protocol} onChange={e=>setProtocol(e.target.value as ChatApiCompat)} disabled={busy}><option value="openai_responses">OpenAI Responses</option><option value="openai_chat_completions">OpenAI Chat Completions</option><option value="anthropic">Anthropic Messages</option></SettingsSelect></label>
-      <label className="first-run-connection-field"><span>API Key · {t("firstRun.optionalField")}</span><SettingsInput value={key} type="password" onChange={e=>setKey(e.target.value)} disabled={busy} autoComplete="off"/></label>
-      <SettingsButton type="button" variant="primary" disabled={busy||!name.trim()||!safeOrigin(baseUrl)} onClick={createProvider}>{busy?<LoaderCircle size={15} className="spinning"/>:null}{t("firstRun.saveAndFetch")}</SettingsButton>
+      <label className="first-run-connection-field"><span>API Key · {t("firstRun.optionalField")}</span><SettingsInput value={key} type="password" onChange={e=>setKey(e.target.value)} disabled={busy} autoComplete="off" placeholder={provider?.hasApiKey?t("firstRun.keepKey"):undefined}/></label>
+      <div className="first-run-connection-actions">
+      {editingProvider?<SettingsButton type="button" variant="secondary" disabled={busy} onClick={()=>{setEditingProvider(false);setError(undefined);setKey("");}}>{t("common.cancel")}</SettingsButton>:null}
+      <SettingsButton type="button" variant="primary" disabled={busy||!name.trim()||!splitFirstRunProviderAddress(baseUrl)} onClick={createProvider}>{busy?<LoaderCircle size={15} className="spinning"/>:null}{t("firstRun.saveAndFetch")}</SettingsButton></div>
     </div>:<div className="first-run-connection-form">
       <label className="first-run-connection-field"><span>{t("firstRun.accountName")}</span><SettingsInput value={name} onChange={e=>setName(e.target.value)} disabled={busy||!!created} maxLength={60}/></label>
       {method==="grokApiKeys"&&!pending?<label className="first-run-connection-field"><span>{t("firstRun.connection")}</span><SettingsSelect value={grokMode} disabled={busy||!!created} onChange={e=>{setGrokMode(e.target.value as "key"|"oauth");setKey("");}}><option value="key">API Key</option><option value="oauth">OAuth</option></SettingsSelect></label>:null}
