@@ -1,0 +1,13 @@
+.quick-model-connection-dialog {
+  width: min(660px, calc(100vw - 32px));
+  max-height: min(760px, calc(100dvh - 48px));
+  box-sizing: border-box;
+  border: 1px solid var(--border-subtle);
+  border-radius: 20px;
+  padding: clamp(20px, 4vw, 42px);
+  background: var(--bg-main);
+  color: var(--text-primary);
+  overflow: auto;
+}
+.quick-model-connection-dialog::backdrop { background: rgb(0 0 0 / 38%); }
+.quick-model-connection-dialog .first-run-connection-panel { max-width: 100%; }

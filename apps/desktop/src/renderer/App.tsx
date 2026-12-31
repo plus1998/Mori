@@ -1,5 +1,7 @@
 import { formatUserFacingError } from "./user-facing-error";
 import { MoriFirstRun } from "./MoriFirstRun";
+import { QuickModelConnectionDialog } from "./QuickModelConnectionDialog";
+import type { ChatApiCompat } from "../shared/api-compat";
 import { validateFirstRunRoute,type FirstRunRoute } from "./FirstRunModelChoice";
 import type { FirstRunState,FirstRunOutcome } from "../shared/first-run";
 import { useQuotaPools } from "./useQuotaPools";
@@ -1481,6 +1483,7 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [firstRunState,setFirstRunState]=useState<FirstRunState>();
   const [firstRunGuide,setFirstRunGuide]=useState(false);
+  const [quickConnectionProtocol,setQuickConnectionProtocol] = useState<ChatApiCompat>();
   const [firstRunReadError,setFirstRunReadError]=useState(false);
   const readFirstRun=useCallback(async()=>{
     try{
@@ -12117,6 +12120,25 @@ function App() {
     setSettingsOpen(true);
   }
 
+  function openQuickModelConnection() {
+    if (!window.eco) return;
+    setComposerRoutePopoverOpen(false);
+    setComposerPlusMenuOpen(false);
+    setQuickConnectionProtocol(composerCoreKind === "claude" ? "anthropic" :
+      composerCoreKind === "codex" ? "openai_responses" : "openai_chat_completions");
+  }
+
+  function finishQuickModelConnection() {
+    setQuickConnectionProtocol(undefined);
+    // The connection flow has already persisted and reverified the new
+    // account/candidate. Refresh the catalog only; do not select a model,
+    // change Harness, start a run, or write the current conversation's route.
+    showAppMessageSuccess(t("quickConnection.added"));
+    void window.eco?.getModelSettings().then(setSettings).catch((error: unknown) => {
+      showAppMessageError(formatUserFacingError(error, { translate: t }));
+    });
+  }
+
   useEffect(() => {
     const configure = () => {
       setModelsSettingsTab("providers");
@@ -15662,7 +15684,7 @@ function App() {
       onBack={() => { setComposerRoutePopoverOpen(false); setComposerPlusMenuOpen(true); }}
       runtimeConfig={composerRuntimeConfig ?? undefined}
       onClose={() => setComposerRoutePopoverOpen(false)}
-      onAddProvider={openProviderSettings}
+      onAddProvider={openQuickModelConnection}
       onEditProvider={(providerId) => { setComposerRoutePopoverOpen(false); openProviderSettings("providers", providerId); }}
       onSelectMainModel={selectComposerMainModel}
       onSelectMainPrompt={selectComposerMainPrompt}
@@ -16028,7 +16050,7 @@ function App() {
         disabled={disabled || isSavingSettings || (!canEditComposerModel && !composerModelReadOnly)}
         readOnly={isSavingSettings || !canEditComposerModel}
         onSelect={selectComposerMainModel}
-        onAddProvider={openProviderSettings}
+        onAddProvider={openQuickModelConnection}
         onEditProvider={(providerId) => openProviderSettings("providers", providerId)}
       />
     );
@@ -18514,6 +18536,12 @@ function App() {
       {firstRunGuide?<MoriFirstRun theme={resolveAppTheme(appTheme)} onThemeChange={setAppTheme} onLocaleChange={setLocalePreference} onConfigure={configureFirstRun} onFinish={finishSoftwareFirstRun} onModelSettingsChange={setSettings}/>:window.eco?.getFirstRunState&&!firstRunState&&!firstRunReadError?<div className="first-run-neutral" role="status"><LoaderCircle className="spinning" size={18}/>{t("firstRun.loading")}</div>:<AppRenderContent render={renderAppLayout} />}
       {firstRunReadError&&!firstRunGuide?<div className="first-run-state-error" role="alert">{t("firstRun.loadError")} <button type="button" onClick={()=>void readFirstRun()}>{t("firstRun.refresh")}</button></div>:null}
       {!firstRunGuide&&<BrowserSelectionPreview />}
+      {!firstRunGuide&&quickConnectionProtocol?<QuickModelConnectionDialog
+        defaultProtocol={quickConnectionProtocol}
+        onClose={()=>setQuickConnectionProtocol(undefined)}
+        onConnected={finishQuickModelConnection}
+      />:null}
+
       {shareThreadId ? (
         <ConversationShareDialog
           key={shareThreadId}
