@@ -309,8 +309,8 @@ const markdownProbeUrl=markdownProbeAddress&&typeof markdownProbeAddress!=="stri
 const groupFixture=(workGroupMode||webSidebarMode||trayPrimaryMode||activityNavigationMode||initialLoadingMode)?await seedWorkGroupFixture(profile,home,markdownProbeUrl):undefined;
 const loadingFixture=initialLoadingMode&&groupFixture?await seedInitialLoad(profile,home,threadId,groupFixture):undefined;
 const fake = path.join(root, "codex-fixture.cjs");
-if (nativeRounds||trayPrimaryMode) {
-  await fs.copyFile(path.join(desktop, "test/fixtures/mori-topic-codex-gui.cjs"), fake);
+if (nativeRounds||trayPrimaryMode||firstRunMode) {
+  await fs.copyFile(path.join(desktop, firstRunMode?"test/fixtures/mori-first-run-codex-login.cjs":"test/fixtures/mori-topic-codex-gui.cjs"), fake);
   await fs.chmod(fake, 0o700);
 }
 async function allocatePort(): Promise<number> {
@@ -330,7 +330,7 @@ const rendererPort = await allocatePort(),
 const url = "http://127.0.0.1:" + rendererPort + "/";
 const env: Record<string, string> = {
   PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
-  ...(nativeRounds||trayPrimaryMode ? { CODEX_EXECUTABLE: fake } : {}),
+  ...(nativeRounds||trayPrimaryMode||firstRunMode ? { CODEX_EXECUTABLE: fake } : {}),
   HOME: home,
   CFFIXED_USER_HOME: home,
   TMPDIR: path.join(root, "tmp"),

@@ -35,7 +35,7 @@ export function MoriFirstRun({theme,onThemeChange,onLocaleChange,onConfigure,onF
   const [step,setStep]=useState(0),[route,setRoute]=useState<FirstRunRoute>({harness:"codex"}),[configured,setConfigured]=useState<FirstRunRoute>();
   const [ready,setReady]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState<unknown>();
   const [project,setProject]=useState<WorkspaceInfo>(),[workspace,setWorkspace]=useState<"general"|"project">("general"),[suggestion,setSuggestion]=useState<number>();
-  const [connectionOpen,setConnectionOpen]=useState(false);
+  const [connectionOpen,setConnectionOpen]=useState(false),[modelPage,setModelPage]=useState(false);
   const bodyRef=useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>{if(bodyRef.current)bodyRef.current.scrollTop=0;},[step,connectionOpen]);
   useEffect(()=>{setError(undefined);},[step]);
@@ -50,7 +50,7 @@ export function MoriFirstRun({theme,onThemeChange,onLocaleChange,onConfigure,onF
     </div></div>
     <div ref={bodyRef} className={`first-run-body ${step===0?"is-welcome":""}`}>
       {step===0?<div className="first-run-welcome"><FirstRunWelcomeOrbit/><h1 id={title}>{t("firstRun.headline")}</h1></div>:null}
-      {step===1?<div className="first-run-form" id={title}>{!connectionOpen&&<FirstRunHeading step={1} total={2} title={t("firstRun.engine")} description={t("firstRun.engineIntro")}/>}<FirstRunModelChoice route={route} onRoute={setRoute} onReady={setReady} onModelSettingsChange={onModelSettingsChange} disabled={busy} onConnectionOpenChange={setConnectionOpen}/></div>:null}
+      {step===1?<div className="first-run-form" id={title}>{modelPage&&!connectionOpen&&<FirstRunHeading step={1} total={2} title={t("firstRun.engine")} description={t("firstRun.engineIntro")}/>}<FirstRunModelChoice route={route} onRoute={setRoute} onReady={setReady} onModelSettingsChange={onModelSettingsChange} disabled={busy} onConnectionOpenChange={setConnectionOpen} onModelPageChange={setModelPage}/></div>:null}
       {step===2?<div className="first-run-form" id={title}>
         <FirstRunHeading step={2} total={2} title={t("firstRun.workspace")} description={t("firstRun.workspaceIntro")}/>
         <div className="first-run-choice-list workspace-choices">

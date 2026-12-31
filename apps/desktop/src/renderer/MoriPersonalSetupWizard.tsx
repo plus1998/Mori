@@ -32,7 +32,7 @@ export function MoriPersonalSetupWizard({assistantSnapshot,operatorSnapshot,onRe
   const [form,setForm]=useState<Identity>(()=>identity(assistantSnapshot.settings));
   const [route,setRoute]=useState<FirstRunRoute>(()=>assistantInitialRoute(assistantSnapshot.settings,assistantSnapshot));
   const [step,setStep]=useState(initialStep??0),[ready,setReady]=useState(false),[routeSaved,setRouteSaved]=useState(false);
-  const [busy,setBusy]=useState(false),[avatarBusy,setAvatarBusy]=useState(false),[connectionOpen,setConnectionOpen]=useState(false),[error,setError]=useState<unknown>();
+  const [busy,setBusy]=useState(false),[avatarBusy,setAvatarBusy]=useState(false),[connectionOpen,setConnectionOpen]=useState(false),[modelPage,setModelPage]=useState(false),[error,setError]=useState<unknown>();
   const [channel,setChannel]=useState<"feishu"|"wechat">();
   const bodyRef=useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>{if(bodyRef.current)bodyRef.current.scrollTop=0;},[step,channel,connectionOpen]);
@@ -94,7 +94,7 @@ export function MoriPersonalSetupWizard({assistantSnapshot,operatorSnapshot,onRe
           <label className="first-run-row"><span>{t("firstRun.role")}</span><SettingsInput value={form.roleTitle} maxLength={60} onChange={e=>patch("roleTitle",e.target.value)}/></label>
           <label className="first-run-row"><span>{t("firstRun.description")}</span><SettingsInput value={form.roleDescription} maxLength={500} onChange={e=>patch("roleDescription",e.target.value)}/></label>
           <label className="first-run-row"><span>{t("firstRun.instructions")}</span><SettingsTextarea value={form.instructions} onChange={e=>patch("instructions",e.target.value)}/></label></div></div>:null}
-      {step===2?<div className="first-run-form">{!connectionOpen&&<FirstRunHeading step={2} total={3} title={t("firstRun.assistantModel")} description={t("firstRun.assistantModelIntro")}/>}<FirstRunModelChoice assistantId={PERSONAL_ASSISTANT_ID} route={route} onRoute={setRoute} onReady={setReady} disabled={busy} onConnectionOpenChange={setConnectionOpen}/></div>:null}
+      {step===2?<div className="first-run-form">{modelPage&&!connectionOpen&&<FirstRunHeading step={2} total={3} title={t("firstRun.assistantModel")} description={t("firstRun.assistantModelIntro")}/>}<FirstRunModelChoice assistantId={PERSONAL_ASSISTANT_ID} route={route} onRoute={setRoute} onReady={setReady} disabled={busy} onConnectionOpenChange={setConnectionOpen} onModelPageChange={setModelPage}/></div>:null}
       {step===3?<div className="first-run-form"><FirstRunHeading step={3} total={3} title={t("firstRun.optional")} description={t("firstRun.optionalIntro")}/>
         <div className="first-run-choice-list">{(["feishu","wechat"] as const).map(key=><button type="button" className="first-run-choice" key={key} disabled={busy||!assistantSnapshot.settings.enabled} onClick={()=>selectChannel(key)}>{key==="feishu"?<img src="./platform-icons/feishu.png" alt=""/>:<MessageCircle size={21}/>}<strong>{t(`firstRun.${key}`)}</strong><small>{t((key==="feishu"?feishuConnected:wechatConnected)?"firstRun.connected":"firstRun.notConnected")}</small><ChevronRight size={15}/></button>)}</div>
         {!assistantSnapshot.settings.enabled?<p className="first-run-hint">{t("firstRun.notEnabled")}</p>:null}
