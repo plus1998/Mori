@@ -14654,7 +14654,9 @@ async function registerIpcHandlers(): Promise<void> {
     accountId: string;
     mode?: "codex" | "external" | "web";
     engine?: AccountWebBrowserEngine;
+    showLoginAssistant?: boolean;
   }) => accountBrowser.run(payload.accountId, async () => {
+    if (payload.showLoginAssistant !== undefined && typeof payload.showLoginAssistant !== "boolean") throw new Error("登录助手设置无效。");
     if (payload.mode !== undefined && payload.mode !== "codex" && payload.mode !== "external" && payload.mode !== "web") throw new Error("登录方式无效。");
     if (payload.engine !== undefined && !isAccountWebBrowserEngine(payload.engine)) throw new Error("Codex 登录浏览器无效。");
     const svc = await getOpenAIAccountService();
@@ -14879,7 +14881,10 @@ async function registerIpcHandlers(): Promise<void> {
     authPage.onClosed(() => { completionGuard.dispose(); cancelLogin(); });
     try {
       await prepareAccountLoginBrowser(authPage);
-      await requireAccountAssistant().open(payload.accountId, "codex");
+      // In the lightweight connection guide the account has not yet been
+      // named or provisioned with helper data. Keep the real sign-in browser
+      // and callback active, but do not raise the separate login assistant.
+      if (payload.showLoginAssistant !== false) await requireAccountAssistant().open(payload.accountId, "codex");
       await authPage.webContents.loadURL(authInfo.authUrl);
     } catch (error) {
       completionGuard.allowClose();

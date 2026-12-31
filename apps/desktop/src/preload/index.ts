@@ -1314,8 +1314,8 @@ const api = {
     return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsDelete, { accountId });
   },
 
-  openAIAccountsStartLogin(accountId: string, mode?: "codex" | "external" | "web", engine?: import("../shared/cloakbrowser").AccountWebBrowserEngine): Promise<{ success: boolean; message: string; authUrl?: string; loginId?: string; expiresAt?: number }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsStartLogin, { accountId, mode, engine });
+  openAIAccountsStartLogin(accountId: string, mode?: "codex" | "external" | "web", engine?: import("../shared/cloakbrowser").AccountWebBrowserEngine, showLoginAssistant?: boolean): Promise<{ success: boolean; message: string; authUrl?: string; loginId?: string; expiresAt?: number }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsStartLogin, { accountId, mode, engine, showLoginAssistant });
   },
 
   openAIAccountsSubmitLoginCallback(accountId: string, loginId: string, callbackUrl: string): Promise<void> {
