@@ -15111,12 +15111,11 @@ async function registerIpcHandlers(): Promise<void> {
     const svc = await getOpenAIAccountService();
     const prevAccount = (await svc.listAccounts()).find((a: OpenAIAccount) => a.id === payload.accountId);
     const result = await svc.updateAccount(payload);
-    const nextProxyMode = payload.proxyMode ?? (
-      payload.proxyUrl !== undefined
-        ? payload.proxyUrl.trim() ? "manual" : "system"
-        : prevAccount?.proxyMode
-    );
-    const nextProxyUrl = nextProxyMode === "manual" ? payload.proxyUrl?.trim() ?? "" : "";
+    // Compare the actual stored route. A name-only update after OAuth must
+    // not treat an omitted proxyUrl as an instruction to clear the proxy.
+    const nextProxy = await svc.getAccountProxyConfig(payload.accountId);
+    const nextProxyMode = nextProxy.mode;
+    const nextProxyUrl = nextProxy.proxyUrl?.trim() ?? "";
     if (
       prevAccount &&
       (
