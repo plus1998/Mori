@@ -633,9 +633,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   else if(text.startsWith('scheduled-observe-native:')){
    (async()=>{
      const a=JSON.parse(text.slice('scheduled-observe-native:'.length).split('\\n')[0]);
-     let denied=false;
-     try{await callMcp(tasks,'mori_start_subtask',{key:'unexpected-retry',title:'重复执行',prompt:'must not execute',workItemId:a.itemId},false,true);}catch{denied=true;}
-     if(!denied)throw Error('Unresolved execution must not be restarted');
+     // Agent chooses to inspect without replaying the old unknown action.
      const catalog=await callMcp(tasks,'mori_topic_catalog',{},false,true);
      if(catalog.length!==1||catalog[0].items.length!==1)throw Error('Wrong observation scope');
      if(a.notify){
@@ -5606,7 +5604,7 @@ test("v3 body uses one natural request to start three independent investigations
   }finally{await f.service.close();bus.dispose();operator.close();f.db.close();}
 },35000);
 
-test("v3 project Bus uses existing native thread:start, queues conflicting direct project work, and checks exact terminal receipt",async()=>{
+test("v3 project Bus runs independent same-project actions and checks exact terminal receipts and action replay",async()=>{
   const f=await fixture({assistantKind:"work",realTaskMessages:true});
   const operator=new OperatorStore(":memory:",{isAvailable:()=>true,encrypt:v=>v,decrypt:v=>v},true);
   const {SessionMessageStore}=await import("../src/main/session-message-store");
@@ -5651,13 +5649,13 @@ test("v3 project Bus uses existing native thread:start, queues conflicting direc
       const rows=(await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8")).trim().split("\n").map(x=>JSON.parse(x));
       return JSON.parse(rows.filter(x=>x.name==="mori_run_project_bash").at(-1).result.content[0].text);
     };
-    expect(await bash("bash-conflict","bash-busy","printf X > conflict.txt","conflict")).toMatchObject({state:"not_delivered"});
-    await expect(fs.stat(path.join(project,"conflict.txt"))).rejects.toThrow();
-    expect(bus.executionResources.canAcquire(resourceKey)).toBe(false);
-    expect(f.db.prepare("SELECT count(*) AS n FROM session_execution_effects WHERE resource_key=?").get(resourceKey)).toMatchObject({n:1});
+    expect(await bash("bash-independent","bash-busy","printf X > conflict.txt","independent")).toMatchObject({exitCode:0});
+    expect(await fs.readFile(path.join(project,"conflict.txt"),"utf8")).toBe("X");
+    expect(bus.executionResources.canAcquire(resourceKey)).toBe(true);
+    expect(f.db.prepare("SELECT count(*) AS n FROM session_execution_effects WHERE resource_key=?").get(resourceKey)).toMatchObject({n:2});
     await send(second.id,"p-second");
-    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(1);
-    expect(operator.topics.readExecutionFacts(second.id,topic.id,auth)).toHaveLength(0);
+    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(2);
+    expect(operator.topics.readExecutionFacts(second.id,topic.id,auth)).toHaveLength(1);
     const v2=f.conversations.conversationV2();
     const request=v2.getMessage(firstNative,v2.latestUserMessageId(firstNative)!)!;
     const recordRun=(runId:string,turnId:string,complete:boolean,bind=false)=>{
@@ -5673,7 +5671,7 @@ test("v3 project Bus uses existing native thread:start, queues conflicting direc
     recordRun("wrong-native-run","unrelated-turn",true);
     await f.service.taskChanged(firstNative);
     expect(operator.topics.readExecutionFacts(first.id,topic.id,auth)[0]?.state).not.toBe("succeeded");
-    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(1);
+    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(2);
     recordRun("actual-native-run","physical-native-attempt",true,true);
     // A later unrelated physical run must not replace a proven input binding.
     recordRun("later-unrelated-run","unrelated-later-turn",true);
@@ -5835,7 +5833,7 @@ test("v3 scoped worker inherits approved Bash and file capabilities, not recursi
   }finally{await f.close();}
 },35000);
 
-test("v3 scoped worker shell blocks native project writer, interrupted command remains unknown and is not replayed",async()=>{
+test("v3 scoped worker shell and independent project writer coexist, interruption remains unknown without path lock",async()=>{
   const project=await fs.realpath(await temp());
   const f=await scopedWorkerFixture({realTaskMessages:true},service=>{service["deps"].desktopProjects=()=>[{path:project,name:"隔离测试项目"}];});
   try{
@@ -5847,32 +5845,33 @@ test("v3 scoped worker shell blocks native project writer, interrupted command r
       await Bun.sleep(10);
     }
     expect(await fs.readFile(path.join(project,"begin.txt"),"utf8")).toBe("started");
-    expect(f.bus.executionResources.canAcquire(resourceKey)).toBe(false);
+    expect(f.bus.executionResources.canAcquire(resourceKey)).toBe(true);
     const projectItem=f.operator.createTopicWorkItem({topicId:f.topic.id,title:"同项目写入",objective:"修改测试项目",sourceKey:"shell-project",actionKey:"item",auth:f.auth});
     await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_task",args:{workItemId:projectItem.id,actionKey:"start",projectPath:project,prompt:"修改测试项目",coreKind:"pi",providerId:"custom",modelId:"custom-model",useWorktree:false}}),"desktop","shell-project",[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId});
-    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(0);
+    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(1);
     const current=f.operator.topics.getCurrentWorkItem(item.id,f.auth)!;
     await f.service.controlWorkItem({threadId:f.threadId,topicId:f.topic.id,itemId:item.id,expectedRevision:current.revision,expectedSpecRevision:current.specRevision,commandId:"stop-shell",action:"stop"});
     for(let n=0;n<300;n++){
-      const row=f.db.prepare("SELECT state FROM session_execution_claims WHERE resource_key=? ORDER BY generation DESC LIMIT 1").get(resourceKey);
+      const row=f.db.prepare("SELECT c.state FROM session_execution_claims c JOIN session_execution_effects e ON e.token=c.token WHERE c.resource_key=? AND json_extract(e.payload,'$.kind')='bash' ORDER BY c.generation ASC LIMIT 1").get(resourceKey);
       if(row?.state==="stop_requested")break;
       await Bun.sleep(10);
     }
-    expect(f.db.prepare("SELECT state FROM session_execution_claims WHERE resource_key=? ORDER BY generation DESC LIMIT 1").get(resourceKey)).toMatchObject({state:"stop_requested"});
-    expect(f.db.prepare("SELECT state FROM session_execution_effects WHERE resource_key=?").get(resourceKey)).toMatchObject({state:"unknown"});
-    expect(f.bus.executionResources.canAcquire(resourceKey)).toBe(false);
+    expect(f.db.prepare("SELECT c.state FROM session_execution_claims c JOIN session_execution_effects e ON e.token=c.token WHERE c.resource_key=? AND json_extract(e.payload,'$.kind')='bash' ORDER BY c.generation ASC LIMIT 1").get(resourceKey)).toMatchObject({state:"stop_requested"});
+    expect(f.db.prepare("SELECT state FROM session_execution_effects WHERE resource_key=? AND json_extract(payload,'$.kind')='bash' ").get(resourceKey)).toMatchObject({state:"unknown"});
+    expect(f.bus.executionResources.canAcquire(resourceKey)).toBe(true);
     await expect(fs.stat(path.join(project,"after.txt"))).rejects.toThrow();
-    const retry=await f.start("shell-retry","mcp-tool:"+JSON.stringify({name:"mori_run_project_bash",args:{projectPath:project,command:"printf duplicate > after.txt",actionKey:"retry"}}));
+    const retry=await f.start("shell-retry","mcp-tool:"+JSON.stringify({name:"mori_run_project_bash",args:{projectPath:project,command:"printf independent > independent.txt",actionKey:"new-check"}}));
     for(let n=0;n<300&&retry.task.status!=="completed";n++)await Bun.sleep(10);
     expect(retry.task.status).toBe("completed");
+    expect(await fs.readFile(path.join(project,"independent.txt"),"utf8")).toBe("independent");
     await expect(fs.stat(path.join(project,"after.txt"))).rejects.toThrow();
     await f.bus.drainEndpoints(f.service.assistantId);
-    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(0);
+    expect(f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart)).toHaveLength(1);
     expect(task.status).not.toBe("running");
   }finally{await f.close();}
 },35000);
 
-test("v3 shell with explicit background intent retains resource despite normal parent exit",async()=>{
+test("v3 shell with explicit background intent retains unknown evidence but not a project lock",async()=>{
   const project=await fs.realpath(await temp());
   const f=await scopedWorkerFixture(undefined,service=>{service["deps"].desktopProjects=()=>[{path:project,name:"隔离测试项目"}];});
   try{
@@ -5884,7 +5883,7 @@ test("v3 shell with explicit background intent retains resource despite normal p
     expect(f.db.prepare("SELECT state FROM session_execution_claims WHERE resource_key=?").get(resourceKey)).toMatchObject({state:"stop_requested"});
     expect(f.db.prepare("SELECT state FROM session_execution_effects WHERE resource_key=?").get(resourceKey)).toMatchObject({state:"unknown"});
     await Bun.sleep(350);
-    expect(f.bus.executionResources.canAcquire(resourceKey)).toBe(false);
+    expect(f.bus.executionResources.canAcquire(resourceKey)).toBe(true);
   }finally{await f.close();}
 },35000);
 
@@ -7819,16 +7818,17 @@ test("v3 Agent cannot convert unknown native write effect into business completi
     const shell=tools.find(t=>t.name==="mori_run_project_bash")!;
     expect(shell.output).toMatchObject({state:"unknown"});
     expect(tools.find(t=>t.name==="mori_topic_complete_direct")?.status).toBe("failed");
-    expect(f.bus.executionResources.canAcquire("mori-project:"+await fs.realpath(f.service.workspacePath))).toBeFalse();
+    expect(f.bus.executionResources.canAcquire("mori-project:"+await fs.realpath(f.service.workspacePath))).toBeTrue();
     const starts=()=>Number(f.db.prepare("SELECT count(*) AS n FROM session_messages WHERE meta_kind='endpoint.start'").get()!.n);
     const before=starts();
-    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_subtask",args:{title:"重复未核实操作",prompt:"redo unknown effect",key:"unsafe-redo",workItemId:item.id}}),
+    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_subtask",args:{title:"独立核对",prompt:"核查另外一个目标，不重做之前待核实操作",key:"independent-check",workItemId:item.id}}),
       "desktop","unknown-fresh-retry",[],{topicAuthority:f.auth,topicId:entry.topic.id,targetThreadId:f.threadId});
     const rows=(await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
-    expect(rows.findLast(r=>r.name==="mori_start_subtask")?.result.isError).toBeTrue();
-    expect(rows.findLast(r=>r.name==="mori_start_subtask")?.result.content[0]?.text).toContain("待核对");
-    expect(starts()).toBe(before);
-    expect(f.service["subtasks"].workersForItem(item.id)).toHaveLength(0);
+    expect(rows.findLast(r=>r.name==="mori_start_subtask")?.result.isError).not.toBeTrue();
+    expect(starts()).toBe(before+1);
+    expect(f.service["subtasks"].workersForItem(item.id)).toHaveLength(1);
+    expect(f.operator.topics.readExecutionFacts(item.id,entry.topic.id,f.auth).some(x=>x.state==="unknown")).toBeTrue();
+    expect(f.operator.topics.getCurrentWorkItem(item.id,f.auth)?.businessState).not.toBe("accepted");
     await Bun.sleep(300);
   }finally{await f.close();}
 },20000);
@@ -8095,3 +8095,57 @@ test("v3 multi-branch Main result consumes all actual terminal receipts before t
     }
   }
 },30000);
+
+test("historical two-project unknown Bash records survive cold restart without locking distinct real actions or replaying either original",async()=>{
+  const root=await fs.realpath(await temp());
+  const projects=await Promise.all(["wework_hub","jingtui-data"].map(async name=>{
+    const p=path.join(root,name);await fs.mkdir(p);return await fs.realpath(p);
+  }));
+  let f=await durableLocalQueueFixture(root);
+  try{
+    f.service["deps"].desktopProjects=()=>projects.map(p=>({path:p,name:path.basename(p)}));
+    await (await f.service.sendDesktop("原桌面入口","legacy-lock-bootstrap",[],"queue")).completion;
+    const thread=f.service.store.state.currentThreadId!,auth=f.service.resolveDesktopTopicAuthorityForMigration(thread)!;
+    const topic=f.operator.topics.createTopic({scopeId:auth.scopeId,title:"两个独立原项目",auth});
+    f.operator.topics.bindSession({topicId:topic.id,threadId:thread,auth});
+    const items=projects.map((project,index)=>f.operator.createTopicWorkItem({topicId:topic.id,title:path.basename(project),
+      objective:"核对独立原命令",sourceKey:"old-"+index,actionKey:"item",auth}));
+    const run=async(index:number,id:string,sourceKey:string,command:string,actionKey:string)=>{
+      const item=items[index]!,binding={topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,actionKey:"begin-"+id};
+      await f.service.send("fixture-bash-tracked:"+JSON.stringify({binding,args:{projectPath:projects[index]!,command,actionKey}}),"desktop",id,[],
+        {targetThreadId:thread,topicAuthority:auth,topicId:topic.id,sourceKey});
+      const calls=f.conversations.conversationV2().toolsPage(thread,"mori-run-"+id).tools;
+      const shell=calls.find(t=>t.name==="mori_run_project_bash");
+      expect(shell).toBeDefined();return shell!.output as {state?:string;exitCode?:number;previousUnconfirmedActions?:{unknownEffectCount:number}};
+    };
+    const command="printf X >> original-effect.txt; sleep 0.1 >/dev/null 2>&1 &";
+    for(let i=0;i<2;i++){
+      expect(await run(i,"old-native-"+i,"old-"+i,command,"original-effect")).toMatchObject({state:"unknown"});
+      expect(await fs.readFile(path.join(projects[i]!,"original-effect.txt"),"utf8")).toBe("X");
+    }
+    // Same physical schema and row states as the installed older build's
+    // historical stop_requested + unknown project fixtures. No migration
+    // update/forced unlock is needed to make them usable.
+    const oldRows=()=>f.db.prepare(`SELECT c.resource_key,c.generation,c.token,c.state,c.proof,e.state AS effect_state
+      FROM session_execution_claims c JOIN session_execution_effects e ON c.token=e.token
+      WHERE c.state='stop_requested' ORDER BY c.resource_key`).all();
+    const original=oldRows();expect(original).toHaveLength(2);
+    expect(original.every(r=>r.effect_state==="unknown"&&r.proof===null)).toBeTrue();
+    await f.close();
+    f=await durableLocalQueueFixture(root);
+    f.service["deps"].desktopProjects=()=>projects.map(p=>({path:p,name:path.basename(p)}));
+    expect(oldRows()).toEqual(original);
+    for(let i=0;i<2;i++){
+      const result=await run(i,"new-native-"+i,"new-"+i,"cat original-effect.txt","new-read");
+      expect(result).toMatchObject({exitCode:0,previousUnconfirmedActions:{unknownEffectCount:1}});
+      const distinct=await run(i,"independent-native-"+i,"new-write-"+i,"printf NEW > independent.txt","new-independent");
+      expect(distinct).toMatchObject({exitCode:0});
+      expect(await fs.readFile(path.join(projects[i]!,"independent.txt"),"utf8")).toBe("NEW");
+      const replay=await run(i,"replay-native-"+i,"old-"+i,command,"original-effect");
+      expect(replay).toMatchObject({state:"unknown"});
+      expect(await fs.readFile(path.join(projects[i]!,"original-effect.txt"),"utf8")).toBe("X");
+    }
+    expect(oldRows()).toEqual(original); // no historical false release/success
+    expect(items.every(i=>f.operator.topics.getCurrentWorkItem(i.id,auth)?.businessState!=="accepted")).toBeTrue();
+  }finally{await f.close();}
+},35000);

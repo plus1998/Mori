@@ -599,3 +599,35 @@ test("host fresh business check does not block an exact durable retry or reserve
     expect(checks).toBe(2);
   }finally{h.close();}
 }));
+
+test("project locators allow independent attempts on same item/path and across worktrees; exact unknown effect survives old records",()=>
+  fixture(async path=>{
+    let db=new DatabaseSync(path),r=new SessionExecutionResources(db);
+    const req={resourceKey:"mori-project:/isolated/project",workRef:"same-item",assistantId:"shell",scopeId:"scope",subjectId:"item",
+      permissionKey:"auth",attemptId:"old",actual:{provider:"fixture",harness:"codex",model:"model",effort:"max"},
+      accountId:"a",authorizedAccounts:["a"]};
+    const original=r.claim(req),unknown={actionKey:"original-action",payload:{synthetic:"write-effect"}};
+    expect(r.beginEffect(original,unknown)).toEqual({disposition:"execute"});
+    r.requestStop(original);
+    const old=db.prepare("SELECT state,proof,token FROM session_execution_claims WHERE token=?").get(original.token);
+    db.close();db=new DatabaseSync(path);r=new SessionExecutionResources(db);
+    try{
+      expect(r.canAcquire(req.resourceKey)).toBeTrue();
+      const independent=r.claim({...req,attemptId:"new-same-path",actual:{...req.actual,model:"another-model"}});
+      const second={actionKey:"independent-action",payload:{synthetic:"another-write"}};
+      expect(r.beginEffect(independent,second)).toEqual({disposition:"execute"});
+      const checkout=r.claim({...req,attemptId:"new-worktree",resourceKey:"mori-worktree-intent:/isolated/project:item"});
+      expect(r.beginEffect(checkout,{actionKey:"worktree-action",payload:{synthetic:true}})).toEqual({disposition:"execute"});
+      // New action IDs can have independent bindings; the original unknown
+      // logical action can never be replayed under a different attempt or path.
+      expect(r.beginEffect(checkout,unknown)).toEqual({disposition:"unknown"});
+      expect(()=>r.beginEffect(independent,unknown)).toThrow("原动作");
+      expect(()=>r.settleEffect(original,{...unknown,state:"applied",evidence:"unverified late writer"})).toThrow();
+      r.settleEffect(independent,{...second,state:"applied",evidence:{syntheticReceipt:true}});
+      r.confirmStopped(independent,{kind:"native_terminal",reference:"actual new terminal"});
+      expect(db.prepare("SELECT state,proof,token FROM session_execution_claims WHERE token=?").get(original.token)).toEqual(old);
+      expect(db.prepare("SELECT state,evidence FROM session_execution_effects WHERE token=?").get(original.token)).toEqual({state:"unknown",evidence:null});
+      expect(r.unconfirmedProjectActions({assistantId:"shell",scopeId:"scope",subjectId:"item"})).toMatchObject({unknownEffectCount:2,unconfirmedStopCount:1});
+      expect(r.unconfirmedProjectActions({assistantId:"another",scopeId:"scope",subjectId:"item"})).toEqual({unknownEffectCount:0,unconfirmedStopCount:0});
+    }finally{db.close();}
+  }));

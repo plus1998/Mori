@@ -2429,7 +2429,7 @@ test("due Topic checks still wake Main for active or unresolved original executi
     const seen:string[]=[];
     service.send=async(prompt,source,command,_images,options)=>{
       expect(source).toBe("desktop");
-      expect(prompt).toContain("本轮只做已授权的只读进展核对");
+      expect(prompt).toContain("先按用户原计划核对真实进展");
       expect(prompt).not.toContain("本次巡检无需提醒。");
       const grant=options!.topicAuthority!,key=options!.sourceKey!,action=store.topics.findActionForSource(grant.scopeId,key,"registered_followup_wake",grant)!;
       expect(action).toMatchObject({status:"committed",intent:"register_followup_wake",topicId:options!.topicId});

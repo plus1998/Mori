@@ -2319,7 +2319,7 @@ function buildWorkTrackerFollowUpPrompt(
     "   - auto_nudge：先核查是否已有新回复；若仍无回复且 nudgeCount < maxNudges，可礼貌发跟进消息并在 mori_work_log 传 eventType=\"nudge_sent\"；若已达 maxNudges，禁止继续催办，改为 status=\"waiting_owner\" 升级回报主人。",
     '2. Topic 事项用 mori_topic_progress（稳定 actionKey=followup-progress）记录真实结论与 nextAction，再读最新 revision 用 mori_topic_schedule_item（actionKey=followup-next）推进 nextFollowUpAt；明确停止跟进传 null。仅旧未归属事项继续使用 mori_work_log（停止传空串）。周期事项按原时区和周期推进到未来时间点，即使未触发提醒也记录此次核查，旧动作不重做。不要另建定时任务。',
     "3. 逐项判断是否需要通知。没有附加条件的照常汇报。已核实未满足提醒条件的只记日志，不发消息，也不要混入其他事项的通知。无法核实时如实说明失败原因，严禁猜测或当作正常结果。",
-    ...(delivery.observationOnly?["已有原执行在运行、排队、阻塞或结果未确认。本轮只做已授权的只读进展核对及原事项记录、下次提醒；不要重复启动、更改目标或重做未确认副作用。按真实事实决定是否通知。"]:[]),
+    ...(delivery.observationOnly?["已有原执行在运行、排队、阻塞或结果未确认。先按用户原计划核对真实进展；同一个未确认动作不能重做。对于原授权内确有必要的独立新行动，由助理决定并协调项目工作树，不把旧执行结果当作已确认。按真实事实记录原事项和下次提醒，并决定是否通知。"]:[]),
     deliveryRule,
     ...(delivery.channel==="feishu"?["若确实需要提醒，只发送一次简明文字回报到本次指定原址；其他已授权原订阅由系统按同一事项独立回报，不要另行发送卡片、附件或其他会话。"]:[]),
     ...(trigger==="scheduled_scan"?["用自己的话记录真实检查结果；不需要额外通知时不调用发送工具，不必使用固定口令。"]:[]),

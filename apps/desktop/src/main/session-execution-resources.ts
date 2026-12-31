@@ -37,12 +37,16 @@ const workIdentity = (l: Pick<SessionExecutionLease, "assistantId" | "scopeId" |
   stableEndpointJson([l.assistantId, l.scopeId, l.workRef]);
 
 /**
- * This lease concerns a real, host-resolved exclusive resource, not a frontend Topic turn.
- * There is deliberately no TTL unlock. Unknown native writes survive process/account changes.
- * Local-only records go in the existing main database alongside SessionMessageStore/Controls.
+ * Invocation evidence belongs to the exact physical attempt. Project paths
+ * are historical locators, not exclusive resources: Agents coordinate their
+ * own worktrees/concurrency. Preserve old records verbatim, including unknown
+ * effects and missing native stop proofs. The exact logical effect remains
+ * idempotent across process/account/attempt changes.
+ * Non-project exclusive resources keep their existing safety semantics.
  */
 /** Definite pre-dispatch denial. Nothing was sent to a provider; safe to keep
  * the original durable command queued. Authority/config mismatches are NOT busy. */
+const isProjectLocator=(key:string)=>key.startsWith("mori-project:")||key.startsWith("mori-worktree-intent:");
 export class SessionResourceBusy extends Error { readonly code="SESSION_RESOURCE_BUSY"; }
 
 export class SessionExecutionResources {
@@ -77,6 +81,14 @@ export class SessionExecutionResources {
   canAcquire(resourceKey:string, owner?:Pick<SessionExecutionLease,"assistantId"|"scopeId"|"workRef"> & {attemptId?:string}):boolean {
     requireText(resourceKey);
     const work=owner?workIdentity(owner):undefined;
+    // Existing project rows remain factual history, not a preflight lock.
+    // The effect identity, not a path or entire WorkItem, fences replay.
+    if(isProjectLocator(resourceKey)){
+      if(!work||!owner?.attemptId)return true;
+      const attempt=this.one("SELECT state FROM session_execution_claims WHERE resource_key=? AND work_key=? AND attempt_id=?",
+        resourceKey,work,owner.attemptId);
+      return !attempt||attempt.state==="writing";
+    }
     const row=this.one("SELECT state,work_key,attempt_id FROM session_execution_claims WHERE resource_key=? ORDER BY generation DESC LIMIT 1",resourceKey);
     if(row && row.state!=="stopped"){
       return row.state==="writing" && typeof owner?.attemptId==="string" && row.attempt_id===owner.attemptId && row.work_key===work;
@@ -92,6 +104,24 @@ export class SessionExecutionResources {
       AND json_extract(c.lease_json,'$.subjectId')=? AND (c.state!='stopped' OR EXISTS(
         SELECT 1 FROM session_execution_effects e WHERE e.token=c.token AND e.state='unknown')) LIMIT 1`,
       input.assistantId,input.scopeId,input.subjectId);
+  }
+
+  /** Read-only uncertainty summary for Agent/owner context. No secret input
+   * or raw payload is returned; callers must already hold the exact scope. */
+  unconfirmedProjectActions(input:{assistantId:string;scopeId:string;subjectId?:string;resourceKey?:string;excludeWorkRef?:string}):
+    {unknownEffectCount:number;unconfirmedStopCount:number} {
+    const sql=`SELECT c.lease_json,c.state,e.state AS effect_state FROM session_execution_claims c
+      LEFT JOIN session_execution_effects e ON e.token=c.token
+      WHERE (c.resource_key LIKE 'mori-project:%' OR c.resource_key LIKE 'mori-worktree-intent:%')
+      AND json_extract(c.lease_json,'$.assistantId')=? AND json_extract(c.lease_json,'$.scopeId')=?
+      AND (?='' OR json_extract(c.lease_json,'$.subjectId')=?)
+      AND (?='' OR c.resource_key=?)
+      AND (?='' OR json_extract(c.lease_json,'$.workRef')!=?)
+      AND (c.state='stop_requested' OR e.state='unknown')`;
+    const rows=this.db.prepare(sql).all(input.assistantId,input.scopeId,input.subjectId??"",input.subjectId??"",
+      input.resourceKey??"",input.resourceKey??"",input.excludeWorkRef??"",input.excludeWorkRef??"") as Row[];
+    return {unknownEffectCount:rows.filter(r=>r.effect_state==="unknown").length,
+      unconfirmedStopCount:new Set(rows.filter(r=>r.state==="stop_requested").map(r=>r.lease_json)).size};
   }
 
   claim(input: Claim): SessionExecutionLease {
@@ -115,6 +145,7 @@ export class SessionExecutionResources {
       (fields.actual.pinnedAccountId && fields.actual.pinnedAccountId !== fields.accountId)
     )
       throw new Error("当前账号不在本次授权且兼容的账号池中。");
+    const projectLocator=isProjectLocator(fields.resourceKey);
     const work = workIdentity(fields),
       binding = stableEndpointJson(fields.actual),
       authority = stableEndpointJson([fields.subjectId, fields.permissionKey]);
@@ -132,7 +163,7 @@ export class SessionExecutionResources {
       if (existing) {
         const lease: SessionExecutionLease = JSON.parse(String(existing.lease_json));
         if (
-          existing.token !== prev?.token ||
+          (!projectLocator&&existing.token !== prev?.token) ||
           existing.state !== "writing" ||
           existing.binding !== binding ||
           existing.authority !== authority ||
@@ -141,25 +172,27 @@ export class SessionExecutionResources {
           throw new Error("旧尝试已被隔离或绑定冲突。");
         return lease;
       }
-      if (prev && prev.state !== "stopped") throw new SessionResourceBusy("原写入者尚未证实停止，不可重用资源。");
-      // Opening another checkout/window (or a different resource name) does not prove
-      // that the previous physical worker of the same logical work has stopped.
-      if(this.one("SELECT 1 FROM session_execution_claims WHERE work_key=? AND state!='stopped' AND (attempt_id!=? OR json_extract(lease_json,'$.accountId')!=?) LIMIT 1",
-        work,fields.attemptId,fields.accountId)) throw new SessionResourceBusy("原工作执行者尚未证实停止，不可改派其他资源。");
-      const orig = this.one(
-        "SELECT binding,authority FROM session_execution_claims WHERE work_key=? LIMIT 1",
-        work,
-      );
-      if (orig && (orig.binding !== binding || orig.authority !== authority))
-        throw new Error("接管必须保持原模型、Harness、推理设置及有效授权。");
-      if (
-        this.one(
-          "SELECT 1 FROM session_execution_effects WHERE state='unknown' AND (resource_key=? OR work_key=?) LIMIT 1",
-          fields.resourceKey,
+      if(!projectLocator){
+        if (prev && prev.state !== "stopped") throw new SessionResourceBusy("原写入者尚未证实停止，不可重用资源。");
+        // Opening another checkout/window (or a different resource name) does not prove
+        // that the previous physical worker of the same logical work has stopped.
+        if(this.one("SELECT 1 FROM session_execution_claims WHERE work_key=? AND state!='stopped' AND (attempt_id!=? OR json_extract(lease_json,'$.accountId')!=?) LIMIT 1",
+          work,fields.attemptId,fields.accountId)) throw new SessionResourceBusy("原工作执行者尚未证实停止，不可改派其他资源。");
+        const orig = this.one(
+          "SELECT binding,authority FROM session_execution_claims WHERE work_key=? LIMIT 1",
           work,
+        );
+        if (orig && (orig.binding !== binding || orig.authority !== authority))
+          throw new Error("接管必须保持原模型、Harness、推理设置及有效授权。");
+        if (
+          this.one(
+            "SELECT 1 FROM session_execution_effects WHERE state='unknown' AND (resource_key=? OR work_key=?) LIMIT 1",
+            fields.resourceKey,
+            work,
+          )
         )
-      )
-        throw new SessionResourceBusy("旧操作的外部效果待核对，不能启动接管。");
+          throw new SessionResourceBusy("旧操作的外部效果待核对，不能启动接管。");
+      }
       const lease: SessionExecutionLease = {
         ...fields,
         actual: { ...fields.actual },
@@ -241,6 +274,12 @@ export class SessionExecutionResources {
         e.actionKey,
       );
       if (old?.payload !== undefined && old.payload !== payload) throw new Error("同一外部动作的内容冲突。");
+      if(old&&isProjectLocator(lease.resourceKey)){
+        const original=this.one("SELECT authority,binding FROM session_execution_claims WHERE token=?",String(old.token));
+        const current=this.verify(lease);
+        if(!original||original.authority!==current.authority||original.binding!==current.binding)
+          throw new Error("原动作的授权或实际执行绑定已改变，未重复执行。");
+      }
       if (old?.state === "applied")
         return { disposition: "applied", receipt: JSON.parse(String(old.evidence)) };
       if (old?.state === "unknown") return { disposition: "unknown" };

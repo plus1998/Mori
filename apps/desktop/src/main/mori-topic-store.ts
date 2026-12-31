@@ -2013,16 +2013,13 @@ export class MoriTopicStore {
         return {executionKey,state:"running"};
       }
       assert(a.status==="prepared","原直接工作动作待核对");
-      assert(["open","changes_requested"].includes(item.businessState),"当前事项已待验收或关闭；有新要求先修订原事项");
-      const prior=this.readExecutionFacts(item.id,item.topicId,input.auth)
-        .filter(f=>!f.superseded&&f.specRevision===item.specRevision&&f.executionKey!==executionKey);
-      // Do not let a Main direct run replace unresolved native workers or
-      // accidentally repeat an already-executed unchanged goal.
-      assert(!prior.length || item.businessState==="changes_requested"&&prior.every(f=>
-        f.executionKey.startsWith("direct:"+item.id+":")&&["failed","cancelled","succeeded"].includes(f.state)),
-        "当前版本已有执行，先检查原执行、真实返工或修订，不得重复执行");
+      assert(["open","changes_requested","awaiting_review"].includes(item.businessState),"原事项已经关闭；有新要求先修订原事项");
+      // This is a new exact, authorized native round. Its own action receipts
+      // fence replay. A previous unknown attempt remains visible evidence;
+      // it does not prevent another independent check or intentional action.
       this.registerExecution({executionKey,itemId:item.id,topicId:item.topicId,specRevision:item.specRevision,
-        attempt:input.runId,auth:input.auth,execution:{key:executionKey,status:"running",threadId:input.threadId,sourceThreadId:input.threadId}});
+        attempt:input.runId,auth:input.auth,execution:{key:executionKey,status:"running",threadId:input.threadId,sourceThreadId:input.threadId},
+        preserveUncertainPrior:true});
       this.recordExecution({executionKey,itemId:item.id,topicId:item.topicId,specRevision:item.specRevision,
         attempt:input.runId,state:"running",auth:input.auth});
       this.run("UPDATE assistant_message_bindings SET prepared_context_json=? WHERE id=?",JSON.stringify(input),a.id);
@@ -2587,6 +2584,9 @@ export class MoriTopicStore {
     execution: WorkExecution;
     supersedesExecutionKey?: string;
     continuationReceipt?: unknown;
+    /** A distinct authorized native input, not proof that an earlier unknown
+     * attempt ended. Keep its evidence as another branch. */
+    preserveUncertainPrior?:boolean;
   }) {
     return this.transaction(() => {
       const r = this.workRow(input.itemId, input.topicId, input.auth);
@@ -2640,15 +2640,16 @@ export class MoriTopicStore {
           sameNative || Boolean(input.execution.reworkOf && priorMeta.subtaskId === input.execution.reworkOf),
           "替代执行未证明原生血缘",
         );
-        const isTerminal = ["succeeded", "failed", "cancelled"].includes(prior.topic_execution_state);
+        const isTerminal=topicExecutionKnownTerminal({state:prior.topic_execution_state,specRevision:prior.topic_spec_revision,
+          receipt:prior.topic_receipt_json?JSON.parse(prior.topic_receipt_json):undefined});
         const sameRunRevised =
           sameNative &&
           prior.topic_attempt === input.attempt &&
           prior.topic_spec_revision < input.specRevision &&
           input.continuationReceipt !== undefined &&
           input.continuationReceipt !== null;
-        assert(isTerminal || sameRunRevised, "旧执行未知或未确认停止，不得替代");
-        supersedes = prior.execution_key;
+        if(isTerminal||sameRunRevised)supersedes=prior.execution_key;
+        else assert(input.preserveUncertainPrior&&!input.supersedesExecutionKey,"旧执行未知或未确认停止，不得替代");
       }
       const execution = {
         ...input.execution,

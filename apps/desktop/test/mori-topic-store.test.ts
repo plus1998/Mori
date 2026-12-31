@@ -649,7 +649,7 @@ describe("persistent Topic catalog", () => {
 });
 
 
-test("direct Main execution binding is durable across reopen and an uncertain old run cannot be replaced or accepted",()=>{
+test("direct Main execution binding survives reopen; a new intentional round retains the uncertain old fact without accepting it",()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"direct-start-ledger-"));
   const file=path.join(dir,"operator.sqlite");
   let db=new DatabaseSync(file),f=fixture(db);
@@ -669,7 +669,13 @@ test("direct Main execution binding is durable across reopen and an uncertain ol
     expect(f.s.pendingDirectWorkStarts()).toHaveLength(0);
     expect(f.s.readExecutionFacts(item.id,topic.id,auth)).toMatchObject([{state:"interrupted"}]);
     expect(()=>f.s.reviewWorkItem({itemId:item.id,topicId:topic.id,expectedSpecRevision:item.specRevision,state:"accepted",evidence:"伪造",auth})).toThrow("未完成");
-    expect(()=>f.s.beginDirectWork({...start,runId:"new-attempt",sourceKey:"other",actionKey:"other"})).toThrow("已有执行");
+    const other=f.s.beginDirectWork({...start,runId:"new-attempt",sourceKey:"other",actionKey:"other"});
+    expect(other.executionKey).not.toBe(begun.executionKey);
+    const facts=f.s.readExecutionFacts(item.id,topic.id,auth);
+    expect(facts.find(x=>x.executionKey===begun.executionKey)?.state).toBe("interrupted");
+    expect(facts.find(x=>x.executionKey===begun.executionKey)?.superseded).not.toBeTrue();
+    expect(facts.find(x=>x.executionKey===other.executionKey)?.state).toBe("running");
+    expect(()=>f.s.reviewWorkItem({itemId:item.id,topicId:topic.id,expectedSpecRevision:item.specRevision,state:"accepted",evidence:"伪造",auth})).toThrow("未完成");
   }finally{f.o.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
 
