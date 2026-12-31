@@ -50,11 +50,11 @@ class QuotaPoolWire implements RemoteControlClient {
     'eligible': eligible,
     'refreshable': eligible,
     'canSwitch': eligible && members[provider]!.contains(id) && !block,
-    if (version != null) 'version': version,
+    'version': ?version,
     'quotaState': quotaState,
     'windows': windows,
     'quotaFetchedAt': 1800000000000,
-    if (autoSignals.containsKey(id)) 'autoRefreshKey': 'fixture-cycle-' + id,
+    if (autoSignals.containsKey(id)) 'autoRefreshKey': 'fixture-cycle-$id',
     if (autoSignals.containsKey(id)) 'autoRefreshReason': autoSignals[id],
   };
 
@@ -156,8 +156,9 @@ class QuotaPoolWire implements RemoteControlClient {
     if (channel == 'quota-pools:mobile-set-member') {
       final p = args.single as Map;
       final list = members[p['provider']]!;
-      if (list.contains(p['id']) != p['expectedMember'])
+      if (list.contains(p['id']) != p['expectedMember']) {
         throw StateError('conflict');
+      }
       if (p['enabled'] == true) {
         list.add(p['id'] as String);
       } else {
@@ -165,12 +166,13 @@ class QuotaPoolWire implements RemoteControlClient {
       }
       return pools as T;
     }
-    if (channel == 'grok-account:query-quota')
+    if (channel == 'grok-account:query-quota') {
       return {
             'ok': !failGrokRefresh,
             if (failGrokRefresh) 'code': 'quotaRequestFailed',
           }
           as T;
+    }
     if (channel == 'openai-accounts:query-quota') {
       return {
             'planType': 'Plus',
@@ -185,8 +187,9 @@ class QuotaPoolWire implements RemoteControlClient {
           }
           as T;
     }
-    if (channel == 'antigravity:quota-query')
+    if (channel == 'antigravity:quota-query') {
       return {'fetchedAt': 1800000000000, 'windows': []} as T;
+    }
     throw StateError('unexpected command');
   }
 }
