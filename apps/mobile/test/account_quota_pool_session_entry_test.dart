@@ -160,6 +160,107 @@ class _SessionWire extends QuotaPoolWire {
   }
 }
 
+/// The policy permits a harness handoff only in this completed conversation.
+/// Keep the same thread id and expose the actual selected account/model through
+/// the existing desktop catalog and mutation result shapes.
+class _CrossHarnessWire extends _SessionWire {
+  _CrossHarnessWire(this.target);
+
+  final String target;
+  final String targetModel = 'fixture-acp-model';
+  String get targetAccount => target == 'grok' ? 'grok-base' : 'gemini';
+  ThreadRuntimeConfig? appliedConfig;
+
+  @override
+  Map<String, dynamic> thread({
+    String id = _id,
+    ThreadRuntimeConfig config = _config,
+  }) => {
+    ...super.thread(id: id, config: appliedConfig ?? config),
+    if (appliedConfig != null) ...{'coreKind': 'acp', 'acpAgentId': target},
+  };
+
+  @override
+  Map<String, dynamic> snapshot() {
+    final result = super.snapshot();
+    final providers = result['providers'] as Map;
+    result['canSwitchHarness'] = true;
+    // The idle conversation is authorized to use this available target.
+    final destination = providers[target] as Map;
+    destination.remove('blockedReason');
+    destination['poolRecommendedId'] = targetAccount;
+    if (appliedConfig != null) {
+      result['currentHarness'] = target;
+      result['initialTab'] = target;
+      destination['currentId'] = targetAccount;
+      (destination['accounts'] as List).single['canSwitch'] = false;
+      final codex = providers['codex'] as Map;
+      codex.remove('currentId');
+      codex.remove('recommendedId');
+    }
+    return result;
+  }
+
+  @override
+  Future<T> invoke<T>(
+    String desktopDeviceId,
+    String channel,
+    List<dynamic> args, {
+    int? deadlineMs,
+  }) async {
+    expect(desktopDeviceId, 'fixture-desktop');
+    if (channel == 'thread:switch-harness') {
+      calls.add((channel: channel, args: args));
+      commands.add(Map<String, dynamic>.from(args.single as Map));
+      return (await mutationReply.future) as T;
+    }
+    final model = {
+      'id': targetModel,
+      'displayName': 'Fixture ACP model',
+      'current': true,
+      'default': true,
+    };
+    if (channel == 'grok:models-list' && target == 'grok') {
+      expect(args, [targetAccount]);
+      calls.add((channel: channel, args: args));
+      return [model] as T;
+    }
+    if (channel == 'antigravity:thread-models-list' &&
+        target == 'antigravity') {
+      expect(args, [_id]);
+      calls.add((channel: channel, args: args));
+      return [model] as T;
+    }
+    if (channel == 'antigravity:models-list' && target == 'antigravity') {
+      expect(args.first, targetAccount);
+      calls.add((channel: channel, args: args));
+      return {
+            'models': [model],
+            'modelId': targetModel,
+            'thinkingLevels': [
+              {'value': 'high', 'label': 'High'},
+            ],
+            'currentThinkingLevel': 'high',
+          }
+          as T;
+    }
+    return super.invoke<T>(
+      desktopDeviceId,
+      channel,
+      args,
+      deadlineMs: deadlineMs,
+    );
+  }
+
+  @override
+  void acknowledge() {
+    appliedConfig = ThreadRuntimeConfig.fromJson(
+      Map<String, dynamic>.from(commands.single['runtimeConfig'] as Map),
+    );
+    mutationReply.complete({'thread': thread()});
+  }
+}
+
 Future<ProviderContainer> _openSession(
   WidgetTester tester,
   _SessionWire wire,
@@ -362,6 +463,118 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  for (final provider in ['grok', 'antigravity']) {
+    testWidgets(
+      'real session More > quota pool uses exact cross-Harness $provider handoff',
+      (tester) async {
+        final wire = _CrossHarnessWire(provider);
+        final state = await _openSession(tester, wire);
+        await _openPool(tester);
+        await tester.tap(
+          find.text(provider == 'grok' ? 'Grok' : 'Antigravity'),
+        );
+        await tester.pumpAndSettle();
+        final useTarget = find.descendant(
+          of: find.byKey(ValueKey('$provider:${wire.targetAccount}')),
+          matching: find.text('Use account'),
+        );
+        expect(useTarget, findsOneWidget);
+        expect(wire.commands, isEmpty);
+        await tester.ensureVisible(useTarget);
+        await tester.tap(useTarget);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(wire.commands, hasLength(1));
+        expect(
+          wire.calls.where((c) => c.channel == 'thread:switch-harness'),
+          hasLength(1),
+        );
+        final command = wire.commands.single;
+        expect(command['threadId'], _id);
+        expect(command['principalId'], 'fixture-mobile');
+        expect(
+          command['clientCommandId'],
+          startsWith('command_switch-harness_'),
+        );
+        expect(command['expectedHistoryRevision'], 7);
+        expect(command['coreKind'], 'acp');
+        expect(command['acpAgentId'], provider);
+        expect(
+          wire.calls
+              .where((c) => c.channel == '$provider:models-list')
+              .first
+              .args,
+          [wire.targetAccount],
+        );
+        final sent = ThreadRuntimeConfig.fromJson(
+          Map<String, dynamic>.from(command['runtimeConfig'] as Map),
+        );
+        if (provider == 'grok') {
+          expect(sent.grokAccountId, wire.targetAccount);
+          expect(sent.grokModelId, wire.targetModel);
+        } else {
+          expect(sent.antigravityAccountId, wire.targetAccount);
+          expect(sent.antigravityLoginGeneration, 'g1');
+          expect(sent.antigravityModelId, wire.targetModel);
+          expect(sent.antigravityThinkingLevel, 'high');
+        }
+        expect(sent.mcpServersEnabled, {'fixture-mcp': false});
+        expect(_currentAccount(state), 'one');
+        expect(_composerAccount(tester), 'one');
+        expect(
+          tester.widget<SessionComposer>(find.byType(SessionComposer)).coreKind,
+          'codex',
+        );
+        wire.acknowledge();
+        await tester.pumpAndSettle();
+        final confirmed = state.read(threadSessionProvider(_id)).thread!;
+        expect(confirmed.id, _id);
+        expect(confirmed.coreKind, 'acp');
+        expect(confirmed.acpAgentId, provider);
+        final composer = tester.widget<SessionComposer>(
+          find.byType(SessionComposer),
+        );
+        expect(composer.coreKind, 'acp');
+        expect(composer.acpAgentId, provider);
+        if (provider == 'grok') {
+          expect(confirmed.runtimeConfig!.grokAccountId, wire.targetAccount);
+          expect(composer.runtimeConfig.grokAccountId, wire.targetAccount);
+          expect(composer.runtimeConfig.grokModelId, wire.targetModel);
+        } else {
+          expect(
+            confirmed.runtimeConfig!.antigravityAccountId,
+            wire.targetAccount,
+          );
+          expect(
+            composer.runtimeConfig.antigravityAccountId,
+            wire.targetAccount,
+          );
+          expect(composer.runtimeConfig.antigravityModelId, wire.targetModel);
+          expect(composer.runtimeConfig.antigravityLoginGeneration, 'g1');
+        }
+        expect(find.text('Quota pools'), findsNothing);
+        expect(
+          find.text(
+            'Quota pool suggests switching from Fixture Team to Fixture Plus.',
+          ),
+          findsNothing,
+        );
+        expect(
+          wire.calls.any(
+            (c) => const {
+              'thread:update-runtime-config',
+              'thread:start',
+              'workflow-settings:save',
+            }.contains(c.channel),
+          ),
+          isFalse,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
 
   for (final scenario in [
     'blocked',
