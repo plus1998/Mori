@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { DesktopEventCenter } from "../src/main/event-center";
 import { dispatchRemoteRequest } from "../src/main/remote-control";
 import { QuotaPoolStore } from "../src/main/quota-pool-store";
-import { buildMobileQuotaSnapshot, readMobileQuotaRequest, registerMobileQuotaBridge, resolveGrokQuotaReadTarget, type MobileQuotaAccountSources, type MobileQuotaSnapshot } from "../src/main/mobile-quota-pool";
+import { buildMobileQuotaSnapshot, readMobileQuotaRequest, registerMobileQuotaBridge, resolveGrokQuotaReadTarget, publishQuotaPoolsChange, type MobileQuotaAccountSources, type MobileQuotaSnapshot } from "../src/main/mobile-quota-pool";
 import type { ThreadSummary, CoreAvailabilitySnapshot } from "../src/shared/ipc";
 import type { OpenAIAccount } from "../src/shared/openai-account";
 
@@ -79,7 +79,7 @@ test("paired mobile JSON-RPC reads actual store, refuses unauthorized/mismatched
     const localChanges:unknown[]=[];
     center.subscribe({publish(e){events.push(e);}});
     registerMobileQuotaBridge(center,{store,listAccounts:async()=>accountSources(4),resolveContext:async request=>({request, ...(request.threadId==="thread"?{thread:thread()}:{}),availability}),now:()=>now,
-      publish(p){publishCount++;localChanges.push(p);center.publish({kind:"quota-pools.changed",payload:{pools:p}})}});
+      publish(p){publishCount++;publishQuotaPoolsChange(center,p,state=>localChanges.push(state));}});
     let n=0;
     const invoke=(channel:string,payload:unknown,capabilities=["rpc:invoke"],desktopId="host")=>dispatchRemoteRequest(center,"host",capabilities,{jsonrpc:"2.0",id:++n,method:"eco.invoke",params:{desktopDeviceId:desktopId,channel,args:[payload]}} as never);
     const readable=await invoke("quota-pools:mobile-snapshot",{threadId:"thread",draft:{coreKind:"acp"}});
@@ -100,7 +100,17 @@ test("paired mobile JSON-RPC reads actual store, refuses unauthorized/mismatched
     expect(publishCount).toBe(1);
     expect(localChanges).toHaveLength(1);
     expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({kind:"quota-pools.changed",payload:{pools:{codex:{ids:expect.arrayContaining(["outside"])}}}});
+    expect(events[0]).toMatchObject({kind:"quota-pools.changed",aggregateKey:"quota-pools",payload:{pools:{codex:{ids:expect.arrayContaining(["outside"])}}}});
+    // Desktop-originated publication uses the same real event helper.
+    const localUpdate=store.setMember("grok","x1",false);
+    publishQuotaPoolsChange(center,localUpdate,state=>localChanges.push(state));
+    expect(events).toHaveLength(2);
+    expect(localChanges).toHaveLength(2);
+    expect(events[1]).toMatchObject({kind:"quota-pools.changed",payload:{pools:{grok:{ids:["x2"]}}}});
+    const broken={...localUpdate,codex:{ids:[],error:"private storage path"}};
+    publishQuotaPoolsChange(center,broken,state=>localChanges.push(state));
+    expect(JSON.stringify(events[2])).not.toContain("private storage path");
+    expect(events[2]).toMatchObject({payload:{pools:{codex:{error:"quota_pool_unavailable"}}}});
   } finally { db.close(); }
 });
 

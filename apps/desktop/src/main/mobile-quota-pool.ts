@@ -140,6 +140,19 @@ export function safeMobileQuotaPools(pools: QuotaPoolsState): QuotaPoolsState {
   }])) as QuotaPoolsState;
 }
 
+/** Both desktop-initiated and mobile-initiated membership changes enter this
+ * publication path. Desktop gets the full local state, remote gets only the
+ * redacted pool projection; sending the local event never replays a write. */
+export function publishQuotaPoolsChange(
+  center: DesktopEventCenter,
+  pools: QuotaPoolsState,
+  sendLocal: (pools: QuotaPoolsState) => void,
+): QuotaPoolsState {
+  sendLocal(pools);
+  center.publish({ kind: "quota-pools.changed", payload: { pools: safeMobileQuotaPools(pools) }, aggregateKey: "quota-pools" });
+  return pools;
+}
+
 function finite(value: number | undefined): value is number {
   return value !== undefined && Number.isFinite(value);
 }

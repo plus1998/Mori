@@ -5,7 +5,7 @@ import { createAssistantSdkBindingFactory } from "./mori-assistant-sdk-binding";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sendGitInput } from "./git-stdin";
 import { QuotaPoolStore } from "./quota-pool-store";
-import { registerMobileQuotaBridge, resolveGrokQuotaReadTarget, safeMobileQuotaPools, type MobileQuotaContext } from "./mobile-quota-pool";
+import { registerMobileQuotaBridge, resolveGrokQuotaReadTarget, publishQuotaPoolsChange, type MobileQuotaContext } from "./mobile-quota-pool";
 import type { QuotaPoolsState } from "../shared/quota-pool";
 import { GrokQuotaRequests } from "./dispatch-quota-refresh";
 import { createRecommendedAccountSelector, type AntigravityRecommendationSources, type CurrentAccount } from "./recommended-account-resolver";
@@ -2274,12 +2274,12 @@ app.on("will-quit", () => antigravityAccounts.cancel());
 
 let quotaPoolStore: QuotaPoolStore;
 function publishQuotaPools(pools: QuotaPoolsState): QuotaPoolsState {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win === getMainWindow() || getPersonalAssistantHost()?.windows.isPanelSender(win.webContents.id))
-      win.webContents.send(IPC_CHANNELS.quotaPoolsChanged, pools);
-  }
-  desktopEventCenter.publish({ kind: "quota-pools.changed", payload: { pools: safeMobileQuotaPools(pools) }, aggregateKey: "quota-pools" });
-  return pools;
+  return publishQuotaPoolsChange(desktopEventCenter, pools, local => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win === getMainWindow() || getPersonalAssistantHost()?.windows.isPanelSender(win.webContents.id))
+        win.webContents.send(IPC_CHANNELS.quotaPoolsChanged, local);
+    }
+  });
 }
 
 const sharedAccountSelector = createRecommendedAccountSelector();
