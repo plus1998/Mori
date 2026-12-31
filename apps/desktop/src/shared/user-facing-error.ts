@@ -90,7 +90,7 @@ function classify(text: string): UserErrorCategory | undefined {
   if (/\b(?:ERR_TIMED_OUT|ETIMEDOUT|ESOCKETTIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT|DEADLINE_EXCEEDED)\b|^timeout(?:error)?\b|\b(?:request|connection|operation|response|login|authentication|fetch) (?:has )?(?:timed out|timeout)\b|\btimed out after\b/i.test(text)) return "timeout";
   if (/\b(?:insufficient_quota|quota_exceeded|usage_limit_reached|quota_exhausted)\b|\b(?:quota (?:is )?(?:exhausted|exceeded)|exceeded your current quota|insufficient quota)\b/i.test(text)) return "quota";
   if (/\b(?:rate_limit_exceeded|resource_exhausted|too many requests|rate limit (?:exceeded|reached))\b|\b(?:HTTP|status(?: code)?[=:]?|code)\s*429\b|^429(?:\s|:|$)/i.test(text)) return "rateLimit";
-  if (/\b(?:invalid_api_key|invalid_grant|invalid_token|unauthenticated|authentication failed|unauthorized|not (?:logged|signed) in|not authenticated|credentials (?:expired|invalid)|token (?:has )?expired|HTTP\s*401)\b|\bstatus(?: code)?[=:]?\s*401\b|^401(?:\s|:|$)/i.test(text)) return "auth";
+  if (/\b(?:invalid_api_key|auth_failed|invalid_grant|invalid_token|invalid (?:x[-_ ]?)?api[-_ ]?key|unauthenticated|authentication failed|unauthorized|not (?:logged|signed) in|not authenticated|credentials (?:expired|invalid)|token (?:has )?expired|HTTP\s*401)\b|\bstatus(?: code)?[=:]?\s*401\b|^401(?:\s|:|$)/i.test(text)) return "auth";
   if (/\b(?:permission_denied|access_denied|permission denied|access denied|forbidden|HTTP\s*403)\b|\bstatus(?: code)?[=:]?\s*403\b|^403(?:\s|:|$)/i.test(text)) return "permission";
   if (/\b(?:ERR_CONNECTION_(?:REFUSED|RESET|CLOSED|ABORTED)|ERR_NETWORK_CHANGED|ECONNREFUSED|ECONNRESET|ECONNABORTED|EPIPE|UND_ERR_SOCKET)\b|\bsocket hang up\b|\bfetch failed\b|\bfailed to fetch\b|\bnetwork ?error\b|\bnetwork request failed\b|\bconnection (?:was )?(?:reset|refused|closed)\b|\bclient network socket disconnected\b/i.test(text)) return "network";
   if (/\b(?:bad gateway|service unavailable|gateway timeout|server overloaded|overloaded_error)\b|\b(?:HTTP|status(?: code)?[=:]?)\s*50[0234]\b|^50[0234](?:\s|:|$)/i.test(text)) return "overloaded";
@@ -105,6 +105,7 @@ function classify(text: string): UserErrorCategory | undefined {
 
 function opaqueTechnicalError(raw: string, text: string): boolean {
   return /\b(?:TypeError|ReferenceError|RangeError|SyntaxError|DOMException):|\bnet::ERR_|\b(?:ERR|UND_ERR)_[A-Z0-9_]+\b|\bCannot (?:read properties|set properties|find module)\b|\bis not a function\b|\bUnexpected token\b|\bat \S+ \([^)]*:\d+:\d+\)|^\s*[\[{]/i.test(raw)
+    || /^\s*[\[{]/.test(text)
     || /\bE[A-Z_]{3,}\b/.test(raw)
     || /^(?:spawn|execFile|unhandled(?:rejection| exception)|internal server error|unexpected error|unknown failure|failed to execute|failed to invoke)\b/i.test(text)
     || /^(?:unknown error|error|exception|null|undefined|\[object Object\])$/i.test(text);
@@ -147,8 +148,8 @@ export function getUserFacingError(error: unknown, options: UserFacingErrorOptio
 
   // Preserve already actionable business messages (including exact conflict/stop
   // / pending-result text); never turn them into blanket retry instructions.
-  if (/(?:待核对|待确认|结果未知|无法安全|已提交[^。]*请先|\b(?:do not retry|verify (?:the|its) result|cannot safely|awaiting confirmation|result is unknown)\b)/iu.test(text)
-      || (explicitBusinessGuidance(text) && !opaqueTechnicalError(raw, text))) {
+  if (detail && (/(?:待核对|待确认|结果未知|无法安全|已提交[^。]*请先|\b(?:do not retry|verify (?:the|its) result|cannot safely|awaiting confirmation|result is unknown)\b)/iu.test(text)
+      || (explicitBusinessGuidance(text) && !opaqueTechnicalError(raw, text)))) {
     return { category: "business", message: text.slice(0, 1000) };
   }
   const category = classify(text);

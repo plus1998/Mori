@@ -1,3 +1,5 @@
+import { getUserFacingError, formatUserFacingError, redactErrorDetails } from "./user-facing-error";
+import "./user-error-details.css";
 import { UserFacingErrorText } from "./UserFacingErrorText";
 import { normalizeStoredMoriMcpName } from "@eco/shared";
 import { ArrowUpRight, LoaderCircle, Pause, Play } from "lucide-react";
@@ -231,10 +233,19 @@ export function TtsArtifactPlayer({
     </div>
   );
 
-  const providerError = artifact.errorMessage ? (
-    <p role="alert" className="browser-settings-error">
-      <UserFacingErrorText error={artifact.errorMessage || artifact.errorCode} />
-    </p>
+  const providerReason = [artifact.errorCode, artifact.errorMessage].filter(Boolean).join(": ");
+  const providerPresentation = providerReason ? getUserFacingError(providerReason, { translate: t }) : undefined;
+  const providerError = providerPresentation ? (
+    <>
+      <p role="alert" className="browser-settings-error">
+        {providerPresentation.category === "business" && artifact.errorMessage
+          ? formatUserFacingError(artifact.errorMessage, { translate: t }) : providerPresentation.message}
+      </p>
+      {!compact && providerReason && providerPresentation.detail ? (
+        <details className="user-error-details"><summary>{t("userError.details")}</summary>
+          <pre>{redactErrorDetails(providerReason).slice(0, 1800)}</pre></details>
+      ) : null}
+    </>
   ) : null;
   // Load / playback problems must stay visible on the collapsed bar, unlike generation detail.
   const localError = error ? (

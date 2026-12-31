@@ -64,6 +64,11 @@ test("credentials are not retained in displayed or expanded diagnostic text", ()
   expect(opaque.category).toBe("auth");
   expect(opaque.detail).toBeUndefined();
   expect(JSON.stringify(opaque)).not.toContain("unknown-secret-field");
+  const unknown = getUserFacingError(wrapper('{"server":"Please check unknown-secret-field"}'));
+  expect(unknown.category).toBe("unknown");
+  expect(unknown.detail).toBeUndefined();
+  expect(JSON.stringify(unknown)).not.toContain("unknown-secret-field");
+  expect(getUserFacingError("auth_failed: Invalid X-Api-Key").category).toBe("auth");
   expect(formatUserFacingError("同步失败：" + wrapper("net::ERR_PROXY_CONNECTION_FAILED"), { translate: t("zh-CN") })).toBe(t("zh-CN")("userError.proxy"));
 });
 

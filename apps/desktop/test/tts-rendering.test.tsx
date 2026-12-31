@@ -142,7 +142,16 @@ test("compact cards show playback progress and open details in the sidebar witho
     "zh-CN",
   );
   expect(failed).toContain("生成失败");
-  expect(failed).toContain("auth_failed: Invalid X-Api-Key");
+  expect(failed).toContain("登录或身份验证未通过");
+  expect(failed).not.toContain("auth_failed");
+  expect(failed).not.toContain("Invalid X-Api-Key");
+  expect(failed).not.toContain("<details");
+  const failedFull = renderLocalized(createElement(TtsArtifactPlayer, {
+    artifact: { ...artifact, status: "failed", audio: [], errorCode: "auth_failed", errorMessage: "Invalid X-Api-Key" },
+  }), "zh-CN");
+  expect(failedFull).toContain("登录或身份验证未通过");
+  expect(failedFull).toContain('<details class="user-error-details">');
+  expect(failedFull).toContain("auth_failed: Invalid X-Api-Key");
   expect(failed).not.toContain(artifact.text);
 });
 

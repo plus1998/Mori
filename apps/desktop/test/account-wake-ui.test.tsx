@@ -125,7 +125,8 @@ describe("AccountWakeDialog", () => {
     );
     expect(html).toContain("正在保存…");
     expect(html).toContain('role="alert"');
-    expect(html).toContain("permission denied");
+    expect(html).toContain("当前账号或应用没有所需权限。请检查授权或访问设置。");
+    expect(html).not.toContain("permission denied");
     expect(html).toContain('class="codex-account-wake-status" data-phase="done"');
     expect(html).toContain("Hi! How can I help?");
   });
