@@ -192,7 +192,7 @@ export function NotificationPreferencesPanel({
             )}
           />
 
-          {onOpenSetup?<SettingsRow label={t("firstRun.software")} control={props=><SettingsButton {...props} type="button" aria-label={t("firstRun.reopen")} onClick={onOpenSetup}>{t("firstRun.reopen")}</SettingsButton>}/>:null}
+          {onOpenSetup?<SettingsRow label={t("firstRun.software")} control={()=><SettingsButton type="button" aria-label={t("firstRun.reopen")} onClick={onOpenSetup}>{t("firstRun.reopen")}</SettingsButton>}/>:null}
 
           {typeof window !== "undefined" && isMoriTraySupportedPlatform(window.eco?.platform ?? "") && (
             <MoriTraySetting />
