@@ -1,3 +1,4 @@
+import { bindCodexOAuthLoginResult } from "./codex-oauth-login-result";
 import { formatUserFacingError as formatNativeUserError, redactErrorDetails } from "../shared/user-facing-error";
 import { FirstRunStore, registerFirstRunHandlers } from "./first-run-store";
 import { createAssistantSdkBindingFactory } from "./mori-assistant-sdk-binding";
@@ -14803,16 +14804,18 @@ async function registerIpcHandlers(): Promise<void> {
       return { success: false, message: "Failed to start login" };
     }
 
+    const publishLoginResult = bindCodexOAuthLoginResult(accountId, authInfo.loginId, result => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send("codex-oauth:login-result", result);
+      }
+    });
+
     if (payload.mode === "external") {
       void authInfo.result.catch((error: unknown) => ({
         success: false, message: `登录结果保存失败：${error instanceof Error ? error.message : String(error)}`,
       })).then((result) => {
         if (result.success) closeCodexTerminalAfterLogin(payload.accountId);
-        for (const win of BrowserWindow.getAllWindows()) {
-          if (!win.isDestroyed()) win.webContents.send("codex-oauth:login-result", {
-            ...result, accountId: payload.accountId, loginId: authInfo.loginId,
-          });
-        }
+        publishLoginResult(result);
       });
       return { success: true, message: "授权链接已生成", authUrl: authInfo.authUrl, loginId: authInfo.loginId, expiresAt: authInfo.expiresAt };
     }
@@ -14843,9 +14846,7 @@ async function registerIpcHandlers(): Promise<void> {
           } finally {
             codexCloakLogins.delete(accountId);
           }
-          for (const win of BrowserWindow.getAllWindows()) {
-            if (!win.isDestroyed()) win.webContents.send("codex-oauth:login-result", { ...res, accountId });
-          }
+          publishLoginResult(res);
         });
       } catch (error) {
         authInfo.cancel();
@@ -14871,15 +14872,7 @@ async function registerIpcHandlers(): Promise<void> {
       if (loginCancelled) return;
       loginCancelled = true;
       authInfo.cancel();
-      BrowserWindow.getAllWindows().forEach((win) => {
-        if (!win.isDestroyed()) {
-          win.webContents.send("codex-oauth:login-result", {
-            success: false,
-            message: "登录已取消",
-            accountId: payload.accountId,
-          });
-        }
-      });
+      publishLoginResult({ success: false, message: "登录已取消" });
     };
 
     const completionGuard = installCodexAuthCompletionGuard(authPage, cancelLogin);
@@ -14907,11 +14900,7 @@ async function registerIpcHandlers(): Promise<void> {
         loginCancelled = true;
         completionGuard.allowClose();
         await authPage.close();
-        BrowserWindow.getAllWindows().forEach((win) => {
-          if (!win.isDestroyed()) {
-            win.webContents.send("codex-oauth:login-result", { ...res, accountId: payload.accountId });
-          }
-        });
+        publishLoginResult(res);
       })
       .catch(async (error) => {
         if (loginCancelled) return;
@@ -14922,14 +14911,9 @@ async function registerIpcHandlers(): Promise<void> {
         console.error(
           `[openai-accounts] Login failed: ${error instanceof Error ? error.message : String(error)}`,
         );
-        BrowserWindow.getAllWindows().forEach((win) => {
-          if (!win.isDestroyed()) {
-            win.webContents.send("codex-oauth:login-result", {
-              accountId: payload.accountId,
-              success: false,
-              message: `登录失败: ${error instanceof Error ? error.message : String(error)}`,
-            });
-          }
+        publishLoginResult({
+          success: false,
+          message: `登录失败: ${error instanceof Error ? error.message : String(error)}`,
         });
       });
 
