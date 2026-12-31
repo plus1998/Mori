@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:adaptive_platform_ui/adaptive_platform_ui.dart'
+    show PlatformInfo;
 import 'package:eco_mobile/core/models/account_quota_pool_switch.dart';
 import 'package:eco_mobile/core/models/thread_models.dart';
 import 'package:eco_mobile/core/network/desktop_rpc.dart';
@@ -352,6 +354,27 @@ void registerComposerQuotaEntryTest() {
     (tester) async {
       final wire = _SessionWire();
       final state = await _openSession(tester, wire);
+      if (PlatformInfo.isIOS26OrHigher()) {
+        // On a device, inspect the actual native popup platform-view payload
+        // created by the real session toolbar, not the separate icon registry.
+        final nativeMenu = tester.widget<UiKitView>(
+          find.descendant(
+            of: find.byType(ThreadSessionMenuButton),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is UiKitView &&
+                  widget.viewType ==
+                      'adaptive_platform_ui/ios26_popup_menu_button',
+            ),
+          ),
+        );
+        final params = nativeMenu.creationParams! as Map;
+        final labels = params['labels'] as List;
+        final symbols = params['sfSymbols'] as List;
+        final index = labels.indexOf('Quota pools');
+        expect(index, greaterThanOrEqualTo(0));
+        expect(symbols[index], 'gauge.with.dots.needle.50percent');
+      }
       expect(
         find.text(
           'Quota pool suggests switching from Fixture Team to Fixture Plus.',
