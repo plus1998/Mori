@@ -39,7 +39,7 @@ export async function runQuickConnectionScenario(page: Page, root: string) {
     await expect(picker).toBeVisible();
     await picker.getByText("已有隔离服务商", { exact: true }).first().click();
     await picker.getByRole("button", { name: "已有隔离模型", exact: true }).click();
-    await expect(composer).toContainText("已有隔离模型");
+    await expect(composer).toHaveAttribute("aria-label", /quick-connection-existing-model/);
     const before = await page.evaluate(async () => {
       const eco = window.eco!;
       const [threads, workflow, models] = await Promise.all([eco.listThreads(), eco.getWorkflowSettings(), eco.getModelSettings()]);
@@ -49,8 +49,9 @@ export async function runQuickConnectionScenario(page: Page, root: string) {
       };
     });
     const selectedLabel = await composer.innerText();
+    const selectedAria = await composer.getAttribute("aria-label");
     const open = async () => {
-      await composer.click();
+      if (!await picker.isVisible()) await composer.click();
       await expect(picker.getByRole("button", { name: "添加账号或服务商", exact: true })).toBeVisible();
       await picker.getByRole("button", { name: "添加账号或服务商", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "你希望先使用哪种方式接入？", exact: true });
@@ -63,6 +64,7 @@ export async function runQuickConnectionScenario(page: Page, root: string) {
     await dialog.getByRole("button", { name: /返回|上一步/, exact: false }).first().click();
     await expect(dialog).toBeHidden();
     expect(await composer.innerText()).toBe(selectedLabel);
+    expect(await composer.getAttribute("aria-label")).toBe(selectedAria);
     expect(await page.evaluate(async () => (await window.eco!.getModelSettings()).providers.map(p=>p.id).sort())).toEqual(before.providers);
 
     dialog = await open();
@@ -77,6 +79,7 @@ export async function runQuickConnectionScenario(page: Page, root: string) {
     await dialog.getByRole("button", { name: "保存并返回", exact: true }).click();
     await expect(dialog).toBeHidden({ timeout: 15000 });
     expect(await composer.innerText()).toBe(selectedLabel);
+    expect(await composer.getAttribute("aria-label")).toBe(selectedAria);
     const after = await page.evaluate(async () => {
       const eco = window.eco!;
       const [threads, workflow, models, catalog] = await Promise.all([eco.listThreads(), eco.getWorkflowSettings(), eco.getModelSettings(), eco.listGitCommitModelOptions({ includePricing: false })]);
