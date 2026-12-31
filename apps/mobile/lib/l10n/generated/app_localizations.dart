@@ -8287,6 +8287,186 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Update failed. Please try again.'**
   String get updateErrorGeneric;
+
+  /// No description provided for @quotaPoolTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Quota pools'**
+  String get quotaPoolTitle;
+
+  /// No description provided for @quotaPoolDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage subscription accounts in each pool. Desktop recommends an account; you choose whether to switch.'**
+  String get quotaPoolDescription;
+
+  /// No description provided for @quotaPoolMemberCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} accounts in pool'**
+  String quotaPoolMemberCount(String count);
+
+  /// No description provided for @quotaPoolNoAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'No subscription accounts. Add an account on Desktop first.'**
+  String get quotaPoolNoAccounts;
+
+  /// No description provided for @quotaPoolReadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load the quota pool. Check your Desktop connection and retry.'**
+  String get quotaPoolReadFailed;
+
+  /// No description provided for @quotaPoolActionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not confirm this change. Check the latest account status before retrying.'**
+  String get quotaPoolActionFailed;
+
+  /// No description provided for @quotaPoolSelectionChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The account or session changed. Check the recommendation again.'**
+  String get quotaPoolSelectionChanged;
+
+  /// No description provided for @quotaPoolCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Current account'**
+  String get quotaPoolCurrent;
+
+  /// No description provided for @quotaPoolRecommended.
+  ///
+  /// In en, this message translates to:
+  /// **'Recommended'**
+  String get quotaPoolRecommended;
+
+  /// No description provided for @quotaPoolIneligible.
+  ///
+  /// In en, this message translates to:
+  /// **'Unavailable'**
+  String get quotaPoolIneligible;
+
+  /// No description provided for @quotaPoolCachedUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Cached quota. Current availability is unconfirmed.'**
+  String get quotaPoolCachedUnknown;
+
+  /// No description provided for @quotaPoolQuotaBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Quota unavailable or exhausted.'**
+  String get quotaPoolQuotaBlocked;
+
+  /// No description provided for @quotaPoolAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to pool'**
+  String get quotaPoolAdd;
+
+  /// No description provided for @quotaPoolRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from pool'**
+  String get quotaPoolRemove;
+
+  /// No description provided for @quotaPoolUseAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Use account'**
+  String get quotaPoolUseAccount;
+
+  /// No description provided for @quotaPoolWeekly.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekly'**
+  String get quotaPoolWeekly;
+
+  /// No description provided for @quotaPoolFiveHour.
+  ///
+  /// In en, this message translates to:
+  /// **'5-hour'**
+  String get quotaPoolFiveHour;
+
+  /// No description provided for @quotaPoolMonthly.
+  ///
+  /// In en, this message translates to:
+  /// **'Monthly'**
+  String get quotaPoolMonthly;
+
+  /// No description provided for @quotaPoolOtherWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Other quota'**
+  String get quotaPoolOtherWindow;
+
+  /// No description provided for @quotaPoolWindowMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'{minutes}-minute window'**
+  String quotaPoolWindowMinutes(String minutes);
+
+  /// No description provided for @quotaPoolRemainingCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} remaining'**
+  String quotaPoolRemainingCount(String count);
+
+  /// No description provided for @quotaPoolWindowUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown'**
+  String get quotaPoolWindowUnknown;
+
+  /// No description provided for @quotaPoolSuggested.
+  ///
+  /// In en, this message translates to:
+  /// **'Recommended account: {name}'**
+  String quotaPoolSuggested(String name);
+
+  /// No description provided for @quotaPoolSuggestedSwitch.
+  ///
+  /// In en, this message translates to:
+  /// **'Quota pool suggests switching from {current} to {target}.'**
+  String quotaPoolSuggestedSwitch(String current, String target);
+
+  /// No description provided for @quotaPoolBlockAssistant.
+  ///
+  /// In en, this message translates to:
+  /// **'Account switching is unavailable in the assistant. You can still manage the pool.'**
+  String get quotaPoolBlockAssistant;
+
+  /// No description provided for @quotaPoolBlockBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait for the current conversation to finish before switching.'**
+  String get quotaPoolBlockBusy;
+
+  /// No description provided for @quotaPoolBlockCodexApi.
+  ///
+  /// In en, this message translates to:
+  /// **'This Codex session uses a non-login route. Account switching is unavailable.'**
+  String get quotaPoolBlockCodexApi;
+
+  /// No description provided for @quotaPoolBlockAntigravity.
+  ///
+  /// In en, this message translates to:
+  /// **'This Antigravity conversation cannot switch accounts.'**
+  String get quotaPoolBlockAntigravity;
+
+  /// No description provided for @quotaPoolBlockOtherHarness.
+  ///
+  /// In en, this message translates to:
+  /// **'This conversation uses {harness}. You can manage this pool without switching.'**
+  String quotaPoolBlockOtherHarness(String harness);
+
+  /// No description provided for @quotaPoolBlockUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Account switching is not available in the current context.'**
+  String get quotaPoolBlockUnavailable;
 }
 
 class _AppLocalizationsDelegate

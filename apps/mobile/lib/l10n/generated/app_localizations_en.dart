@@ -4747,4 +4747,117 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get updateErrorGeneric => 'Update failed. Please try again.';
+
+  @override
+  String get quotaPoolTitle => 'Quota pools';
+
+  @override
+  String get quotaPoolDescription =>
+      'Manage subscription accounts in each pool. Desktop recommends an account; you choose whether to switch.';
+
+  @override
+  String quotaPoolMemberCount(String count) {
+    return '$count accounts in pool';
+  }
+
+  @override
+  String get quotaPoolNoAccounts =>
+      'No subscription accounts. Add an account on Desktop first.';
+
+  @override
+  String get quotaPoolReadFailed =>
+      'Could not load the quota pool. Check your Desktop connection and retry.';
+
+  @override
+  String get quotaPoolActionFailed =>
+      'Could not confirm this change. Check the latest account status before retrying.';
+
+  @override
+  String get quotaPoolSelectionChanged =>
+      'The account or session changed. Check the recommendation again.';
+
+  @override
+  String get quotaPoolCurrent => 'Current account';
+
+  @override
+  String get quotaPoolRecommended => 'Recommended';
+
+  @override
+  String get quotaPoolIneligible => 'Unavailable';
+
+  @override
+  String get quotaPoolCachedUnknown =>
+      'Cached quota. Current availability is unconfirmed.';
+
+  @override
+  String get quotaPoolQuotaBlocked => 'Quota unavailable or exhausted.';
+
+  @override
+  String get quotaPoolAdd => 'Add to pool';
+
+  @override
+  String get quotaPoolRemove => 'Remove from pool';
+
+  @override
+  String get quotaPoolUseAccount => 'Use account';
+
+  @override
+  String get quotaPoolWeekly => 'Weekly';
+
+  @override
+  String get quotaPoolFiveHour => '5-hour';
+
+  @override
+  String get quotaPoolMonthly => 'Monthly';
+
+  @override
+  String get quotaPoolOtherWindow => 'Other quota';
+
+  @override
+  String quotaPoolWindowMinutes(String minutes) {
+    return '$minutes-minute window';
+  }
+
+  @override
+  String quotaPoolRemainingCount(String count) {
+    return '$count remaining';
+  }
+
+  @override
+  String get quotaPoolWindowUnknown => 'Unknown';
+
+  @override
+  String quotaPoolSuggested(String name) {
+    return 'Recommended account: $name';
+  }
+
+  @override
+  String quotaPoolSuggestedSwitch(String current, String target) {
+    return 'Quota pool suggests switching from $current to $target.';
+  }
+
+  @override
+  String get quotaPoolBlockAssistant =>
+      'Account switching is unavailable in the assistant. You can still manage the pool.';
+
+  @override
+  String get quotaPoolBlockBusy =>
+      'Wait for the current conversation to finish before switching.';
+
+  @override
+  String get quotaPoolBlockCodexApi =>
+      'This Codex session uses a non-login route. Account switching is unavailable.';
+
+  @override
+  String get quotaPoolBlockAntigravity =>
+      'This Antigravity conversation cannot switch accounts.';
+
+  @override
+  String quotaPoolBlockOtherHarness(String harness) {
+    return 'This conversation uses $harness. You can manage this pool without switching.';
+  }
+
+  @override
+  String get quotaPoolBlockUnavailable =>
+      'Account switching is not available in the current context.';
 }

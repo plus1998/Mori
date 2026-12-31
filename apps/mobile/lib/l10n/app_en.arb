@@ -1721,5 +1721,80 @@
   "updateErrorDownloadFailed": "Failed to download the update package. Please try again.",
   "updateErrorVerificationFailed": "Update integrity check failed. Please try again.",
   "updateErrorInstallFailed": "Unable to open the Android installer. Please try again.",
-  "updateErrorGeneric": "Update failed. Please try again."
+  "updateErrorGeneric": "Update failed. Please try again.",
+  "quotaPoolTitle": "Quota pools",
+  "quotaPoolDescription": "Manage subscription accounts in each pool. Desktop recommends an account; you choose whether to switch.",
+  "quotaPoolMemberCount": "{count} accounts in pool",
+  "@quotaPoolMemberCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "quotaPoolNoAccounts": "No subscription accounts. Add an account on Desktop first.",
+  "quotaPoolReadFailed": "Could not load the quota pool. Check your Desktop connection and retry.",
+  "quotaPoolActionFailed": "Could not confirm this change. Check the latest account status before retrying.",
+  "quotaPoolSelectionChanged": "The account or session changed. Check the recommendation again.",
+  "quotaPoolCurrent": "Current account",
+  "quotaPoolRecommended": "Recommended",
+  "quotaPoolIneligible": "Unavailable",
+  "quotaPoolCachedUnknown": "Cached quota. Current availability is unconfirmed.",
+  "quotaPoolQuotaBlocked": "Quota unavailable or exhausted.",
+  "quotaPoolAdd": "Add to pool",
+  "quotaPoolRemove": "Remove from pool",
+  "quotaPoolUseAccount": "Use account",
+  "quotaPoolWeekly": "Weekly",
+  "quotaPoolFiveHour": "5-hour",
+  "quotaPoolMonthly": "Monthly",
+  "quotaPoolOtherWindow": "Other quota",
+  "quotaPoolWindowMinutes": "{minutes}-minute window",
+  "@quotaPoolWindowMinutes": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      }
+    }
+  },
+  "quotaPoolRemainingCount": "{count} remaining",
+  "@quotaPoolRemainingCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "quotaPoolWindowUnknown": "Unknown",
+  "quotaPoolSuggested": "Recommended account: {name}",
+  "@quotaPoolSuggested": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "quotaPoolSuggestedSwitch": "Quota pool suggests switching from {current} to {target}.",
+  "@quotaPoolSuggestedSwitch": {
+    "placeholders": {
+      "current": {
+        "type": "String"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "quotaPoolBlockAssistant": "Account switching is unavailable in the assistant. You can still manage the pool.",
+  "quotaPoolBlockBusy": "Wait for the current conversation to finish before switching.",
+  "quotaPoolBlockCodexApi": "This Codex session uses a non-login route. Account switching is unavailable.",
+  "quotaPoolBlockAntigravity": "This Antigravity conversation cannot switch accounts.",
+  "quotaPoolBlockOtherHarness": "This conversation uses {harness}. You can manage this pool without switching.",
+  "@quotaPoolBlockOtherHarness": {
+    "placeholders": {
+      "harness": {
+        "type": "String"
+      }
+    }
+  },
+  "quotaPoolBlockUnavailable": "Account switching is not available in the current context."
 }

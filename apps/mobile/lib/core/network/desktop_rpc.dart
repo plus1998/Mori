@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../models/acp_models.dart';
 import '../models/conversation_actions.dart';
 import '../models/account_usage_models.dart';
+import '../models/account_quota_pool_models.dart';
 import '../models/composer_reference_models.dart';
 import '../models/codex_account_models.dart';
 import '../models/asr_models.dart';
@@ -382,6 +383,36 @@ class DesktopRpc implements ReadAloudRemote {
     ),
   );
 
+  Future<AccountQuotaPoolSnapshot> mobileQuotaPoolSnapshot(
+    AccountQuotaPoolRequest request,
+  ) async => AccountQuotaPoolSnapshot.fromJson(
+    await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'quota-pools:mobile-snapshot',
+      [request.toJson()],
+    ),
+  );
+
+  Future<Map<String, AccountQuotaPoolMembership>> setMobileQuotaPoolMember(
+    String provider,
+    String id,
+    bool enabled, {
+    bool? expectedMember,
+  }) async => AccountQuotaPoolMembership.parseAll(
+    await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'quota-pools:mobile-set-member',
+      [
+        {
+          'provider': provider,
+          'id': id,
+          'enabled': enabled,
+          'expectedMember': ?expectedMember,
+        },
+      ],
+    ),
+  );
+
   Future<List<CodexAccount>> listCodexAccounts() async {
     final result = await _client.invoke<List<dynamic>>(
       desktopDeviceId,
@@ -395,16 +426,18 @@ class DesktopRpc implements ReadAloudRemote {
         .toList();
   }
 
-  Future<CodexAccountQuota> queryCodexAccountQuota(String accountId) async =>
-      CodexAccountQuota.fromJson(
-        await _client.invoke<Map<String, dynamic>>(
-          desktopDeviceId,
-          'openai-accounts:query-quota',
-          [
-            {'accountId': accountId},
-          ],
-        ),
-      );
+  Future<CodexAccountQuota> queryCodexAccountQuota(
+    String accountId, {
+    String? reason,
+  }) async => CodexAccountQuota.fromJson(
+    await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'openai-accounts:query-quota',
+      [
+        {'accountId': accountId, 'reason': ?reason},
+      ],
+    ),
+  );
 
   Future<String> resetCodexAccountQuota(
     String accountId,
