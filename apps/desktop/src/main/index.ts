@@ -1,3 +1,4 @@
+import { FirstRunStore, registerFirstRunHandlers } from "./first-run-store";
 import { createAssistantSdkBindingFactory } from "./mori-assistant-sdk-binding";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sendGitInput } from "./git-stdin";
@@ -1546,6 +1547,7 @@ if (!e2eMode && !hasSingleInstanceLock) {
   app.quit();
 }
 
+let firstRunStore: FirstRunStore | undefined;
 let desktopInitializationComplete = false;
 
 /**
@@ -3525,6 +3527,9 @@ function isExternalHttpUrl(url: string): boolean {
 app
   .whenReady()
   .then(async () => {
+    if (!e2eMode && !hasSingleInstanceLock) return;
+    // Preserve installation evidence before initializing the databases/registry.
+    firstRunStore = new FirstRunStore(app.getPath("userData"));
     applyDesktopDisplayName();
     app.userAgentFallback = ACCOUNT_BROWSER_USER_AGENT;
     const uaBrandHook = installBrowserUaBrandHook();
@@ -10113,6 +10118,13 @@ async function registerIpcHandlers(): Promise<void> {
     return { mode: payload };
   });
 
+  // Not registered on the remote command bus and never callable by tray/iframe/embedded sites.
+  registerFirstRunHandlers((channel, handler) => ipcMain.handle(channel, handler), () => firstRunStore, value => {
+    const event = value as Electron.IpcMainInvokeEvent | undefined;
+    return !!event?.sender && event.sender === getMainWindow()?.webContents &&
+      event.senderFrame === event.sender.mainFrame && isLocalRendererUrl(event.sender.getURL());
+  });
+
   registerDesktopCommand(IPC_CHANNELS.appSetLocale, async (payload: unknown) => {
     appLocalePreference = normalizeLocalePreference(payload);
     openaiAccountAssistant?.refreshTitles();
@@ -13112,6 +13124,7 @@ async function registerIpcHandlers(): Promise<void> {
     },
     dataDir: app.getPath("userData"),
     personalWorkspaceDir: assistantWorkspacePath,
+    ...(firstRunStore?.initialPersonalName ? { initialPersonalName: firstRunStore.initialPersonalName } : {}),
     mcpStore,
     ipcMain,
     createBaseAssistantDeps: sharedAssistantBaseDepsFactory,

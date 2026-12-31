@@ -35,6 +35,8 @@ export interface AssistantRegistryDeps {
   dataDir: string;
   /** Personal assistant workspace directory (preserved for backward compatibility, e.g. ~/Mori Workspace). */
   personalWorkspaceDir: string;
+  /** Only injected on a verified fresh installation; never rewrites loaded metadata. */
+  initialPersonalName?: string;
   now?: () => string;
 }
 
@@ -136,7 +138,7 @@ export class AssistantRegistry {
         {
           id: PERSONAL_ASSISTANT_ID,
           kind: "personal",
-          name: "Mori",
+          name: deps.initialPersonalName ?? "Mori",
           roleTitle: "个人助理",
           description: "仅服务主人本人的私人助理（桌宠、微信、个人记忆与知识库）。",
           createdAt: ts,

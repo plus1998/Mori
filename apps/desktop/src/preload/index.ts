@@ -1,3 +1,4 @@
+import { FIRST_RUN_CHANNELS, type FirstRunKind, type FirstRunOutcome, type FirstRunState } from "../shared/first-run";
 import type { MoriQueueControl, MoriQueueEdit, MoriQueueReorder } from "../shared/mori-queue-control";
 import type { QuotaPoolsState, QuotaPoolProvider } from "../shared/quota-pool";
 import type { MoriSubagentRole, MoriSubagentRoleInput } from "../shared/mori-subagent-roles";
@@ -683,6 +684,12 @@ const api = {
   },
   markRendererReady(): Promise<{ ok: true }> {
     return ipcRenderer.invoke(IPC_CHANNELS.appRendererReady);
+  },
+  getFirstRunState(): Promise<FirstRunState> {
+    return ipcRenderer.invoke(FIRST_RUN_CHANNELS.get);
+  },
+  finishFirstRun(kind: FirstRunKind, outcome: FirstRunOutcome): Promise<FirstRunState> {
+    return ipcRenderer.invoke(FIRST_RUN_CHANNELS.finish, kind, outcome);
   },
   setLocalePreference(
     localePreference: AppLocalePreference,

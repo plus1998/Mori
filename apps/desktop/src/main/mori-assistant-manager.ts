@@ -45,6 +45,7 @@ import {
 } from "../shared/mori-assistants";
 import {
   createDefaultWorkAssistantSettings,
+  DEFAULT_MORI_ASSISTANT_SETTINGS,
   MORI_ASSISTANT_CHANNELS,
   type MoriAssistantImMessageMeta,
   type MoriScheduledDelivery,
@@ -123,6 +124,8 @@ function assertTrayThreadIdArg(threadId: unknown): asserts threadId is string | 
 export interface MoriAssistantManagerDeps {
   dataDir: string;
   personalWorkspaceDir: string;
+  /** Verified fresh-installation default, never a rename of existing state. */
+  initialPersonalName?: string;
   mcpStore: McpStore;
   ipcMain?: OperatorIpcMainLike;
   /** Sensitive, local-only owner operations must originate in the trusted main window's top frame. */
@@ -235,6 +238,7 @@ export class MoriAssistantManager {
     this.registry = new AssistantRegistry({
       dataDir: deps.dataDir,
       personalWorkspaceDir: deps.personalWorkspaceDir,
+      ...(deps.initialPersonalName ? { initialPersonalName: deps.initialPersonalName } : {}),
     });
     this.promptImageStore = new PromptImageFileStore(deps.dataDir);
     this.trayFilePath = path.join(deps.dataDir, "mori-tray.json");
@@ -310,12 +314,15 @@ export class MoriAssistantManager {
 
     let personalHost: MoriAssistantHost | undefined;
     let service: MoriAssistantService;
+    const personalDefaults = profile.kind === "personal" && this.deps.initialPersonalName && !fs.existsSync(paths.stateFilePath)
+      ? { ...DEFAULT_MORI_ASSISTANT_SETTINGS, name: profile.name } : undefined;
 
     if (profile.kind === "personal" && this.deps.createPersonalHost) {
       personalHost = this.deps.createPersonalHost({
         ...baseAssistantDeps,
         assistantId: profile.id,
         assistantKind: "personal",
+        ...(personalDefaults ? { defaultSettings: personalDefaults } : {}),
         stateFilePath: paths.stateFilePath,
         vaultFilePath: paths.vaultFilePath,
         codexHomeDir: paths.codexHomeDir,
@@ -339,7 +346,7 @@ export class MoriAssistantManager {
               roleTitle: profile.roleTitle,
               roleDescription: profile.description,
             })
-          : undefined);
+          : personalDefaults);
       service = new MoriAssistantService({
         ...baseAssistantDeps,
         assistantId: profile.id,

@@ -1,3 +1,4 @@
+import { FirstRunStore } from "../src/main/first-run-store";
 import { readFeishuRooms } from "../src/main/feishu-rooms";
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -84,7 +85,7 @@ function createTestManager(
   adapterHandles: Map<string, MockFeishuAdapterHandle>,
   botIdByAppId: Record<string, { openId: string; name: string }>,
   withProvider = false,
-  ownerDesktop: Pick<import("../src/main/mori-assistant-manager").MoriAssistantManagerDeps, "ipcMain"|"isOwnerDesktopFrame"|"broadcastPendingActivityChanged"> = {},
+  ownerDesktop: Pick<import("../src/main/mori-assistant-manager").MoriAssistantManagerDeps, "ipcMain"|"isOwnerDesktopFrame"|"broadcastPendingActivityChanged"|"initialPersonalName"> = {},
 ) {
   const convDb = new DatabaseSync(path.join(dataDir, "conversations.sqlite"));
   const conversations = new ConversationStore(convDb);
@@ -194,6 +195,24 @@ async function configureVerifiedTestOwner(operator:import("../src/main/operator-
   operator.store.bindIdentityToOwner(operator.defaultFeishuChannelId,"feishu",userId,{rawName:"主人"});
   return operator.store.findPrincipalByIdentity(operator.defaultFeishuChannelId,userId)!;
 }
+test("verified fresh first-run initializes matching Bud registry/service without enabling or connecting anything",async()=>{
+  const dataDir=makeTempDir("mori-first-run-manager-");
+  const guide=new FirstRunStore(dataDir);
+  const handles=new Map<string,MockFeishuAdapterHandle>();
+  const {manager}=createTestManager(dataDir,handles,{},false,{initialPersonalName:guide.initialPersonalName!});
+  try {
+    await manager.initialize();
+    expect(manager.registry.get(PERSONAL_ASSISTANT_ID)?.name).toBe("Bud");
+    expect(manager.personal.service.settings.name).toBe("Bud");
+    expect(manager.personal.service.settings.enabled).toBeFalse();
+    expect(manager.personal.service.settings.wechatEnabled).toBeFalse();
+    expect(manager.personal.service.settings.accountIds).toEqual([]);
+    expect(handles.size).toBe(0);
+    expect(guide.get()).toEqual({software:"pending",assistant:"pending"});
+    expect(manager.personal.service.store.state.sessions).toEqual([]);
+  } finally {await manager.close();fs.rmSync(dataDir,{recursive:true,force:true});}
+});
+
 describe("Phase 2 & 3: MoriAssistantManager Multi-Instance Physical Isolation & Multi-Bot Group Guardrails", () => {
   test("physically isolates vault, memory, knowledge, workspace, codexHome, browserScopeId, and project scope across personal + 2 work assistants", async () => {
     const dataDir = makeTempDir("mori-mgr-iso-");
