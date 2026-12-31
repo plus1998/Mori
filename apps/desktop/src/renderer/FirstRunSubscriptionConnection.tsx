@@ -44,12 +44,12 @@ async function actualAccounts(kind:FirstRunSubscriptionKind):Promise<AccountFact
 async function actualAccount(kind:FirstRunSubscriptionKind,id:string):Promise<AccountFact|undefined>{
   return (await actualAccounts(kind)).find(a=>a.id===id);
 }
-async function recoverReserved(kind:FirstRunSubscriptionKind):Promise<AccountFact|undefined>{
+async function recoverReserved(kind:FirstRunSubscriptionKind,ambiguousMessage:string):Promise<AccountFact|undefined>{
   const name=reservedName(kind);if(!name)return undefined;
   const matches=(await actualAccounts(kind)).filter(a=>a.name===name);
   // Only this operation's persisted random reservation is accepted. Ordinary
   // account names and ambiguous matches are never used to claim a profile.
-  if(matches.length>1)throw Error("Account creation result is ambiguous; verify before retry.");
+  if(matches.length>1)throw Error(ambiguousMessage);
   return matches[0];
 }
 
@@ -57,7 +57,7 @@ async function recoverReserved(kind:FirstRunSubscriptionKind):Promise<AccountFac
  * it. No token, authorization URL, callback, or unrelated account is stored
  * in renderer preferences. Real credentials, not a login event alone, unlock
  * naming. Cancellation only stops this attempt and never deletes an account. */
-export function FirstRunSubscriptionConnection({kind,label,onBack,onConnected}:{kind:FirstRunSubscriptionKind;label:string;onBack:()=>void;onConnected:(account:FirstRunConnectedAccount)=>void}){
+export function FirstRunSubscriptionConnection({kind,label,onBack,onDefer,onConnected}:{kind:FirstRunSubscriptionKind;label:string;onBack:()=>void;onDefer?:()=>void;onConnected:(account:FirstRunConnectedAccount)=>void}){
   const {t}=useTranslation();const api=window.eco!;
   const root=useRef<HTMLElement>(null);
   const [phase,setPhase]=useState<"methods"|"browsers"|"cloak"|"authorize"|"name">("methods");
@@ -93,7 +93,7 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onConnected}:{
     const restore=async()=>{
       let saved=storedDraft(kind);
       if(!saved){
-        const recovered=await recoverReserved(kind);
+        const recovered=await recoverReserved(kind,t("firstRun.creationAmbiguous"));
         if(!recovered||!current)return;
         saved={id:recovered.id,temporaryName:recovered.name};reserveName(kind,undefined);
       }
@@ -108,7 +108,7 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onConnected}:{
     // This component is keyed by its subscription kind and is never reused for another account.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[kind]);
-  useLayoutEffect(()=>{const body=root.current?.closest(".first-run-body");if(body)body.scrollTop=0;},[phase]);
+  useLayoutEffect(()=>{const body=root.current?.closest(".first-run-body, .quick-model-connection-dialog");if(body)body.scrollTop=0;},[phase]);
   useEffect(()=>{
     if(phase!=="cloak"||kind!=="codex")return;
     let current=true;setCloakReady(undefined);
@@ -126,7 +126,7 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onConnected}:{
       if(actual&&(actual.name===saved.temporaryName||actual.connected&&actual.name===saved.proposedName)){if(!draftRef.current)updateDraft(saved);return actual;}
       updateDraft(undefined);
     }
-    const recovered=await recoverReserved(kind);
+    const recovered=await recoverReserved(kind,t("firstRun.creationAmbiguous"));
     if(recovered){
       updateDraft({id:recovered.id,temporaryName:recovered.name});reserveName(kind,undefined);
       return recovered;
@@ -261,7 +261,7 @@ export function FirstRunSubscriptionConnection({kind,label,onBack,onConnected}:{
       <p role="status">{kind!=="codex"?t("firstRun.cloakOtherSettings"):cloakReady===undefined?t("firstRun.loading"):cloakReady?t("firstRun.cloakReady"):t("firstRun.cloakNotReady")}</p>
       <div className="first-run-connection-actions">
         {cloakReady?<SettingsButton type="button" variant="primary" onClick={()=>setPhase("authorize")}>{t("firstRun.next")}</SettingsButton>:null}
-        <SettingsButton type="button" variant="secondary" onClick={()=>setPhase("browsers")}>{t("firstRun.configureCloakLater")}</SettingsButton>
+        <SettingsButton type="button" variant="secondary" onClick={()=>onDefer?onDefer():setPhase("browsers")}>{t("firstRun.configureCloakLater")}</SettingsButton>
       </div>
     </div>:phase==="name"?<div className="first-run-connection-form">
       <div className="first-run-auth-success" role="status"><CheckCircle2 size={22}/>{t("firstRun.authorizationComplete")}</div>

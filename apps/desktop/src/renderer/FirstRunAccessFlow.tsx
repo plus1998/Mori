@@ -64,7 +64,7 @@ export function FirstRunAccessFlow({initialMode,defaultProtocol,onBack,onConnect
   const root=useRef<HTMLDivElement>(null);
   const inside=page!=="access";
   useEffect(()=>{onModeChange?.(inside);return()=>onModeChange?.(false);},[inside,onModeChange]);
-  useLayoutEffect(()=>{const body=root.current?.closest(".first-run-body");if(body)body.scrollTop=0;},[page,brand,presetId]);
+  useLayoutEffect(()=>{const body=root.current?.closest(".first-run-body, .quick-model-connection-dialog");if(body)body.scrollTop=0;},[page,brand,presetId]);
   const back=()=>{
     if(page==="access")onBack();
     else if(page==="subscription"&&brand)setBrand(undefined);
@@ -77,7 +77,7 @@ export function FirstRunAccessFlow({initialMode,defaultProtocol,onBack,onConnect
   return <div ref={root} className="first-run-access-flow">
     {page==="provider"?<FirstRunProviderConnection key={presetId??"relay"} defaultProtocol={defaultProtocol} {...(presetId&&getProviderPresetById(presetId)?{preset:getProviderPresetById(presetId)!}:{})} onBack={back} onConnected={onConnected}/>
     :page==="grok-key"?<GrokKeyConnection onBack={back} onConnected={onConnected}/>
-    :page==="subscription"&&brand&&brand!=="claude"?<FirstRunSubscriptionConnection key={brand} kind={brand as FirstRunSubscriptionKind} label={brands.find(b=>b.id===brand)!.label} onBack={back} onConnected={onConnected}/>
+    :page==="subscription"&&brand&&brand!=="claude"?<FirstRunSubscriptionConnection key={brand} kind={brand as FirstRunSubscriptionKind} label={brands.find(b=>b.id===brand)!.label} onBack={back} onDefer={()=>{setBrand(undefined);setPage("access");}} onConnected={onConnected}/>
     :<section className="first-run-connection-panel">
       {inside||homeBack?<button type="button" className="first-run-subpage-back" onClick={back}><ArrowLeft size={19}/>{t("firstRun.back")}</button>:null}
       {page==="access"?<>

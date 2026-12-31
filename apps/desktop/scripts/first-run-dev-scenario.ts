@@ -114,7 +114,9 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
         await expect(card(software,"使用 Mori 浏览器")).toHaveCount(0);
         await card(software,"我需要更安全的多账号隔离").click();
         await software.getByRole("button",{name:"稍后配置",exact:true}).click();
-        await back(software);
+        await checkAccess(software);
+        await expect(software.getByRole("button",{name:"稍后连接",exact:true})).toBeEnabled();
+        await card(software,"已有账号订阅").click();await card(software,brand).click();
         await card(software,"在自己的浏览器上授权").click();
         await expect(software.getByRole("button",{name:"生成授权链接",exact:true})).toBeVisible();
         await expect(software.getByRole("textbox",{name:"账号名称",exact:true})).toHaveCount(0);
@@ -129,8 +131,9 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     await card(software,"我需要更安全的多账号隔离").click();
     await expect(software.getByRole("button",{name:"稍后配置",exact:true})).toBeVisible();
     await software.getByRole("button",{name:"稍后配置",exact:true}).click();
-    await expect(card(software,"使用 Mori 浏览器")).toBeVisible();
-    await back(software);
+    await checkAccess(software);
+    await expect(software.getByRole("button",{name:"稍后连接",exact:true})).toBeEnabled();
+    await card(software,"已有账号订阅").click();await card(software,"Codex").click();
     expect(await accountCount()).toEqual(counts);
     await card(software,"在自己的浏览器上授权").click();
     const login=software.locator(".first-run-connection-panel");
@@ -169,7 +172,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     const secondLink=await authLink.inputValue();expect(secondLink).not.toBe(firstLink);
     expect(await page.evaluate(async()=> (await window.eco!.openAIAccountsList()).length)).toBe(1);
     const callback=(url:string)=>{const parsed=new URL(url);const result=new URL(parsed.searchParams.get("redirect_uri")!);result.searchParams.set("state",parsed.searchParams.get("state")!);result.searchParams.set("code","isolated-ok");return result.href;};
-    const cb=login.getByLabel("授权回调地址（可选）",{exact:true});
+    const cb=login.getByLabel(/授权回调地址/);
     await cb.fill(callback(firstLink));await login.getByRole("button",{name:"提交授权码",exact:true}).click();
     await expect(login.getByRole("alert").locator("p")).toBeVisible();
     await expect(login.getByRole("textbox",{name:"账号名称",exact:true})).toHaveCount(0);
@@ -221,6 +224,14 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     await expect(connection.getByRole("alert").locator("p")).not.toContainText(/Error invoking remote method|net::|ECONNRESET|TypeError|[\u4e00-\u9fff]/);
     await page.screenshot({path:path.join(root,"first-run-provider-failed-en.png")});
     await software.getByRole("button",{name:"Switch to Simplified Chinese",exact:true}).click();
+    // Leave the failed account form, then reopen it without an automatic
+    // request or second provider. The actual saved identity must be restored.
+    const savedBeforeBack=await page.evaluate(async()=>{const rows=(await window.eco!.getModelSettings()).providers.filter(p=>p.name==="隔离引导服务商");return rows.map(p=>({id:p.id,updatedAt:p.updatedAt}));});
+    expect(savedBeforeBack).toHaveLength(1);
+    await back(software);await card(software,"中转站").click();
+    await expect(connection.getByRole("button",{name:"重新获取模型",exact:true})).toBeEnabled();
+    expect(requests).toEqual(["/wrong/v1/models"]);
+    expect(await page.evaluate(async()=>{const rows=(await window.eco!.getModelSettings()).providers.filter(p=>p.name==="隔离引导服务商");return rows.map(p=>({id:p.id,updatedAt:p.updatedAt}));})).toEqual(savedBeforeBack);
     // Correct the same already stored provider with no second record.
     await connection.getByRole("button",{name:"修改连接信息",exact:true}).click();
     await expect(connection.getByRole("textbox",{name:"API 地址",exact:true})).toHaveValue(`http://127.0.0.1:${address.port}/wrong/v1`);
