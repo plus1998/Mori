@@ -469,6 +469,8 @@ export const IPC_CHANNELS = {
   quotaPoolsRead: "quota-pools:read",
   quotaPoolsSetMember: "quota-pools:set-member",
   quotaPoolsChanged: "quota-pools:changed",
+  quotaPoolsMobileSnapshot: "quota-pools:mobile-snapshot",
+  quotaPoolsMobileSetMember: "quota-pools:mobile-set-member",
   codexModelCatalogGet: "codex-model-catalog:get",
   codexModelCatalogRefresh: "codex-model-catalog:refresh",
   codexModelCatalogAdd: "codex-model-catalog:add",

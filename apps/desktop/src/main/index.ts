@@ -5,6 +5,7 @@ import { createAssistantSdkBindingFactory } from "./mori-assistant-sdk-binding";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sendGitInput } from "./git-stdin";
 import { QuotaPoolStore } from "./quota-pool-store";
+import { registerMobileQuotaBridge, resolveGrokQuotaReadTarget, safeMobileQuotaPools, type MobileQuotaContext } from "./mobile-quota-pool";
 import type { QuotaPoolsState } from "../shared/quota-pool";
 import { GrokQuotaRequests } from "./dispatch-quota-refresh";
 import { createRecommendedAccountSelector, type AntigravityRecommendationSources, type CurrentAccount } from "./recommended-account-resolver";
@@ -2221,10 +2222,13 @@ const antigravitySecretCodec = {
     return safeStorage.decryptString(Buffer.from(encoded.slice("safe-v1:".length), "base64"));
   },
 };
+const mobileAntigravityQuotaFailures = new Map<string, string>();
 const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
   path.join(app.getPath("userData"), "antigravity-accounts"),
   antigravityProxyRoute,
   event => {
+    if ("error" in event) mobileAntigravityQuotaFailures.set(event.accountId, event.loginGeneration);
+    else if (mobileAntigravityQuotaFailures.get(event.accountId) === event.loginGeneration) mobileAntigravityQuotaFailures.delete(event.accountId);
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.antigravityQuotaChanged, event);
     }
@@ -2269,6 +2273,15 @@ const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
 app.on("will-quit", () => antigravityAccounts.cancel());
 
 let quotaPoolStore: QuotaPoolStore;
+function publishQuotaPools(pools: QuotaPoolsState): QuotaPoolsState {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win === getMainWindow() || getPersonalAssistantHost()?.windows.isPanelSender(win.webContents.id))
+      win.webContents.send(IPC_CHANNELS.quotaPoolsChanged, pools);
+  }
+  desktopEventCenter.publish({ kind: "quota-pools.changed", payload: { pools: safeMobileQuotaPools(pools) }, aggregateKey: "quota-pools" });
+  return pools;
+}
+
 const sharedAccountSelector = createRecommendedAccountSelector();
 
 const antigravityRecommendationSources: AntigravityRecommendationSources = {
@@ -2287,6 +2300,7 @@ const antigravityRecommendationSources: AntigravityRecommendationSources = {
   },
 };
 
+const mobileGrokQuotaFailures = new Map<string, number>();
 const grokQuotaRequests = new GrokQuotaRequests();
 async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manual") {
   if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
@@ -2312,6 +2326,7 @@ async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manu
       ]);
       const cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
       if (cliResult.ok) {
+        mobileGrokQuotaFailures.delete(id);
         grokApiKeyStore.saveQuota(id, cliResult.quota);
         for (const window of BrowserWindow.getAllWindows()) {
           if (!window.isDestroyed()) {
@@ -2328,6 +2343,8 @@ async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manu
         });
         return cliResult;
       }
+      mobileGrokQuotaFailures.set(id, account.quota?.fetchedAt ?? -1);
+      desktopEventCenter.publish({ kind: "grok-quota.changed", payload: { accountId: id }, aggregateKey: "grok-accounts" });
       logEcoDiag("grok-account.cli-quota.non-ok", {
         accountId: id,
         code: cliResult.code,
@@ -2335,6 +2352,8 @@ async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manu
       return cliResult;
     } catch (error) {
       const message = errorMessage(error);
+      mobileGrokQuotaFailures.set(id, account.quota?.fetchedAt ?? -1);
+      desktopEventCenter.publish({ kind: "grok-quota.changed", payload: { accountId: id }, aggregateKey: "grok-accounts" });
       logEcoDiag("grok-account.cli-quota.failed", { accountId: id, error: message });
       return /过期|拒绝续期|已终止|凭证格式无效|缺少有效/u.test(message)
         ? { ok: false as const, code: "quotaLoginRequired" as const }
@@ -5903,22 +5922,15 @@ app
         throw new Error("仅限桌面主窗口和悬浮助手面板使用此操作。");
       }
     };
-    const publishPools = (pools: QuotaPoolsState) => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (win === getMainWindow() || getPersonalAssistantHost()?.windows.isPanelSender(win.webContents.id))
-          win.webContents.send(IPC_CHANNELS.quotaPoolsChanged, pools);
-      }
-      return pools;
-    };
     ipcMain.handle(IPC_CHANNELS.quotaPoolsRead, (event, legacy?: QuotaPoolsState) => {
       assertMainOrAssistantSender(event);
       if (legacy && event.sender === getMainWindow()?.webContents)
-        return publishPools(quotaPoolStore.snapshot(legacy));
+        return publishQuotaPools(quotaPoolStore.snapshot(legacy));
       return quotaPoolStore.snapshot();
     });
     ipcMain.handle(IPC_CHANNELS.quotaPoolsSetMember, (event, provider, id, enabled) => {
       assertMainOrAssistantSender(event);
-      return publishPools(quotaPoolStore.setMember(provider, id, enabled));
+      return publishQuotaPools(quotaPoolStore.setMember(provider, id, enabled));
     });
     const readSessionMessagingThreadId = (payload: unknown): string => {
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -9955,11 +9967,46 @@ async function registerIpcHandlers(): Promise<void> {
     };
   };
   let coreAvailabilityInFlight: ReturnType<typeof resolveCoreAvailability> | undefined;
-  registerDesktopCommand(IPC_CHANNELS.coreAvailabilityGet, async () => {
+  const getCoreAvailability = async () => {
     coreAvailabilityInFlight ??= resolveCoreAvailability().finally(() => {
       coreAvailabilityInFlight = undefined;
     });
     return coreAvailabilityInFlight;
+  };
+  registerDesktopCommand(IPC_CHANNELS.coreAvailabilityGet, getCoreAvailability);
+  registerMobileQuotaBridge(desktopEventCenter, {
+    store: quotaPoolStore,
+    listAccounts: async () => {
+      const [codex, antigravity] = await Promise.all([
+        getOpenAIAccountService().then(service => service.listAccounts()),
+        antigravityAccounts.list(),
+      ]);
+      const grok = grokApiKeyStore.list();
+      return {
+        codex, antigravity, grok,
+        antigravityRefreshFailures: new Set(antigravity.filter(a => a.loginGeneration && mobileAntigravityQuotaFailures.get(a.id) === a.loginGeneration).map(a => a.id)),
+        grokRefreshFailures: new Set(grok.filter(a => mobileGrokQuotaFailures.get(a.id) === (a.quota?.fetchedAt ?? -1)).map(a => a.id)),
+      };
+    },
+    resolveContext: async request => {
+      // Probes only local Harness availability; no account quota/network refresh.
+      const availability = await getCoreAvailability();
+      const id = request.threadId;
+      const thread = id ? conversationStore.getThread(id) : undefined;
+      const moriOwned = Boolean(id && moriAssistantManager?.findBySessionThreadId(id));
+      const context: MobileQuotaContext = {
+        request, availability, moriOwned,
+        ...(thread ? {
+          thread,
+          runBusy: activeRunRuntimeState.hasRun(thread.id) || threadRunPreparations.has(thread.id) ||
+            thread.status === "running" || thread.status === "queued" || thread.cancelling === true,
+          pendingPlan: Boolean(conversationStore.getPendingPlan(thread.id)),
+          pendingClarification: hasPendingBlockingClarificationForThread(thread.id),
+        } : {}),
+      };
+      return context;
+    },
+    publish: publishQuotaPools,
   });
 
   ipcMain.handle(IPC_CHANNELS.appRendererReady, async (event) => {
@@ -12207,7 +12254,7 @@ async function registerIpcHandlers(): Promise<void> {
     );
   });
 
-  registerDesktopCommand(IPC_CHANNELS.threadSwitchHarness, async (payload: unknown) => {
+  const switchThreadHarness = async (payload: unknown) => {
     if (!isRecord(payload)) {
       throw new Error("Invalid Harness switch command envelope.");
     }
@@ -12464,7 +12511,14 @@ async function registerIpcHandlers(): Promise<void> {
         },
       },
     );
+  };
+  registerDesktopCommand(IPC_CHANNELS.threadSwitchHarness, switchThreadHarness, async (origin, payload) => {
+    if (origin?.source !== "mobile" || !isRecord(payload) || typeof payload.threadId !== "string" ||
+        moriAssistantManager?.findBySessionThreadId(payload.threadId))
+      throw new Error("Cannot switch Harness for this conversation.");
+    return switchThreadHarness(payload);
   });
+
 
   registerDesktopCommand(IPC_CHANNELS.threadUserMessageEditGet, async (payload: unknown) => {
     if (!payload || typeof payload !== "object") {
@@ -14067,15 +14121,10 @@ async function registerIpcHandlers(): Promise<void> {
         throw new Error("无效的账号浏览器类型。");
     }
   });
-  registerDesktopCommand(IPC_CHANNELS.grokQuotaSnapshot, (threadId?: unknown) => {
-    if (threadId !== undefined && (typeof threadId !== "string" || !threadId.trim())) {
-      throw new Error("Grok 会话 ID 无效。");
-    }
-    return {
-      account: typeof threadId === "string"
-        ? grokApiKeyStore.quotaSnapshot(threadId, conversationStore.getThread(threadId)?.runtimeConfig?.grokAccountId)
-        : grokApiKeyStore.quotaSnapshot(),
-    };
+  registerDesktopCommand(IPC_CHANNELS.grokQuotaSnapshot, (threadId?: unknown, accountId?: unknown) => {
+    const target = resolveGrokQuotaReadTarget(threadId, accountId, id => conversationStore.getThread(id),
+      id => grokApiKeyStore.list().some(account => account.id === id));
+    return { account: grokApiKeyStore.quotaSnapshot(target.threadId, target.selectedId) };
   });
   registerDesktopCommand(IPC_CHANNELS.grokAccountQueryQuota, queryGrokQuota);
   registerDesktopCommand(IPC_CHANNELS.grokAccountOpenWeb, async (id: unknown, engine?: unknown) => {

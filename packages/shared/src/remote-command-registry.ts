@@ -27,6 +27,8 @@ const RPC_INVOKE = ["rpc:invoke"] as const;
 const APPROVAL_DECIDE = ["rpc:invoke", "approval:decide"] as const;
 
 export const REMOTE_COMMAND_DEFINITIONS = [
+  command("quota-pools:mobile-snapshot", "Read quota pool and current account recommendations", "read", RPC_INVOKE, [objectArg([])]),
+  command("quota-pools:mobile-set-member", "Change quota pool membership", "write_safe", RPC_INVOKE, [objectArg(["provider", "id", "enabled"])]),
   command("thread:read-file", "Read original file bytes for conversation preview", "read", RPC_INVOKE, [objectArg(["threadId", "filePath"])]),
   command("conversation:share", "Publish a conversation snapshot", "execute", RPC_INVOKE, [objectArg(["threadId"])]),
   command("thread:plan-executions", "Read linked plan execution conversations", "read", RPC_INVOKE, [stringArg()]),
@@ -224,6 +226,9 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   command("thread:update-runtime-config", "Update thread runtime config", "write_safe", RPC_INVOKE, [
     objectArg(["principalId", "clientCommandId", "threadId", "runtimeConfig", "expectedHistoryRevision"]),
   ]),
+  command("thread:switch-harness", "Switch conversation Harness with context handoff", "write_safe", RPC_INVOKE, [
+    objectArg(["principalId", "clientCommandId", "threadId", "coreKind", "runtimeConfig", "expectedHistoryRevision"]),
+  ]),
   command("bash-approval:get-pending", "Get pending bash approval", "read", RPC_INVOKE, [stringArg()]),
   command("bash-approval:resolve", "Resolve bash approval", "privileged", APPROVAL_DECIDE, [
     objectArg([
@@ -297,9 +302,9 @@ export const REMOTE_COMMAND_DEFINITIONS = [
   command("openai-accounts:set-active", "Switch Codex account", "write_safe", RPC_INVOKE, [objectArg(["accountId"])]),
   command("openai-accounts:reset-quota", "Use a Codex quota reset credit", "execute", RPC_INVOKE, [objectArg(["accountId", "idempotencyKey"])]),
   command("settings:digest", "Get global settings content digest", "read", RPC_INVOKE, []),
-  command("grok:quota-snapshot", "Read cached Grok usage for a conversation or draft", "read", RPC_INVOKE, [optionalStringArg()]),
+  command("grok:quota-snapshot", "Read cached Grok usage for a conversation or draft", "read", RPC_INVOKE, [optionalStringArg(), optionalStringArg()]),
   command("grok-account:query-quota", "Refresh Grok account usage", "read", RPC_INVOKE, [stringArg()]),
-  command("grok:models-list", "List Grok CLI models", "read", RPC_INVOKE, []),
+  command("grok:models-list", "List Grok CLI models", "read", RPC_INVOKE, [optionalStringArg(), optionalStringArg()]),
   command("antigravity:accounts-list", "List Antigravity accounts and saved quotas", "read", RPC_INVOKE, []),
   command("antigravity:quota-query", "Refresh Antigravity account quota", "read", RPC_INVOKE, [
     stringArg(),

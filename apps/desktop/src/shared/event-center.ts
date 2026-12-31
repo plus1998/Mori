@@ -1,3 +1,4 @@
+import type { QuotaPoolsState } from "./quota-pool";
 import type { ConversationSyncEffect } from "@eco/shared";
 import type {
   ComposerPredictionUpdateEvent,
@@ -35,6 +36,7 @@ export type EventCenterEventKind =
   | "composer.prediction_updated"
   | "settings.updated"
   | "openai-accounts.changed"
+  | "quota-pools.changed"
   | "antigravity-models.refreshed"
   | "grok-quota.changed"
   | "antigravity-quota.changed"
@@ -51,6 +53,7 @@ export type ThreadEventCenterEventKind = Exclude<
   EventCenterEventKind,
   | "composer.prediction_updated"
   | "openai-accounts.changed"
+  | "quota-pools.changed"
   | "antigravity-models.refreshed"
   | "grok-quota.changed"
   | "antigravity-quota.changed"
@@ -162,6 +165,7 @@ export interface EventCenterPayloadMap {
   "composer.prediction_updated": ComposerPredictionUpdateEvent;
   "settings.updated": ThreadLiveEvent;
   "openai-accounts.changed": Record<string, never>;
+  "quota-pools.changed": { pools: QuotaPoolsState };
   "antigravity-models.refreshed": { accountId: string };
   "grok-quota.changed": { accountId: string };
   "antigravity-quota.changed": { accountId: string };
