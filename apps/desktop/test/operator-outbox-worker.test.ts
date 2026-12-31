@@ -33,6 +33,7 @@ const caps: IMChannelCapabilities = {
   sharedChatMembers: true,
   richAttachments: true,
   recallMessage: true,
+  urgentMessage: true,
 };
 
 function makeAddress(chatId = "oc_test"): ChannelAddress {

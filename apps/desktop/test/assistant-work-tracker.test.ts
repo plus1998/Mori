@@ -358,6 +358,7 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
         interactiveCards: true,
         cardUpdateInPlace: true,
         recallMessage: true,
+        urgentMessage: true,
         reactions: true,
         threads: true,
         inboundImages: true,

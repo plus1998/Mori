@@ -1152,4 +1152,99 @@ describe("Feishu outbound message formatting", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("sends Feishu urgent notifications (app / sms / phone), handles partial invalid IDs, and surfaces Feishu errors honestly", async () => {
+    const { adapter } = fixture();
+    const calls: Array<{
+      kind: "app" | "sms" | "phone";
+      path: { message_id: string };
+      params: { user_id_type: string };
+      data: { user_id_list: string[] };
+    }> = [];
+    const msgApi = (adapter as unknown as {
+      client: {
+        im: {
+          v1: {
+            message: {
+              urgentApp: (req: { path: { message_id: string }; params: { user_id_type: string }; data: { user_id_list: string[] } }) => Promise<unknown>;
+              urgentSms: (req: { path: { message_id: string }; params: { user_id_type: string }; data: { user_id_list: string[] } }) => Promise<unknown>;
+              urgentPhone: (req: { path: { message_id: string }; params: { user_id_type: string }; data: { user_id_list: string[] } }) => Promise<unknown>;
+            };
+          };
+        };
+      };
+    }).client.im.v1.message;
+
+    msgApi.urgentApp = async (req) => {
+      calls.push({ kind: "app", ...req });
+      return { code: 0, msg: "success", data: { invalid_user_id_list: ["ou_missing"] } };
+    };
+    msgApi.urgentSms = async (req) => {
+      calls.push({ kind: "sms", ...req });
+      return { code: 0, msg: "success", data: { invalid_user_id_list: [] } };
+    };
+    msgApi.urgentPhone = async (req) => {
+      calls.push({ kind: "phone", ...req });
+      return { code: 0, msg: "success", data: { invalid_user_id_list: [] } };
+    };
+
+    // 1. Default app urgent deduplicates IDs and separates notified vs invalid users
+    const appRes = await adapter.urgentMessage("om_bot_1", ["ou_alice", "ou_alice", "ou_missing"]);
+    expect(appRes).toEqual({
+      urgentType: "app",
+      notifiedUserIds: ["ou_alice"],
+      invalidUserIds: ["ou_missing"],
+    });
+    expect(calls[0]).toEqual({
+      kind: "app",
+      path: { message_id: "om_bot_1" },
+      params: { user_id_type: "open_id" },
+      data: { user_id_list: ["ou_alice", "ou_missing"] },
+    });
+
+    // 2. Explicit sms and phone urgent route to urgentSms / urgentPhone
+    const smsRes = await adapter.urgentMessage("om_bot_2", ["ou_bob"], "sms");
+    expect(smsRes).toEqual({ urgentType: "sms", notifiedUserIds: ["ou_bob"], invalidUserIds: [] });
+    const phoneRes = await adapter.urgentMessage("om_bot_3", ["ou_bob"], "phone");
+    expect(phoneRes).toEqual({ urgentType: "phone", notifiedUserIds: ["ou_bob"], invalidUserIds: [] });
+    expect(calls.map((c) => c.kind)).toEqual(["app", "sms", "phone"]);
+
+    // 3. Rejects if all requested users are returned in invalid_user_id_list (never report false success)
+    msgApi.urgentApp = async () => ({ code: 0, msg: "success", data: { invalid_user_id_list: ["ou_ghost"] } });
+    await expect(adapter.urgentMessage("om_bot_1", ["ou_ghost"])).rejects.toThrow(/所有目标用户均无效/);
+
+    // 4. Local input validation
+    await expect(adapter.urgentMessage("   ", ["ou_alice"])).rejects.toThrow(/messageId 不能为空/);
+    await expect(adapter.urgentMessage("om_bot_1", [])).rejects.toThrow(/至少需要指定 1 位/);
+    await expect(
+      adapter.urgentMessage(
+        "om_bot_1",
+        Array.from({ length: 201 }, (_, i) => `ou_${i}`),
+      ),
+    ).rejects.toThrow(/不能超过 200 人/);
+
+    // 5. Maps Feishu API errors accurately (both thrown Axios-style errors and non-zero code responses)
+    msgApi.urgentApp = async () => {
+      throw { response: { status: 400, data: { code: 230012, msg: "Bot is NOT the sender" } } };
+    };
+    await expect(adapter.urgentMessage("om_other", ["ou_alice"])).rejects.toThrow(/只能|仅允许加急当前机器人自己发出/);
+
+    msgApi.urgentApp = async () => ({ code: 230023, msg: "too many unread urgent messages" });
+    await expect(adapter.urgentMessage("om_bot_1", ["ou_alice"])).rejects.toThrow(/200 条/);
+
+    msgApi.urgentApp = async () => {
+      throw { response: { status: 400, data: { code: 99991672, msg: "Access denied" } } };
+    };
+    await expect(adapter.urgentMessage("om_bot_1", ["ou_alice"])).rejects.toThrow(/im:message\.urgent/);
+
+    msgApi.urgentSms = async () => {
+      throw { response: { status: 400, data: { code: 230027, msg: "No permission" } } };
+    };
+    await expect(adapter.urgentMessage("om_bot_1", ["ou_alice"], "sms")).rejects.toThrow(/im:message\.urgent:sms/);
+
+    msgApi.urgentPhone = async () => {
+      throw { response: { status: 400, data: { code: 230024, msg: "quota exhausted" } } };
+    };
+    await expect(adapter.urgentMessage("om_bot_1", ["ou_alice"], "phone")).rejects.toThrow(/额度不足/);
+  });
 });

@@ -17,6 +17,8 @@ import type {
   OutboundImageSource,
   OutboundSendOptions,
   ReactionEmoji,
+  UrgentMessageResult,
+  UrgentMessageType,
 } from "../shared/im-channel";
 
 function formatOutboundImagePreview(image: OutboundImageSource): string {
@@ -44,7 +46,7 @@ function formatOutboundFilePreview(file: OutboundFileSource): string {
 }
 
 export interface OutboundAuditEvent {
-  action: "send_text" | "send_card" | "send_image" | "send_file" | "patch_card" | "send_direct" | "recall";
+  action: "send_text" | "send_card" | "send_image" | "send_file" | "patch_card" | "send_direct" | "recall" | "urgent";
   channelId: string;
   platformMessageId: string;
   chatType?: "direct" | "group";
@@ -296,6 +298,25 @@ export class IMChannelRegistry {
       channelId,
       platformMessageId: messageId,
     });
+  }
+
+  async urgentMessage(
+    channelId: string,
+    messageId: string,
+    userIds: readonly string[],
+    urgentType: UrgentMessageType = "app",
+  ): Promise<UrgentMessageResult> {
+    const adapter = this.require(channelId);
+    if (!adapter.capabilities.urgentMessage || !adapter.urgentMessage) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）不支持消息加急能力。`);
+    }
+    const result = await adapter.urgentMessage(messageId, userIds, urgentType);
+    this.callbacks.onOutboundAudit?.({
+      action: "urgent",
+      channelId,
+      platformMessageId: messageId,
+    });
+    return result;
   }
 
   async sendDirectToUser(

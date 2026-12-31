@@ -133,6 +133,7 @@ import {
   type FeishuAdapterConfig,
   type FetchedFeishuDocument,
 } from "./feishu-im-adapter";
+import { WECHAT_CAPABILITIES } from "./wechat-im-adapter";
 import { extractFeishuDocUrlsFromText, parseFeishuDocumentUrl } from "./feishu-docx-markdown";
 import { IMChannelRegistry } from "./im-channel-registry";
 import {
@@ -546,6 +547,9 @@ export class OperatorHost {
         if (event.action === "recall") {
           this.store.markOutboundMessageRecalled(event.channelId, event.platformMessageId);
           this.notifyChanged();
+          return;
+        }
+        if (event.action === "urgent") {
           return;
         }
         this.store.recordOutboundMessage({
@@ -3249,6 +3253,27 @@ export class OperatorHost {
       };
     }
 
+    if (name === "mori_im_urgent_message") {
+      const messageId = str("messageId");
+      if (!messageId) {
+        throw new Error("发送加急消息失败：messageId 不能为空。");
+      }
+      const rawType = str("urgentType") || "app";
+      if (rawType !== "app" && rawType !== "sms" && rawType !== "phone") {
+        throw new Error("发送加急消息失败：urgentType 必须为 app、sms 或 phone。");
+      }
+      const userIds = this.parseMoriImUrgentRecipients(args.recipients, channelId);
+      const result = await this.registry.urgentMessage(channelId, messageId, userIds, rawType);
+      return {
+        urgentSent: true,
+        channelId,
+        messageId,
+        urgentType: result.urgentType,
+        notifiedUserIds: result.notifiedUserIds,
+        invalidUserIds: result.invalidUserIds,
+      };
+    }
+
     throw new Error(`未知的 Mori IM 工具：${name}`);
   }
 
@@ -4249,6 +4274,51 @@ export class OperatorHost {
       });
     }
     return mentions;
+  }
+
+  private parseMoriImUrgentRecipients(raw: unknown, channelId: string): string[] {
+    if (!Array.isArray(raw) || raw.length === 0) {
+      throw new Error("发送加急消息失败：recipients 不能为空，至少需要指定 1 位目标用户。");
+    }
+    const principals = this.store.listPrincipals();
+    const userIds: string[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+      if (item === "all") {
+        throw new Error("飞书加急不支持直接指定全员，请先用 mori_im_list_members 查询具体成员后传入 platformUserId 或 principalId。");
+      }
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        throw new Error("发送加急消息失败：recipients 中的每一项必须是包含 platformUserId 或 principalId 的对象。");
+      }
+      const obj = item as Record<string, unknown>;
+      if (obj.all === true) {
+        throw new Error("飞书加急不支持直接指定全员，请先用 mori_im_list_members 查询具体成员后传入 platformUserId 或 principalId。");
+      }
+      const principalId = typeof obj.principalId === "string" ? obj.principalId.trim() : "";
+      let platformUserId = typeof obj.platformUserId === "string" ? obj.platformUserId.trim() : "";
+      if (principalId && !platformUserId) {
+        const principal = principals.find((p) => p.id === principalId);
+        const ident = principal?.identities.find((i) => i.channelId === channelId);
+        if (!ident) {
+          throw new Error(`无法加急成员 ${principalId}：未找到该成员在通道 ${channelId} 下的平台账号 ID。`);
+        }
+        platformUserId = ident.platformUserId.trim();
+      }
+      if (!platformUserId) {
+        throw new Error("发送加急消息失败：recipients 中的每一项必须提供 platformUserId 或 principalId。");
+      }
+      if (!seen.has(platformUserId)) {
+        seen.add(platformUserId);
+        userIds.push(platformUserId);
+      }
+    }
+    if (userIds.length === 0) {
+      throw new Error("发送加急消息失败：至少需要指定 1 位有效的目标用户。");
+    }
+    if (userIds.length > 200) {
+      throw new Error("发送加急消息失败：单次加急目标用户数不能超过 200 人。");
+    }
+    return userIds;
   }
 
   private parseMoriCardTone(raw: unknown): OutboundCardTone {
@@ -7385,10 +7455,13 @@ export class OperatorHost {
   private listChannelsWithLiveStatus(): IMChannelPublicRecord[] {
     return this.store.listChannelsPublic().map((channel) => {
       const adapter = this.registry.get(channel.id);
-      if (!adapter) return channel;
+      const baseCapabilities = channel.platform === "feishu" ? FEISHU_CAPABILITIES : WECHAT_CAPABILITIES;
+      const capabilities = adapter ? adapter.capabilities : { ...baseCapabilities, ...channel.capabilities };
+      if (!adapter) return { ...channel, capabilities };
       const live = adapter.getStatus();
       return {
         ...channel,
+        capabilities,
         status: live.state,
         ...(live.error ? { lastError: live.error } : {}),
         ...(live.lastConnectedAt ? { lastConnectedAt: live.lastConnectedAt } : {}),

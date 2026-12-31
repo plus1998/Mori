@@ -42,6 +42,8 @@ import type {
   ReactionEmoji,
   ReadInboundMessageOptions,
   SyncedChannelMember,
+  UrgentMessageResult,
+  UrgentMessageType,
 } from "../shared/im-channel";
 
 export const FEISHU_CAPABILITIES: IMChannelCapabilities = {
@@ -57,6 +59,7 @@ export const FEISHU_CAPABILITIES: IMChannelCapabilities = {
   sharedChatMembers: true,
   richAttachments: true,
   recallMessage: true,
+  urgentMessage: true,
 };
 
 export const FEISHU_DOCUMENT_CAPABILITIES: DocumentProviderCapabilities = {
@@ -2056,6 +2059,118 @@ export class FeishuIMAdapter implements IMChannelAdapter {
         throw new Error(`撤回失败：消息不存在、不可见或已被撤回（${trimmed}）。原始错误：${detail}`);
       }
       throw new Error(`撤回消息失败：${detail}`);
+    }
+  }
+
+  async urgentMessage(
+    messageId: string,
+    userIds: readonly string[],
+    urgentType: UrgentMessageType = "app",
+  ): Promise<UrgentMessageResult> {
+    const trimmedMessageId = messageId.trim();
+    if (!trimmedMessageId) {
+      throw new Error("发送加急消息失败：messageId 不能为空。");
+    }
+    if (urgentType !== "app" && urgentType !== "sms" && urgentType !== "phone") {
+      throw new Error("发送加急消息失败：urgentType 必须为 app、sms 或 phone。");
+    }
+    const dedupedUserIds: string[] = [];
+    const seen = new Set<string>();
+    for (const rawId of userIds) {
+      const uid = typeof rawId === "string" ? rawId.trim() : "";
+      if (!uid || seen.has(uid)) continue;
+      seen.add(uid);
+      dedupedUserIds.push(uid);
+    }
+    if (dedupedUserIds.length === 0) {
+      throw new Error("发送加急消息失败：至少需要指定 1 位目标用户（open_id）。");
+    }
+    if (dedupedUserIds.length > 200) {
+      throw new Error("发送加急消息失败：单次加急目标用户数不能超过 200 人。");
+    }
+
+    const metaByType: Record<UrgentMessageType, { label: string; scope: string }> = {
+      app: { label: "应用内加急", scope: "im:message.urgent" },
+      sms: { label: "短信加急", scope: "im:message.urgent:sms" },
+      phone: { label: "电话加急", scope: "im:message.urgent:phone" },
+    };
+    const { label, scope } = metaByType[urgentType];
+
+    try {
+      const payload = {
+        path: { message_id: trimmedMessageId },
+        params: { user_id_type: "open_id" as const },
+        data: { user_id_list: dedupedUserIds },
+      };
+      const res =
+        urgentType === "sms"
+          ? await this.client.im.v1.message.urgentSms(payload)
+          : urgentType === "phone"
+            ? await this.client.im.v1.message.urgentPhone(payload)
+            : await this.client.im.v1.message.urgentApp(payload);
+      if (res?.code !== undefined && res.code !== 0) {
+        throw { response: { data: { code: res.code, msg: res.msg } } };
+      }
+      const invalidUserIds = Array.isArray(res?.data?.invalid_user_id_list)
+        ? res.data.invalid_user_id_list
+            .map((id) => (typeof id === "string" ? id.trim() : ""))
+            .filter(Boolean)
+        : [];
+      const invalidSet = new Set(invalidUserIds);
+      const notifiedUserIds = dedupedUserIds.filter((id) => !invalidSet.has(id));
+      if (notifiedUserIds.length === 0) {
+        throw new Error(
+          `发送${label}失败：所有目标用户均无效或不在该消息所属会话中（invalid_user_id_list: ${invalidUserIds.join(", ") || dedupedUserIds.join(", ")}）。`,
+        );
+      }
+      return {
+        urgentType,
+        notifiedUserIds,
+        invalidUserIds,
+      };
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith(`发送${label}失败：`)) {
+        throw error;
+      }
+      const code = (error as { response?: { data?: { code?: number } } })?.response?.data?.code;
+      const detail = formatFeishuApiError(error, [this.config.appSecret]);
+      if (code === 230001) {
+        throw new Error(
+          `发送${label}失败：请求参数无效（请确认 messageId 有效、消息未被撤回，且目标用户 open_id 在该消息所属会话内）。原始错误：${detail}`,
+        );
+      }
+      if (code === 230002) {
+        throw new Error(`发送${label}失败：机器人不在该消息所属群聊中，无法加急。原始错误：${detail}`);
+      }
+      if (code === 230012) {
+        throw new Error(
+          `发送${label}失败：飞书仅允许加急当前机器人自己发出的消息，不能直接加急他人发出的消息。原始错误：${detail}`,
+        );
+      }
+      if (code === 230020) {
+        throw new Error(`发送${label}失败：触发飞书接口频率限制，请稍后重试。原始错误：${detail}`);
+      }
+      if (code === 230023) {
+        throw new Error(
+          `发送${label}失败：目标用户的未读加急消息总数已达飞书上限（200 条），需对方先阅读部分加急消息后再试。原始错误：${detail}`,
+        );
+      }
+      if (code === 230024) {
+        throw new Error(
+          `发送${label}失败：企业剩余的${label}额度不足（可在飞书管理后台「费用中心 > 权益数据」查看）。原始错误：${detail}`,
+        );
+      }
+      if (code === 230027 || code === 99991672) {
+        throw new Error(
+          `发送${label}失败：飞书应用缺少${label}权限（${scope}），或群管理设置未允许机器人加急；请在飞书开放平台开通权限并重新发布版本后重试。原始错误：${detail}`,
+        );
+      }
+      if (code === 230050) {
+        throw new Error(
+          `发送${label}失败：消息不存在、已被撤回或对当前机器人不可见（${trimmedMessageId}）。原始错误：${detail}`,
+        );
+      }
+      throw new Error(`发送${label}失败：${detail}`);
     }
   }
 

@@ -20,6 +20,7 @@ export const WECHAT_CAPABILITIES: IMChannelCapabilities = {
   sharedChatMembers: false,
   richAttachments: false,
   recallMessage: false,
+  urgentMessage: false,
 };
 
 /**

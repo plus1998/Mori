@@ -1189,7 +1189,11 @@ export function MoriOperatorSetupWizard({
                     <code>im:chat:readonly</code>{moriOperatorUiText("（读取群列表）、")}
                     <code>contact:user.base:readonly</code>{moriOperatorUiText("（读取成员姓名，推荐）；如需读写云文档可追加")}{" "}
                     <code>docx:document:readonly</code> / <code>wiki:wiki:readonly</code> /{" "}
-                    <code>docx:document</code>。
+                    <code>docx:document</code>
+                    {moriOperatorUiText("；如需消息加急可追加")} <code>im:message.urgent</code>
+                    {moriOperatorUiText("（应用内加急，短信/电话加急另需")}{" "}
+                    <code>im:message.urgent:sms</code> / <code>im:message.urgent:phone</code>
+                    {moriOperatorUiText("）。")}
                   </li>
                   <li>
                     <strong>{moriOperatorUiText("配置事件与回调（长连接）：")}</strong>

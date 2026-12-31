@@ -91,6 +91,7 @@ function makeFeishuChannel(
       sharedChatMembers: true,
       richAttachments: true,
       recallMessage: true,
+      urgentMessage: true,
     },
     status: "connected",
     updatedAt: "2026-01-01T00:00:00.000Z",
