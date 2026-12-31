@@ -1,3 +1,4 @@
+import { redactErrorDetails, unwrapIpcErrorMessage } from "./user-facing-error";
 import {
   API_COMPAT_THEME,
   capabilitiesForProtocol,
@@ -220,18 +221,6 @@ export function referenceList(references: readonly string[], translate: (key: st
 }
 
 export function providerErrorText(cause: unknown, draftKey?: string): string {
-  let message = cause instanceof Error ? cause.message : String(cause);
-  if (draftKey?.trim()) message = message.replaceAll(draftKey.trim(), "••••");
-  return message
-    .replace(/^Error invoking remote method '[^']+':\s*/i, "")
-    .replace(/^Error:\s*/i, "")
-    .replace(/(https?|socks5h?):\/\/[^/\s]*@/gi, "$1://••••@")
-    .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/gi, "$1")
-    .replace(/(\b(?:bearer|basic)\s+)[^\s,;]+/gi, "$1••••")
-    .replace(
-      /((?:api[-_]?key|access[-_]?token|authorization|password)["']?\s*[:=]\s*["']?)[^\s,;"']+/gi,
-      "$1••••",
-    )
-    .replace(/\bsk-[A-Za-z0-9_-]{6,}/g, "••••")
-    .slice(0, 480);
+  const message = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";
+  return redactErrorDetails(unwrapIpcErrorMessage(message), draftKey ? [draftKey] : []).slice(0, 480);
 }

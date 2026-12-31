@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import type { AuxiliaryModelSelection } from "../shared/auxiliary-model";
 import {
   Check,
@@ -557,7 +558,7 @@ export function WorkspaceGitSection({
                               }}
                             />
                             {branchError ? (
-                              <p className="thread-info-workspace-git-branch-create-error">{branchError}</p>
+                              <p className="thread-info-workspace-git-branch-create-error"><UserFacingErrorText error={branchError} /></p>
                             ) : null}
                           </div>
                         </div>

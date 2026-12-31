@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import { useId, useState, type ReactNode } from "react";
 import { Copy, Eye, EyeOff, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -50,7 +51,7 @@ export function LoginAccountEditor({
           </div>
         </header>
         <div className="settings-modal-body openai-account-modal-body">
-          {error ? <div className="codex-account-sync-error" role="alert">{error}</div> : null}
+          {error ? <div className="codex-account-sync-error" role="alert"><UserFacingErrorText error={error} /></div> : null}
           <label className="mcp-field">
             <span className="mcp-field-label">{t("settings.openaiAccounts.name")}</span>
             <input className="mcp-field-input" type="text" value={name}

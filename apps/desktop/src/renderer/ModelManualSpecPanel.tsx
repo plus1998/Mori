@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { CustomCombobox } from "./components/CustomCombobox";
 import { Switch } from "./components/Switch";
 import { RotateCcw } from "lucide-react";
@@ -274,7 +275,7 @@ function EditorTokenField({
       {catalogHint || hint ? (
         <span className="candidate-editor-caption">{[catalogHint, hint].filter(Boolean).join(" · ")}</span>
       ) : null}
-      {invalid ? <span className="candidate-editor-error">{errorText}</span> : null}
+      {invalid ? <span className="candidate-editor-error"><UserFacingErrorText error={errorText} /></span> : null}
     </div>
   );
 }
@@ -322,7 +323,7 @@ function EditorPriceField({
           onChange={(event) => onChange(event.target.value)}
         />
       </div>
-      {invalid ? <span className="candidate-editor-error">{errorText}</span> : null}
+      {invalid ? <span className="candidate-editor-error"><UserFacingErrorText error={errorText} /></span> : null}
     </div>
   );
 }

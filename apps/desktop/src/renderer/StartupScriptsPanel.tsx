@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { FolderOpen, Pencil, Play, Plus, Square, Terminal, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
@@ -244,8 +245,8 @@ export function StartupScriptsPanel({ workspacePath }: { workspacePath: string }
         </button>
       </header>
 
-      {loadError ? <p className="startup-scripts-error" role="alert">{loadError}</p> : null}
-      {actionError ? <p className="startup-scripts-error" role="alert">{actionError}</p> : null}
+      {loadError ? <p className="startup-scripts-error" role="alert"><UserFacingErrorText error={loadError} /></p> : null}
+      {actionError ? <p className="startup-scripts-error" role="alert"><UserFacingErrorText error={actionError} /></p> : null}
 
       {editorOpen ? (
         <form className="startup-scripts-editor" onSubmit={(event) => void save(event)}>

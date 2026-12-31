@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { Clock3, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
@@ -50,7 +51,7 @@ export function MoriScheduledCards({
         <Clock3 strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.md} />
         {t("moriUi.moriScheduledCards.title")}
       </h3>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert"><UserFacingErrorText error={error} /></p>}
       {[...records.values()]
         .sort((a, b) => b.definition.createdAt.localeCompare(a.definition.createdAt))
         .slice(0, onOpenSession ? records.size : 8)
@@ -109,8 +110,8 @@ export function MoriScheduledCards({
                   ? " " + moriOperatorUiText("· {{v0}}", {v0: moriOperatorUiText({ sending: "正在发送", sent: "已发送", failed: "发送失败", unknown: "送达状态不确定" }[notification.status])})
                   : ""}
               </small>
-              {occurrence?.error && <p role="status">{occurrence.error}</p>}
-              {notification?.error && <p role="status">{notification.error}</p>}
+              {occurrence?.error && <p role="status"><UserFacingErrorText error={occurrence.error} /></p>}
+              {notification?.error && <p role="status"><UserFacingErrorText error={notification.error} /></p>}
               <div className="mori-schedule-actions">
                 {live && (
                   <SettingsButton

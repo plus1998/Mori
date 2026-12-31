@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ExternalLink, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -165,7 +166,7 @@ export function GeminiVideoAccount({
           />
         )}
       </SettingsGroup>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert"><UserFacingErrorText error={error} /></p>}
       {setup && (
         <CloakBrowserSetupDialog
           provider="antigravity"

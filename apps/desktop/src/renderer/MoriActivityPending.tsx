@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {i18n} from "./i18n";
 import { useCallback,useEffect,useLayoutEffect,useRef,useState } from "react";
 import { createPortal } from "react-dom";
@@ -305,7 +306,7 @@ function TopicPendingContent({assistantId,row,busy,onBusyChange}:{assistantId:st
           onClick={()=>void submit()}>{ui("确认")}</SettingsButton>
       </div>}
     </>:!error&&!notice?<p role="status">{ui("正在读取原事项…")}</p>:null}
-    {error&&<p role="alert" className="mori-pending-warning">{error}</p>}
+    {error&&<p role="alert" className="mori-pending-warning"><UserFacingErrorText error={error} /></p>}
     {notice&&<p role="status" className="mori-pending-notice">{notice}</p>}
   </>;
 }

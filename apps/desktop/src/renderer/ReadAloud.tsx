@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { i18n } from "./i18n";
 import {
   AlertCircle,
@@ -434,7 +435,7 @@ export function ThreadNotificationControls({
                     {error ? (
                       <div className="read-aloud-error" role="alert">
                         <AlertCircle size={15} aria-hidden />
-                        <p>{error}</p>
+                        <p><UserFacingErrorText error={error} /></p>
                       </div>
                     ) : null}
                   </>

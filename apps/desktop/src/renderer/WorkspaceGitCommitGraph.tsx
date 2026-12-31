@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ChevronDown, Maximize2 } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -233,7 +234,7 @@ export function WorkspaceGitCommitGraph({
       {embedded && !onExternalModalOpenChange && !onOpenExpandedModal ? (
         <div className="git-graph-compact-header-row">{expandButton}</div>
       ) : null}
-      {error ? <p className="thread-info-workspace-git-graph-error">{error}</p> : null}
+      {error ? <p className="thread-info-workspace-git-graph-error"><UserFacingErrorText error={error} /></p> : null}
       {commits.length === 0 && !loading && !error ? (
         <p className="thread-info-workspace-git-graph-empty">{t("workspaceGit.historyEmpty")}</p>
       ) : (

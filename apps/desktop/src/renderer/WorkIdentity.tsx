@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -151,7 +152,7 @@ export function NewWorkAssistant({ onClose, onCreated }: { onClose(): void; onCr
               <small>{moriOperatorUiText("昵称和头像用于 Mori 内部展示。创建后可配置模型、飞书机器人和项目权限。")}</small>
             </>
           )}
-          {error && <p role="alert">{error}</p>}
+          {error && <p role="alert"><UserFacingErrorText error={error} /></p>}
         </div>
         <footer>
           <SettingsButton type="button" variant="ghost" disabled={busy} onClick={onClose}>

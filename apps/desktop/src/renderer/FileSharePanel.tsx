@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {
   ArrowLeft,
   Check,
@@ -339,7 +340,7 @@ function Panel({ target, close }: { target: Target; close: () => void }) {
       {error && (
         <div role="alert">
           <CircleAlert size={15} />
-          {error}
+          <UserFacingErrorText error={error} />
         </div>
       )}
       {source ? (

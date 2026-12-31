@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { motion, useReducedMotion } from "framer-motion";
 import { ChevronLeft, ChevronRight, LoaderCircle, Maximize2, X, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -184,7 +185,7 @@ function GalleryCard({
           </button>
         ) : error ? (
           <div className="image-gallery-card-media image-gallery-card-media--error" role="alert">
-            {error}
+            <UserFacingErrorText error={error} />
           </div>
         ) : (
           <div className="image-gallery-card-media image-gallery-card-media--loading">

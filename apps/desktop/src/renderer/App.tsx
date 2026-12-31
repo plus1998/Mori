@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { MoriFirstRun } from "./MoriFirstRun";
 import { validateFirstRunRoute,type FirstRunRoute } from "./FirstRunModelChoice";
 import type { FirstRunState,FirstRunOutcome } from "../shared/first-run";
@@ -6421,7 +6422,7 @@ function App() {
     : undefined, [configuredGrokModelId, grokModels]);
   const grokModelHintIssue = composerUsesGrok && grokCatalog && configuredGrokModelId && !composerAcpSelectedModelId && !grokModelsLoading
     ? grokModelsError
-      ? t("settings.acpModel.loadError", { error: grokModelsError })
+      ? t("settings.acpModel.loadError", { error: formatUserFacingError(grokModelsError, { translate: t }) })
       : t("settings.acpModel.unavailableSelection", {
           model: formatAcpModelLabel(
             configuredGrokModelId,
@@ -10553,7 +10554,7 @@ function App() {
       showAppMessageError(
         error instanceof Error
           ? error.message
-          : t("thread.openProjectFolderFailed", { detail: String(error) }),
+          : t("thread.openProjectFolderFailed", { detail: formatUserFacingError(error, { translate: t }) }),
       );
     }
   }
@@ -15981,7 +15982,7 @@ function App() {
         disabled={disabled || isSavingSettings || (!canEditComposerModel && !composerModelReadOnly)}
         readOnly={isSavingSettings || !canEditComposerModel}
         loading={grokModelsLoading}
-        {...(grokModelsError ? { error: grokModelsError } : {})}
+        {...(grokModelsError ? { error: formatUserFacingError(grokModelsError, { translate: t }) } : {})}
         openRequest={modelPickerOpenRequest}
         accounts={grokApiKeys}
         accountReadOnly={Boolean(activeThread) ? !canSwitchActiveThreadHarness : isStarting}

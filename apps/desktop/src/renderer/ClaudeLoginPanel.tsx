@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useEffect, useState } from "react";
 import { ChevronDown, Eraser, Globe2, KeyRound, LifeBuoy, Loader2, LogIn, LogOut, MoreHorizontal, Pencil, Plus, Trash2, UserRound } from "lucide-react";
 import { AccountStatusPopover } from "./components/AccountStatusPopover";
@@ -159,7 +160,7 @@ export function ClaudeLoginPanel() {
         </div>
       </div>
       <p>{t("settings.claudeLogin.description")}</p>
-      {error && !editor && <div className="codex-account-sync-error" role="alert">{error}</div>}
+      {error && !editor && <div className="codex-account-sync-error" role="alert"><UserFacingErrorText error={error} /></div>}
       {editor && (
         <LoginAccountEditor
           editing={Boolean(editor.id)}

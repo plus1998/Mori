@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ChevronDown, Eraser, Globe2, KeyRound, Link2, Loader2, MoreHorizontal, Pencil, Plus, Power, RefreshCw, Search, Shield, Terminal, Trash2, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -333,7 +334,7 @@ export function GrokApiKeysPanel({
         <p className="codex-accounts-description">{t("settings.grokApiKeys.description")}</p>
       </div>
 
-      {error && !dialog ? <div className="codex-account-sync-error" role="alert">{error}</div> : null}
+      {error && !dialog ? <div className="codex-account-sync-error" role="alert"><UserFacingErrorText error={error} /></div> : null}
       {message ? <div className="openai-import-result" role="status">{message}</div> : null}
 
       <div className="codex-accounts-toolbar account-login-summary">
@@ -693,7 +694,7 @@ export function GrokApiKeysPanel({
                 </label>}
               </div>
             )}
-            {error ? <p className="settings-form-error grok-api-key-dialog-error" role="alert">{error}</p> : null}
+            {error ? <p className="settings-form-error grok-api-key-dialog-error" role="alert"><UserFacingErrorText error={error} /></p> : null}
             <footer className="settings-modal-footer">
               <button type="button" className="settings-modal-cancel" disabled={mutating} onClick={closeDialog}>{t("common.cancel")}</button>
               {dialog.type === "delete" ? (

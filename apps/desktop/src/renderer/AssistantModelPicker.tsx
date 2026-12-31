@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Bot } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -321,7 +323,7 @@ export function AssistantConversationModelPicker({
       )}
       {pending && <button type="button" className="mori-route-cancel" title={t("common.cancel")}
         aria-label={t("common.cancel")} onClick={() => { setDraftHarness(undefined); setDraftAcp(undefined); setFailure(""); }}>×</button>}
-      {failure && <span className="mori-route-error" role="alert" title={failure}>{failure}</span>}
+      {failure && <span className="mori-route-error" role="alert" title={failure ? formatUserFacingError(failure) : undefined}><UserFacingErrorText error={failure} /></span>}
     </div>
   );
 }

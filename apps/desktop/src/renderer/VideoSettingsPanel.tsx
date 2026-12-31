@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -139,7 +140,7 @@ export function VideoSettingsPanel({ onChange }: { onChange: () => void }) {
           </SettingsGroup>
         </>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert"><UserFacingErrorText error={error} /></p>}
     </SettingsPage>
   );
 }

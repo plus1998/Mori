@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { shortcutMatches } from "./keyboard-shortcuts";
 import {
   Check,
@@ -524,7 +525,7 @@ export function GitCommitDialog({
                             }}
                           />
                           {branchError ? (
-                            <p className="git-commit-branch-create-error">{branchError}</p>
+                            <p className="git-commit-branch-create-error"><UserFacingErrorText error={branchError} /></p>
                           ) : null}
                         </div>
                       ) : (
@@ -658,7 +659,7 @@ export function GitCommitDialog({
 
           {error ? (
             <p className="git-commit-popover-error" role="alert">
-              {error}
+              <UserFacingErrorText error={error} />
             </p>
           ) : null}
         </div>

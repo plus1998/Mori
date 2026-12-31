@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Check, Download, FolderOpen, LoaderCircle, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -80,7 +81,7 @@ export function BrowserDownloadsPanel({ browserId, files, onClose }: { browserId
                     <progress aria-label={t("browser.downloads.progress", { name: file.name })}
                       {...(file.totalBytes > 0 ? { max: file.totalBytes, value: Math.min(file.receivedBytes, file.totalBytes) } : {})} />
                   ) : null}
-                  {file.error ? <span className="browser-downloads-error">{file.error}</span> : null}
+                  {file.error ? <span className="browser-downloads-error"><UserFacingErrorText error={file.error} /></span> : null}
                 </div>
                 <div className="browser-downloads-actions">
                   {completed ? (
@@ -112,7 +113,7 @@ export function BrowserDownloadsPanel({ browserId, files, onClose }: { browserId
           })}
         </ul>
       )}
-      {error ? <p className="browser-downloads-error browser-downloads-action-error" role="alert">{error}</p> : null}
+      {error ? <p className="browser-downloads-error browser-downloads-action-error" role="alert"><UserFacingErrorText error={error} /></p> : null}
       <p className="browser-downloads-hint">{t("browser.downloads.temporary")}</p>
     </section>
   );

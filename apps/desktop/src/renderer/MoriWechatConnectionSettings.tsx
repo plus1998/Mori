@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useTranslation } from "react-i18next";
 import { QRCodeSVG } from "qrcode.react";
 import { MessageCircle } from "lucide-react";
@@ -87,12 +88,12 @@ export function MoriWechatConnectionSettings({snapshot,enabled,dirty,disabled,bi
                   </div>
                   {snapshot.wechat.error ? (
                     <p role="alert" className="mori-error">
-                      {snapshot.wechat.error}
+                      <UserFacingErrorText error={snapshot.wechat.error} />
                     </p>
                   ) : null}
                   {snapshot.wechat.feedbackError ? (
                     <p role="status" className="mori-muted">
-                      {snapshot.wechat.feedbackError}
+                      <UserFacingErrorText error={snapshot.wechat.feedbackError} />
                     </p>
                   ) : null}
                   <p className="mori-muted">{t("moriUi.moriAssistant.typingHint")}</p>

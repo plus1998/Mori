@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {
   ChevronRight,
   Clapperboard,
@@ -53,7 +54,7 @@ function VideoPreview({ artifact }: { artifact: ImageDisplayArtifact }) {
       revokeImageObjectUrl(url);
     };
   }, [artifact.id, t]);
-  if (error) return <p role="alert">{error}</p>;
+  if (error) return <p role="alert"><UserFacingErrorText error={error} /></p>;
   return src ? (
     <MediaArtifactPreview
       src={src}
@@ -428,7 +429,7 @@ export function VideoGenerationToolPanel({
       </form>
       {error && (
         <p className="generation-error" role="alert">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       )}
       <section className="generation-history">

@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { Check, ChevronDown, LoaderCircle, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
@@ -515,7 +516,7 @@ export function ComposerAcpModelTrigger({
           )}
           {error ? (
             <div className="composer-main-model-picker-error" role="alert">
-              {t("settings.acpModel.loadError", { error })}
+              {t("settings.acpModel.loadError", { error: formatUserFacingError(error, { translate: t }) })}
             </div>
           ) : null}
         </ComposerAbovePanel>

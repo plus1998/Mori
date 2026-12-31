@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { Play } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -161,13 +162,13 @@ export function MoriPetSettings({
       </label>
       {error ? (
         <p className="mori-error" role="alert">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
       {list?.errors.length ? (
         <p className="mori-error" role="alert">
           {t("moriUi.moriPetSettings.readErrors")}
-          {list.errors.join("；")}
+          <UserFacingErrorText error={list.errors.join("；")} />
         </p>
       ) : null}
       {pet ? (

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ArrowLeft, ArrowRight, ImagePlus, X } from "lucide-react";
 import { type DragEvent, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -233,7 +234,7 @@ export function VideoReferenceField({
       </div>
       {(error || images.length > limit) && (
         <p className="generation-error" role="alert">
-          {error || t("generation.imageLimit", { count: limit })}
+          <UserFacingErrorText error={error || t("generation.imageLimit", { count: limit })} />
         </p>
       )}
     </div>

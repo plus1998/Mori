@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Users } from "lucide-react";
 import { type RefObject, useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -68,7 +69,7 @@ export function ComposerAntigravityAgents({
           <div className="composer-agents-popover-header" tabIndex={-1} data-panel-autofocus><span>{label}</span></div>
           <div className="composer-agents-list">
             <div className="composer-agent-row">
-              <span role={error ? "alert" : "status"}>{error || t("composer.antigravityRolesLoading")}</span>
+              <span role={error ? "alert" : "status"}><UserFacingErrorText error={error || t("composer.antigravityRolesLoading")} /></span>
               {error ? <button type="button" className="agy-roster-button" onClick={onRefresh}>
                 {t("composer.antigravityRolesRetry")}
               </button> : null}

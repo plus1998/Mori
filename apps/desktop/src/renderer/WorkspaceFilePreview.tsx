@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { shortcutMatches } from "./keyboard-shortcuts";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -571,7 +573,7 @@ export function WorkspaceFilePreview({
       : saveStatus === "conflict"
         ? t("fileBrowser.saveConflict")
         : saveStatus === "error"
-          ? `${t("fileBrowser.saveFailed")}: ${saveError || t("fileBrowser.unknownError")}`
+          ? `${t("fileBrowser.saveFailed")}: ${saveError ? formatUserFacingError(saveError, { translate: t }) : t("fileBrowser.unknownError")}`
           : dirty
             ? t("fileBrowser.unsaved")
             : null;
@@ -670,7 +672,7 @@ export function WorkspaceFilePreview({
       ) : null}
       {pageError ? (
         <p role="alert" className="workspace-file-browser__error">
-          {pageError}
+          <UserFacingErrorText error={pageError} />
         </p>
       ) : null}
       {file.readOnly ? (

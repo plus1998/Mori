@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "../user-facing-error";
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import { Check, ChevronLeft, Clock3, Loader2, Pencil, Plus, Search, Trash2, X, Zap } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -356,12 +358,12 @@ export function AccountWakeBatchesPanel(props: Props) {
                     ))}
                   </CustomSelect>
                   <p>{t("wakeBatch.modelHint")}</p>
-                  {props.modelError ? <p role="alert">{props.modelError}</p> : null}
+                  {props.modelError ? <p role="alert"><UserFacingErrorText error={props.modelError} /></p> : null}
                 </div>
               ) : null}
               {error ? (
                 <div className="wake-error" role="alert">
-                  {error}
+                  <UserFacingErrorText error={error} />
                 </div>
               ) : null}
               <div className={`wake-layout ${draft || active ? "has-detail" : ""}`}>
@@ -653,7 +655,7 @@ export function AccountWakeBatchesPanel(props: Props) {
                               <strong>{item.name}</strong>
                               {item.error || item.quotaError ? (
                                 <small className="wake-item-error">
-                                  {item.error ?? t("wakeBatch.quotaWarning", { error: item.quotaError })}
+                                  {item.error ? formatUserFacingError(item.error, { translate: t }) : t("wakeBatch.quotaWarning", { error: formatUserFacingError(item.quotaError, { translate: t }) })}
                                 </small>
                               ) : (
                                 <small>{accountsById.get(item.accountId)?.subtitle ?? props.defaultSubtitle}</small>

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ChevronRight, Copy, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { type Dispatch, type ReactNode, type SetStateAction, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -389,7 +390,7 @@ function AgentTemplateEditorModal({
             </aside>
           </div>
 
-          {error && <p className="settings-form-error">{error}</p>}
+          {error && <p className="settings-form-error"><UserFacingErrorText error={error} /></p>}
         </div>
 
         <footer className="settings-modal-footer">

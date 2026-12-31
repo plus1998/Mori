@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import { i18n } from "../i18n";
 import { Laptop, Loader2, RefreshCw, Share2, Terminal } from "lucide-react";
 import { type ReactNode, useState } from "react";
@@ -112,7 +113,7 @@ export function SharedCodexAccountCard({
       ) : null}
       {error || source.error ? (
         <p className="codex-sharing-error" role="alert">
-          {error || source.error}
+          <UserFacingErrorText error={error || source.error} />
         </p>
       ) : null}
     </article>

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {i18n} from "./i18n";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
@@ -670,12 +671,12 @@ export const MoriOperatorFeishuSettings = forwardRef<
 
       {feishuChannel?.lastError ? (
         <p role="alert" className="mori-error">
-          {moriOperatorUiText("连接失败原因：")}{feishuChannel.lastError}
+          {moriOperatorUiText("连接失败原因：")}<UserFacingErrorText error={feishuChannel.lastError} />
         </p>
       ) : null}
       {error ? (
         <p role="alert" className="mori-error">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
       {notice ? (

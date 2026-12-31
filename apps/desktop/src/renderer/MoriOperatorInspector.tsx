@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useTranslation } from "react-i18next";
 import {i18n} from "./i18n";
 import { moriOperatorUiText } from "./mori-ui-copy";
@@ -970,7 +971,7 @@ export function MoriOperatorInspector({
       >
         {error ? (
           <p role="alert" className="mori-error" style={{ margin: 0 }}>
-            {error}
+            <UserFacingErrorText error={error} />
           </p>
         ) : (
           <>
@@ -1231,7 +1232,7 @@ export function MoriOperatorInspector({
 
       {error ? (
         <p role="alert" className="mori-error" style={{ margin: 0 }}>
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
       {appMessage ? (
@@ -1455,7 +1456,7 @@ export function MoriOperatorInspector({
                           <p className="mori-op-timeline-summary">{step.summary}</p>
                           {step.error ? (
                             <p className="mori-error" style={{ margin: 0 }}>
-                              {step.error}
+                              <UserFacingErrorText error={step.error} />
                             </p>
                           ) : null}
                           {Object.keys(step.detail).length > 0 ? (

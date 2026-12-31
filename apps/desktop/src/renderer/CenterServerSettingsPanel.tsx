@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Switch } from "./components/Switch";
 import {
   Check,
@@ -903,7 +904,7 @@ export function CenterServerSettingsPanel({
       </header>
 
       <div className="cs-section-panel" id="cs-section-panel-connection" hidden={sectionTab !== "connection"}>
-        {error ? <p className="cs-error">{error}</p> : null}
+        {error ? <p className="cs-error"><UserFacingErrorText error={error} /></p> : null}
 
         <div className="cs-channels">
           {typeof window !== "undefined" && window.eco?.tailscaleControl && (
@@ -1197,7 +1198,7 @@ export function CenterServerSettingsPanel({
                 </div>
               </div>
 
-              {bindingsError ? <p className="cs-error">{bindingsError}</p> : null}
+              {bindingsError ? <p className="cs-error"><UserFacingErrorText error={bindingsError} /></p> : null}
 
               {bindingsLoading && activeBindings.length === 0 ? (
                 <p className="cs-placeholder">{t("common.loading")}</p>
@@ -1320,7 +1321,7 @@ export function CenterServerSettingsPanel({
                     </div>
                   ) : (
                     <div className="cs-pairing cs-pairing--sheet">
-                      <p className="cs-pairing-note">{error ?? t("settings.center.connectionFailed")}</p>
+                      <p className="cs-pairing-note"><UserFacingErrorText error={error ?? t("settings.center.connectionFailed")} /></p>
                       <button
                         type="button"
                         className="cs-btn cs-btn--accent"
@@ -1560,7 +1561,7 @@ function ServerEditor({
         {serverReachable && !registered ? (
           <p className="cs-success">{t("settings.center.reachable")}</p>
         ) : null}
-        {error ? <p className="cs-error">{error}</p> : null}
+        {error ? <p className="cs-error"><UserFacingErrorText error={error} /></p> : null}
 
         <div className="cs-form-actions">
           <button
@@ -1713,7 +1714,7 @@ function AccountEditor({
         </label>
 
         {infoNotice ? <p className="cs-placeholder">{infoNotice}</p> : null}
-        {error ? <p className="cs-error">{error}</p> : null}
+        {error ? <p className="cs-error"><UserFacingErrorText error={error} /></p> : null}
 
         <button
           type="submit"

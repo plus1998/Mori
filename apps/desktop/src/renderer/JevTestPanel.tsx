@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useState } from "react";
 import { SettingsButton, SettingsTextarea } from "./components/SettingsControls";
 import { moriOperatorUiText as ui } from "./mori-ui-copy";
@@ -26,7 +27,7 @@ export function JevTestPanel({assistantId}:{assistantId?:string|undefined}) {
     <span>{ui("每行输入一条测试消息。仅调用已配置的轻分类服务，不会创建事项或向聊天发送消息。")}</span>
     <SettingsTextarea rows={2} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} />
   </label><SettingsButton type="button" onClick={()=>void run()} disabled={busy || !draft.trim()}>{ui(busy ? "测试中…" : "测试消息")}</SettingsButton>
-    {error && <p role="alert">{error}</p>}{rows.map(({input,result},i)=><p key={i} role="status">
+    {error && <p role="alert"><UserFacingErrorText error={error} /></p>}{rows.map(({input,result},i)=><p key={i} role="status">
       <strong>{input}</strong>{" · "}{result.status==="classified" ? (["related","urgent","correction","risk"] as const).map((k,index)=>
         ui(["相关","紧急","纠正","风险"][index]!)+" "+Math.round(result[k]*100)+"%").join(" · ") : ui("未进行判别")+"："+result.reason}
     </p>)}</section>;

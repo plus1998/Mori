@@ -1,3 +1,5 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
+import { redactErrorDetails, unwrapIpcErrorMessage } from "./user-facing-error";
 import { i18n } from "./i18n";
 import {
   AlertCircle,
@@ -27,9 +29,9 @@ function requireDeploymentApi() {
   return window.eco;
 }
 
-function deploymentErrorMessage(error: unknown): string {
+function deploymentErrorMessage(error: unknown, draftToken?: string): string {
   const message = error instanceof Error ? error.message : String(error);
-  return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
+  return redactErrorDetails(unwrapIpcErrorMessage(message), draftToken ? [draftToken] : []);
 }
 
 type DeploymentActivity = "authorize" | "check" | "deploy" | "connect" | "forget";
@@ -48,7 +50,7 @@ function DeploymentError({ title, message }: { title: string; message: string | 
       <AlertCircle size={16} aria-hidden />
       <div>
         <strong>{title}</strong>
-        {message ? <p>{message}</p> : null}
+        {message ? <p><UserFacingErrorText error={message} /></p> : null}
       </div>
     </div>
   );
@@ -131,7 +133,7 @@ export function SupabaseDeploymentPanel({
         const next = await operation();
         if (mounted.current) setSnapshot(next);
       } catch (caught) {
-        if (mounted.current) setError({ message: deploymentErrorMessage(caught), activity: nextActivity });
+        if (mounted.current) setError({ message: deploymentErrorMessage(caught, token), activity: nextActivity });
       } finally {
         if (mounted.current) setActivity(null);
       }

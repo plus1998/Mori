@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {
   Check,
   ChevronLeft,
@@ -317,7 +318,7 @@ export function ImageLightbox({
               {error ? (
                 <div className="lightbox-gallery-message" role="alert">
                   <TriangleAlert size={22} aria-hidden />
-                  <span>{error}</span>
+                  <span><UserFacingErrorText error={error} /></span>
                 </div>
               ) : loading ? (
                 <div className="lightbox-gallery-message" role="status">

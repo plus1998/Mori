@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ChevronDown, ChevronRight, ExternalLink, FolderOpen, RotateCcw, X } from "lucide-react";
 import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -532,7 +533,7 @@ export function WorkspaceFileViewer({
           </div>
           {contextMenuError ? (
             <div className="workspace-file-viewer__context-error" role="alert">
-              <span>{contextMenuError}</span>
+              <span><UserFacingErrorText error={contextMenuError} /></span>
               <button
                 type="button"
                 aria-label={t("common.close")}
@@ -546,7 +547,7 @@ export function WorkspaceFileViewer({
             {directoryError ? (
               <div className="workspace-file-viewer__navigator-error" role="status">
                 <span>
-                  {t("fileBrowser.directoryLoadFailed")}: {directoryError}
+                  {t("fileBrowser.directoryLoadFailed")}: <UserFacingErrorText error={directoryError} />
                 </span>
                 <button
                   type="button"
@@ -580,7 +581,7 @@ export function WorkspaceFileViewer({
       ) : null}
       {!navigatorRoot && contextMenuError ? (
         <div className="workspace-file-viewer__context-error" role="alert">
-          <span>{contextMenuError}</span>
+          <span><UserFacingErrorText error={contextMenuError} /></span>
           <button
             type="button"
             aria-label={t("common.close")}
@@ -613,7 +614,7 @@ export function WorkspaceFileViewer({
         ) : status === "error" ? (
           <div className="workspace-file-browser__error">
             <p>
-              {t("fileViewer.openFailed")}: {errorMessage || t("fileBrowser.unknownError")}
+              {t("fileViewer.openFailed")}: <UserFacingErrorText error={errorMessage || t("fileBrowser.unknownError")} />
             </p>
             <button type="button" onClick={retry} disabled={!activeTarget}>
               <RotateCcw size={13} aria-hidden="true" />
@@ -622,7 +623,7 @@ export function WorkspaceFileViewer({
           </div>
         ) : directoryPath ? (
           <div className="workspace-file-viewer__directory" aria-label={t("fileViewer.fileList", { name: basename(directoryPath) })}>
-            {directoryError ? <p role="status">{directoryError}</p> : null}
+            {directoryError ? <p role="status"><UserFacingErrorText error={directoryError} /></p> : null}
             {entriesByDirectory[directoryPath]?.length === 0 ? (
               <div className="workspace-file-viewer__navigator-message">{t("fileViewer.emptyDirectory")}</div>
             ) : (

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Archive,
@@ -782,7 +783,7 @@ export function StorageSettingsPanel() {
               {...(prefersReducedMotion ? {} : { exit: { opacity: 0 } })}
               transition={springSettle}
             >
-              {errorMessage}
+              <UserFacingErrorText error={errorMessage} />
             </motion.p>
           ) : null}
         </AnimatePresence>

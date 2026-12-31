@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Clock3, Pause, Pencil, Play, Send, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -47,7 +48,7 @@ export function ScheduledMessagesCardBody({ messages, occurrences, onEdit, onRef
         {time && <time dateTime={time}>{new Date(time).toLocaleString(i18n.language)}</time>}
         {message.trigger.type !== "at" && <small title={message.trigger.type === "cron" ? `${message.trigger.expression} · ${message.trigger.timezone}` : undefined}>{message.trigger.type === "cron" ? scheduleCronLabel(message.trigger, i18n.language) : labelInterval(message.trigger.everySeconds)}</small>}
         {message.prompt !== message.name && <p className="workspace-scheduled-message-content" title={message.prompt}>{message.prompt}</p>}
-        {message.error && <p className="workspace-scheduled-message-error">{message.error}</p>}
+        {message.error && <p className="workspace-scheduled-message-error"><UserFacingErrorText error={message.error} /></p>}
         <div className="workspace-scheduled-message-actions">
           <button type="button" disabled={busy} onClick={() => onEdit?.(message)} aria-label={t("scheduling.editNamed", { name: message.name })} title={t("scheduling.edit")}><Pencil size={13}/></button>
           <button type="button" disabled={busy} onClick={() => toggleEnabled(message)} aria-label={t(message.enabled ? "scheduling.pauseNamed" : "scheduling.resumeNamed", { name: message.name })} title={t(message.enabled ? "scheduling.pause" : "scheduling.resume")}>{message.enabled ? <Pause size={13}/> : <Play size={13}/>}</button>

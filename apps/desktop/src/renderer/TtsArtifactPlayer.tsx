@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { normalizeStoredMoriMcpName } from "@eco/shared";
 import { ArrowUpRight, LoaderCircle, Pause, Play } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
@@ -232,13 +233,13 @@ export function TtsArtifactPlayer({
 
   const providerError = artifact.errorMessage ? (
     <p role="alert" className="browser-settings-error">
-      {artifact.errorCode}: {artifact.errorMessage}
+      <UserFacingErrorText error={artifact.errorMessage || artifact.errorCode} />
     </p>
   ) : null;
   // Load / playback problems must stay visible on the collapsed bar, unlike generation detail.
   const localError = error ? (
     <p role="alert" className="browser-settings-error">
-      {error}
+      <UserFacingErrorText error={error} />
     </p>
   ) : null;
 

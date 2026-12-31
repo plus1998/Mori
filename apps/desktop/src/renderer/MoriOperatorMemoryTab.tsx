@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useTranslation } from "react-i18next";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
@@ -488,7 +489,7 @@ export function MoriOperatorMemoryTab({
       ) : null}
 
       {error ? (
-        <p role="alert" className="mori-error" style={{ margin: 0 }}>{error}</p>
+        <p role="alert" className="mori-error" style={{ margin: 0 }}><UserFacingErrorText error={error} /></p>
       ) : null}
       {notice ? (
         <p role="status" style={{ margin: 0, color: "#16a34a", fontSize: 12 }}>{notice}</p>
@@ -954,7 +955,7 @@ function Mem0Panel({ assistantId, snapshot, onReload }: {
           </SettingsButton>
         </div>
       </>}
-      {(error || mem0.error) && <span role="alert" className="mori-error">{error || mem0.error}</span>}
+      {(error || mem0.error) && <span role="alert" className="mori-error"><UserFacingErrorText error={error || mem0.error} /></span>}
     </div>
   );
 }

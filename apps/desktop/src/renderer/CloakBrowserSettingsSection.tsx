@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {
   CheckCircle2,
   Download,
@@ -404,7 +405,7 @@ export function CloakBrowserSettingsSection({ focusNonce = 0 }: CloakBrowserSett
 
       {error ? (
         <p className="browser-settings-error cloakbrowser-action-error" role="alert">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
 

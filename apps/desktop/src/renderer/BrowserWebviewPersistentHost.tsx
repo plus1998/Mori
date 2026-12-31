@@ -1,3 +1,5 @@
+import { formatUserFacingError, redactErrorDetails } from "./user-facing-error";
+import "./user-error-details.css";
 import { i18n } from "./i18n";
 import { type CSSProperties, useCallback, useEffect, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
@@ -165,7 +167,8 @@ export function BrowserWebviewPersistentHost({ browserId }: BrowserWebviewPersis
                     <li>{t("browser.loadErrorProxy")}</li>
                   </ul>
                 </div>
-                <div className="browser-page-status-code">{loadError.description}</div>
+                <div className="browser-page-status-code">{formatUserFacingError(loadError.description, { translate: t })}</div>
+                <details className="user-error-details"><summary>{t("userError.details")}</summary><pre>{redactErrorDetails(loadError.description).slice(0, 1800)}</pre></details>
                 <button
                   type="button"
                   className="browser-page-status-retry"

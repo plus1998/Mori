@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { QuotaRefreshedAt } from "./QuotaRefreshedAt";
 import { isSharedCodexAccountId } from "../shared/codex-account-sharing";
 import { CodexResetCreditExpiry } from "./CodexResetCreditExpiry";
@@ -182,7 +184,7 @@ export function CodexQuotaReminderCard({
       {hasUnrefreshedCodexQuotaReset(snapshot.quota) ? <p>{t("settings.openaiAccounts.quotaResetDue")}</p> : null}
       {error ? (
         <p className="codex-quota-reminder-error" role="alert">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
       {!shared && availableCount !== undefined ? (
@@ -191,7 +193,7 @@ export function CodexQuotaReminderCard({
         </p>
       ) : null}
       {resetCredits ? <CodexResetCreditExpiry {...resetCredits} /> : null}
-      {resetCreditsError ? <p className="codex-quota-reminder-error" role="alert">{resetCreditsError}</p> : null}
+      {resetCreditsError ? <p className="codex-quota-reminder-error" role="alert"><UserFacingErrorText error={resetCreditsError} /></p> : null}
       <div className="codex-quota-reminder-actions">
         {onRefresh ? (
           <button type="button" onClick={onRefresh} disabled={busy || refreshing} aria-busy={refreshing}>
@@ -419,7 +421,7 @@ export function CodexQuotaReminder(props: {
                 {error ? (
                   <div className="codex-quota-refresh-error" role="alert">
                     <span>
-                      {t("codexQuota.refreshFailed")}：{error}
+                      {t("codexQuota.refreshFailed")}：<UserFacingErrorText error={error} />
                     </span>
                     <button type="button" onClick={() => void refreshQuota()} disabled={refreshing} aria-busy={refreshing}>
                       {refreshing ? <LoaderCircle size={12} className="mcp-spin" aria-hidden="true" /> : null}
@@ -446,7 +448,7 @@ export function CodexQuotaReminder(props: {
     return error && recentlyUsed ? (
       <div className="codex-quota-refresh-error" role="status">
         <span>{t("codexQuota.refreshFailed")}</span>
-        <button type="button" title={error} onClick={() => void refreshQuota()} disabled={refreshing} aria-busy={refreshing}>
+        <button type="button" title={error ? formatUserFacingError(error) : undefined} onClick={() => void refreshQuota()} disabled={refreshing} aria-busy={refreshing}>
           {refreshing ? <LoaderCircle size={12} className="mcp-spin" aria-hidden="true" /> : null}
           {t(refreshing ? "settings.openaiAccounts.refreshing" : "common.retry")}
         </button>

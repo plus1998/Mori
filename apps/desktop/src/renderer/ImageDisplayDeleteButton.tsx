@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { LoaderCircle, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -40,7 +41,7 @@ export function ImageDisplayDeleteButton({
       >
         {busy ? <LoaderCircle size={15} aria-hidden /> : <Trash2 size={15} aria-hidden />}
       </button>
-      {error ? <span className="image-artifact-error" role="alert">{error}</span> : null}
+      {error ? <span className="image-artifact-error" role="alert"><UserFacingErrorText error={error} /></span> : null}
     </span>
   );
 }

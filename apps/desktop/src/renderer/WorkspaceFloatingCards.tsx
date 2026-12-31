@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { readAgyChildActivitySessionId } from "@eco/shared";
 import { ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES } from "../shared/antigravity-agents";
 import { AntigravityBuiltinAgentReference } from "./AntigravityAgentsRosterCardBody";
@@ -1047,7 +1049,7 @@ export function WorkspaceFloatingCards({
           >
             {codexBackgroundTerminalError ? (
               <p className="workspace-agent-bash-error" role="alert">
-                {t("app.running.loadFailed", { detail: codexBackgroundTerminalError })}
+                {t("app.running.loadFailed", { detail: formatUserFacingError(codexBackgroundTerminalError, { translate: t }) })}
               </p>
             ) : null}
             <CodexBackgroundTerminalsCardBody
@@ -1077,7 +1079,7 @@ export function WorkspaceFloatingCards({
           >
             {claudeBackgroundTaskError ? (
               <p className="workspace-agent-bash-error" role="alert">
-                {t("app.running.loadFailed", { detail: claudeBackgroundTaskError })}
+                {t("app.running.loadFailed", { detail: formatUserFacingError(claudeBackgroundTaskError, { translate: t }) })}
               </p>
             ) : null}
             <AgentBashTasksCardBody
@@ -1106,7 +1108,7 @@ export function WorkspaceFloatingCards({
           >
             {piBashTaskError ? (
               <p className="workspace-agent-bash-error" role="alert">
-                {t("app.running.loadFailed", { detail: piBashTaskError })}
+                {t("app.running.loadFailed", { detail: formatUserFacingError(piBashTaskError, { translate: t }) })}
               </p>
             ) : null}
             <AgentBashTasksCardBody
@@ -1138,7 +1140,7 @@ export function WorkspaceFloatingCards({
           >
             {schedulingError && (
               <p className="workspace-scheduled-message-error" role="alert">
-                {schedulingError}
+                <UserFacingErrorText error={schedulingError} />
               </p>
             )}
             <ScheduledMessagesCardBody

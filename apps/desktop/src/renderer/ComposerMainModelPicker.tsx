@@ -1,3 +1,5 @@
+import "./user-error-details.css";
+import { getUserFacingError, formatUserFacingError } from "./user-facing-error";
 import { formatModelDisplayName } from "../shared/model-id";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
 import { withCodexLoginAccount } from "../shared/codex-auth-thread";
@@ -465,7 +467,11 @@ export function ComposerMainModelPicker({
   const bindingError = model?.providerId === "eco-coding-chatgpt" && !model.accountId ? t("composer.route.selectAccount")
     : model?.providerId === "eco-coding-chatgpt" && oauthAccountsLoaded && !selectedAccount ? t("composer.mainPicker.accountRemoved")
     : model?.providerId === "eco-coding-chatgpt" && selectedAccount?.available === false ? t("settings.chatgptAccounts.statusTemporarilyUnavailable") : undefined;
-  const displayError = [bindingError, error, ...Object.values(loadErrors)].filter(Boolean).join("；");
+  const displayedErrors = [bindingError, error, ...Object.values(loadErrors)]
+    .filter((value): value is string => Boolean(value))
+    .map(value => getUserFacingError(value, { translate: t }));
+  const displayError = [...new Set(displayedErrors.map(value => value.message))].join(" · ");
+  const errorDetails = [...new Set(displayedErrors.flatMap(value => value.detail ? [value.detail] : []))].join("\n");
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const accountQueryMatches = Boolean(normalizedQuery && accounts.some((account) => account.name.toLocaleLowerCase().includes(normalizedQuery)));
   const visibleModels = availableModels.filter((entry) =>
@@ -673,13 +679,13 @@ export function ComposerMainModelPicker({
   // middle-ellipsis would otherwise give it two sets of truncation marks.
   const roleModelName = purpose === "subagent" && compactLabel && model ? formatModelDisplayName(model.modelId) : undefined;
   const hoverDetails = [providerName, accountName, roleModelName && model?.modelId, speedLabel, persistentLabel,
-    invalid ? invalidLabel : bindingError].filter(Boolean).join(" · ");
+    invalid && invalidLabel ? formatUserFacingError(invalidLabel, { translate: t }) : bindingError].filter(Boolean).join(" · ");
   const trigger = (
     <button ref={triggerRef} type="button"
       className={`composer-model-trigger${open ? " is-active" : ""}${model ? "" : " is-empty"}${invalid ? " is-invalid" : ""}`}
-      aria-label={`${selectionLabel}：${model?.modelId ?? emptyLabel ?? t("composer.route.notConfigured")}${persistentLabel ? ` · ${persistentLabel}` : ""}${invalid && invalidLabel ? ` — ${invalidLabel}` : ""}`}
+      aria-label={`${selectionLabel}：${model?.modelId ?? emptyLabel ?? t("composer.route.notConfigured")}${persistentLabel ? ` · ${persistentLabel}` : ""}${invalid && invalidLabel ? ` — ${formatUserFacingError(invalidLabel, { translate: t })}` : ""}`}
       aria-invalid={invalid || Boolean(bindingError) || undefined}
-      title={invalid ? invalidLabel : bindingError}
+      title={invalid && invalidLabel ? formatUserFacingError(invalidLabel, { translate: t }) : bindingError}
       aria-haspopup="dialog" aria-expanded={open} disabled={disabled}
       onClick={() => setOpen((current) => !current)}>
       {model ? <span className="composer-model-picker-selection">
@@ -836,7 +842,7 @@ export function ComposerMainModelPicker({
                 ultrafast: speedTier === "ultrafast",
                 disabled: readOnly || nextSpeed === speedTier,
                 label: `${t("composer.mainPicker.speed")}: ${speedName(speedTier)}`,
-                hint: ultrafastForAccount?.error ?? (nextSpeed === speedTier
+                hint: ultrafastForAccount?.error ? formatUserFacingError(ultrafastForAccount.error, { translate: t }) : (nextSpeed === speedTier
                   ? t("composer.mainPicker.fastUnavailable")
                   : `${speedName(speedTier)} → ${speedName(nextSpeed)} · ${t("composer.mainPicker.fastHint")}`),
                 onChange: () => {
@@ -854,7 +860,7 @@ export function ComposerMainModelPicker({
                     ? { statusLabel: t("composer.mainPicker.noThinkingEfforts") } : {})}
               onCommit={chooseEffort} />
             {source === "login" && unavailableSpeed ? <p className="composer-main-model-picker-hint" role="status">
-              {ultrafastForAccount.error ?? t("composer.mainPicker.ultrafastUnavailable")}
+              {ultrafastForAccount.error ? formatUserFacingError(ultrafastForAccount.error, { translate: t }) : t("composer.mainPicker.ultrafastUnavailable")}
             </p> : null}
             {activeModel?.unsupportedCatalogEfforts?.length ? <p className="composer-main-model-picker-hint">
               {t("composer.mainPicker.unsupportedCatalogEfforts", { efforts: activeModel.unsupportedCatalogEfforts.join(", ") })}
@@ -867,7 +873,10 @@ export function ComposerMainModelPicker({
         onClick={() => { setOpen(false); onAddProvider(); }}>
         {t("composer.model.addProvider")}
       </button> : null}
-      {displayError ? <div className="composer-main-model-picker-error" role="alert">{displayError}</div> : null}
+      {displayError ? <div className="composer-main-model-picker-error" role="alert">
+        {displayError}
+        {errorDetails ? <details className="user-error-details"><summary>{t("userError.details")}</summary><pre>{errorDetails}</pre></details> : null}
+      </div> : null}
     </ComposerAbovePanel> : null}
   </span>;
 }

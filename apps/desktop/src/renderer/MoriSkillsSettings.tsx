@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { FolderOpen, Globe, RefreshCw, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -208,7 +209,7 @@ export function MoriSkillsSettings({
     >
       {error ? (
         <p className="mori-error" role="alert">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
 

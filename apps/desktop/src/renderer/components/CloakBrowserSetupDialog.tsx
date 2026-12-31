@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import { CheckCircle2, KeyRound, Loader2, Settings2, ShieldAlert } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -293,7 +294,7 @@ export function CloakBrowserSetupDialog({
 
         {error ? (
           <div className="codex-account-sync-error" role="alert">
-            {error}
+            <UserFacingErrorText error={error} />
           </div>
         ) : null}
       </div>

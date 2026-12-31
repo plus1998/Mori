@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Check, ImagePlus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -279,7 +280,7 @@ export function MoriAvatarSettings({
       </div>
       {selectedPet && list && selectedPet.petKey !== "builtin:mori" && !list.pets.some(pet => pet.key === selectedPet.petKey) ?
         <p className="mori-error" role="alert">{t("moriAvatar.unavailable")}</p> : null}
-      {error || list?.errors.length ? <p className="mori-error" role="alert">{[error, ...(list?.errors ?? [])].filter(Boolean).join("；")}</p> : null}
+      {error || list?.errors.length ? <p className="mori-error" role="alert"><UserFacingErrorText error={[error, ...(list?.errors ?? [])].filter(Boolean).join("；")} /></p> : null}
     </div>
   );
 }

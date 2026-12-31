@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { createContext, useContext, useState } from "react";
 import type { KnowledgeCitation } from "../shared/im-operator";
@@ -58,7 +59,7 @@ export function MoriKnowledgeCitations({ text, messageId }: { text: string; mess
       ))}
       {current &&
         (error ? (
-          <div role="alert">{error}</div>
+          <div role="alert"><UserFacingErrorText error={error} /></div>
         ) : source ? (
           <div
             style={{

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { X } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -476,7 +477,7 @@ export const CandidateModelEditor = forwardRef<CandidateModelEditorHandle, Candi
           </>}
         </div>
 
-        {error && <div className="provider-form-error candidate-editor-save-error" role="alert">{error}</div>}
+        {error && <div className="provider-form-error candidate-editor-save-error" role="alert"><UserFacingErrorText error={error} /></div>}
         <footer className="candidate-editor-footer">
           <span className="candidate-editor-hint">{t("modelSpec.shortcutHint")}</span>
           <div className="candidate-editor-actions">

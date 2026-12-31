@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {
   cloneRecommendedAccountPolicy,
   DEFAULT_RECOMMENDED_ACCOUNT_POLICY,
@@ -212,7 +213,7 @@ export function MoriOperatorProjectsTab({
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       {error ? (
         <p role="alert" className="mori-error" style={{ margin: 0 }}>
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
       {appMessage ? (

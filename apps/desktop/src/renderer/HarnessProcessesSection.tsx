@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ChevronRight, Cpu, Globe2, Loader2, MessageSquare, Power, UserRound } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -219,12 +221,12 @@ export function HarnessProcessesSection({
         </summary>
         {error ? (
           <p className="running-resources-error" role="alert">
-            {t("app.running.loadFailed", { detail: error })}
+            {t("app.running.loadFailed", { detail: formatUserFacingError(error, { translate: t }) })}
           </p>
         ) : null}
         {stopError ? (
           <p className="running-resources-error" role="alert">
-            {stopError}
+            <UserFacingErrorText error={stopError} />
           </p>
         ) : null}
         {loading ? (

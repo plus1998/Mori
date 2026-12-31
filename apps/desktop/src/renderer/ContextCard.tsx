@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { CONTEXT_SEGMENT_LABELS, contextSegmentDisplayLabel } from "@eco/runtime/context-breakdown";
 import { formatTokenCount } from "@eco/runtime/usage";
 import { Gauge, X } from "lucide-react";
@@ -377,7 +378,7 @@ export function ContextCard({
             </button>
           ) : null}
         </div>
-        <p className="context-card-error-message">{context.error}</p>
+        <p className="context-card-error-message"><UserFacingErrorText error={context.error} /></p>
       </div>
     );
   }

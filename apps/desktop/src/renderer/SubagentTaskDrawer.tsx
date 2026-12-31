@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { VideoGenerationToolPanel } from "./VideoGenerationToolPanel";
 import { readSubagentModelBadge } from "./subagent-observed-model";
 import { ImageGenerationArtifactDetail } from "./ImageGenerationArtifactDetail";
@@ -887,7 +888,7 @@ export function ImageDisplayArtifactDetail({
         </span>
         {onDelete ? <ImageDisplayDeleteButton artifactId={artifact.id} title={title} onDelete={onDelete} /> : null}
       </header>
-      {loadError ? <p className="image-artifact-error" role="alert">{loadError}</p> : null}
+      {loadError ? <p className="image-artifact-error" role="alert"><UserFacingErrorText error={loadError} /></p> : null}
       {!src && !loadError ? (
         <div className="media-workspace-state" role="status">
           <LoaderCircle size={24} className="media-workspace-spinner" />

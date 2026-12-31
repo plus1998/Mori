@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import type { PlanDelegationAgentOption } from "@eco/runtime/forced-plan-delegation";
 import {
   ArrowLeft,
@@ -225,7 +226,7 @@ export function PlanApprovalPanel({
       {failureMessage ? (
         <div className="plan-approval-error" role="alert">
           <strong>{t("approval.plan.lastFailed")}</strong>
-          <p>{failureMessage}</p>
+          <p><UserFacingErrorText error={failureMessage} /></p>
         </div>
       ) : null}
       {onNavigateExecution ? (

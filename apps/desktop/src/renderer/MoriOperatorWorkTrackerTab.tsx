@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   BellRing,
@@ -571,7 +572,7 @@ export function MoriOperatorWorkTrackerTab({
       </div>
 
       {error ? (
-        <p role="alert" className="mori-error" style={{ margin: 0 }}>{error}</p>
+        <p role="alert" className="mori-error" style={{ margin: 0 }}><UserFacingErrorText error={error} /></p>
       ) : null}
       {notice ? (
         <p role="status" style={{ margin: 0, color: "#16a34a", fontSize: 12 }}>{notice}</p>

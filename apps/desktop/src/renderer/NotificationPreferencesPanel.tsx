@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { SettingsButton } from "./components/SettingsControls";
 import { CustomSelect } from "./components/CustomSelect";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
@@ -89,7 +90,7 @@ function MoriTraySetting() {
       description={
         <>
           {moriTrayText(i18n.language, "traySettingHint")}
-          {error && <div role="alert" className="mori-error">{error}</div>}
+          {error && <div role="alert" className="mori-error"><UserFacingErrorText error={error} /></div>}
         </>
       }
       control={(props) => (

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ChevronLeft, ChevronRight, Download, FolderOpen } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -329,18 +330,18 @@ export function ImageGenerationArtifactDetail({
       </section>
       {artifact.errorMessage ? (
         <section className="image-artifact-error">
-          <h3>{artifact.errorCode ?? t("task.image.error")}</h3>
-          <p>{artifact.errorMessage}</p>
+          <h3>{t("task.image.error")}</h3>
+          <p><UserFacingErrorText error={artifact.errorMessage} /></p>
         </section>
       ) : null}
       {loadError ? (
         <p className="image-artifact-error" role="alert">
-          {loadError}
+          <UserFacingErrorText error={loadError} />
         </p>
       ) : null}
       {revealError ? (
         <p className="image-artifact-error" role="alert">
-          {revealError}
+          <UserFacingErrorText error={revealError} />
         </p>
       ) : null}
       {images.length > 0 ? (
@@ -360,7 +361,7 @@ export function ImageGenerationArtifactDetail({
                   </button>
                 ) : (
                   <p className="image-artifact-error" role="status">
-                    {imageErrors[index]}
+                    <UserFacingErrorText error={imageErrors[index]} />
                   </p>
                 )}
                 <figcaption className="image-artifact-caption">

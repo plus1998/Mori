@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Ban, Contrast, LockKeyholeOpen, Power, PowerOff, RotateCcw, Sun, SunDim } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -180,7 +181,7 @@ export function DisplayControlsView({
       ) : null}
       {error || state?.error || state?.brightnessError ? (
         <p className="running-resources-error" role="alert">
-          {error || state?.error || state?.brightnessError}
+          <UserFacingErrorText error={error || state?.error || state?.brightnessError} />
         </p>
       ) : null}
     </section>

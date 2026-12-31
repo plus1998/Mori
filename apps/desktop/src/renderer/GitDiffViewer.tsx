@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { File } from "gitdiff-parser";
 import { memo, type RefObject, useEffect, useMemo, useRef, useState } from "react";
@@ -129,7 +130,7 @@ const DiffLinesView = memo(function DiffLinesView({
     <>
       {highlightError ? (
         <p className="workspace-diff-drawer-error-banner" role="alert">
-          {t("workspace.diff.highlightFailed", { message: highlightError })}
+          {t("workspace.diff.highlightFailed", { message: formatUserFacingError(highlightError, { translate: t }) })}
         </p>
       ) : null}
       <div

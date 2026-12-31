@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { AccountUsageHistoryButton } from "./components/AccountUsageHistoryDialog";
 import { CustomSelect } from "./components/CustomSelect";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -339,7 +341,7 @@ export function ChatGPTSubscriptionAccountsPanel({
       </div>
 
       {message ? <p className="chatgpt-notice" role="status">{message}</p> : null}
-      {accountsError ? <p className="chatgpt-notice is-error" role="alert">{accountsError}</p> : null}
+      {accountsError ? <p className="chatgpt-notice is-error" role="alert"><UserFacingErrorText error={accountsError} /></p> : null}
       {accounts.length === 0 ? (
         <div className="chatgpt-empty-state">
           <UserRound size={24} />
@@ -403,9 +405,9 @@ export function ChatGPTSubscriptionAccountsPanel({
                 <label className="mcp-field"><span className="mcp-field-label">{t("settings.chatgptAccounts.testModel")}</span><CustomSelect className="mcp-field-input" value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); setTestResult(undefined); }} disabled={busy || modelsLoading || !models.length} autoFocus><option value="">{modelsLoading ? t("settings.chatgptAccounts.fetchingModels") : t("settings.chatgptAccounts.chooseModel")}</option>{models.map((model) => <option key={model.id} value={model.id}>{model.displayName || model.id}</option>)}</CustomSelect></label>
                 <button type="button" className="chatgpt-inline-link chatgpt-test-refresh-link" disabled={busy || modelsLoading} onClick={() => void loadAccountModels(testDialog.accountId, true)}><RefreshCw size={13} />{t("settings.chatgptAccounts.refetchModels")}</button>
               </div>
-              {modelsError ? <p className="chatgpt-notice is-error" role="alert">{modelsError}</p> : null}
+              {modelsError ? <p className="chatgpt-notice is-error" role="alert"><UserFacingErrorText error={modelsError} /></p> : null}
               {testDialog.status === "not_eligible" ? <p className="chatgpt-notice">{t("settings.chatgptAccounts.notEligibleTestNotice")}</p> : null}
-              {testResult ? <p className={`chatgpt-notice ${testResult.success ? "is-success" : "is-error"}`} role="status">{testResult.message}</p> : null}
+              {testResult ? <p className={`chatgpt-notice ${testResult.success ? "is-success" : "is-error"}`} role="status">{testResult.success ? testResult.message : formatUserFacingError(testResult.message, { translate: t })}</p> : null}
             </div>
             <footer className="settings-modal-footer"><button type="button" className="settings-modal-cancel" disabled={busy} onClick={() => setTestDialog(undefined)}>{t("common.close")}</button><button type="submit" className="settings-primary-button" disabled={busy || modelsLoading || !selectedModel}>{busy ? t("settings.chatgptAccounts.testing") : t("settings.chatgptAccounts.sendHi")}</button></footer>
           </form>
@@ -419,7 +421,7 @@ export function ChatGPTSubscriptionAccountsPanel({
             <header className="settings-modal-header"><h2 className="settings-modal-title" id="chatgpt-account-dialog-title">{dialog === "add" ? t("settings.chatgptAccounts.addDialogTitle") : t("settings.chatgptAccounts.deleteDialogTitle")}</h2><button type="button" className="mcp-icon-button" aria-label={t("common.close")} disabled={busy} onClick={() => setDialog(undefined)}><X size={17} /></button></header>
             <div className="settings-modal-body openai-account-modal-body">
               {dialog === "add" ? <><label className="mcp-field"><span className="mcp-field-label">{t("settings.chatgptAccounts.displayNameField")}</span><input className="mcp-field-input" value={displayName} onChange={(event) => setDisplayName(event.target.value)} disabled={busy} required autoFocus /><span className="mcp-field-hint">{t("settings.chatgptAccounts.addDialogHint")}</span></label><label className="mcp-field"><span className="mcp-field-label">{t("settings.chatgptAccounts.proxyFieldLabel")} <em>{t("settings.chatgptAccounts.optionalSuffix")}</em></span><input className="mcp-field-input" value={proxyDraft} onChange={(event) => setProxyDraft(event.target.value)} placeholder={t("settings.chatgptAccounts.proxyPlaceholder")} disabled={busy} /><span className="mcp-field-hint">{t("settings.chatgptAccounts.proxyFormatHint")}</span></label></> : <div className="chatgpt-delete-copy"><div className="chatgpt-delete-icon"><Trash2 size={18} /></div><p>{t("settings.chatgptAccounts.deleteConfirm", { name: dialog.displayName })}</p><small>{t("settings.chatgptAccounts.deleteConfirmHint")}</small></div>}
-              {message ? <p className="settings-form-error" role="alert">{message}</p> : null}
+              {message ? <p className="settings-form-error" role="alert">{formatUserFacingError(message, { translate: t })}</p> : null}
             </div>
             <footer className="settings-modal-footer"><button type="button" className="settings-modal-cancel" disabled={busy} onClick={() => setDialog(undefined)} autoFocus={dialog !== "add"}>{t("common.cancel")}</button><div className="settings-modal-footer-actions">{dialog === "add" ? <button type="button" className="settings-modal-cancel" disabled={busy || !displayName.trim()} onClick={() => void addAccount(true)}>{t("settings.chatgptAccounts.addAndCopyLink")}</button> : null}<button type="submit" className={dialog === "add" ? "settings-primary-button" : "settings-danger-button"} disabled={busy || (dialog === "add" && !displayName.trim())}>{busy ? t("settings.chatgptAccounts.processing") : dialog === "add" ? t("settings.chatgptAccounts.addAndLogin") : t("settings.chatgptAccounts.deleteAccount")}</button></div></footer>
           </form>
@@ -431,7 +433,7 @@ export function ChatGPTSubscriptionAccountsPanel({
           <button type="button" className="settings-modal-backdrop-close" aria-label={t("common.close")} disabled={busy} onClick={() => setProxyAccount(undefined)} tabIndex={-1} />
           <form ref={dialogRef} className="settings-modal settings-modal-provider-editor" role="dialog" aria-modal="true" aria-labelledby="chatgpt-account-proxy-title" onSubmit={(event) => { event.preventDefault(); void saveProxy(); }}>
             <header className="settings-modal-header"><h2 className="settings-modal-title" id="chatgpt-account-proxy-title">{t("settings.chatgptAccounts.proxyFieldLabel")}</h2><button type="button" className="mcp-icon-button" aria-label={t("common.close")} disabled={busy} onClick={() => setProxyAccount(undefined)}><X size={17} /></button></header>
-            <div className="settings-modal-body openai-account-modal-body"><p className="chatgpt-proxy-account-name">{proxyAccount.displayName}</p><label className="mcp-field"><span className="mcp-field-label">{t("settings.chatgptAccounts.proxyUrlField")}</span><input className="mcp-field-input" value={proxyDraft} onChange={(event) => setProxyDraft(event.target.value)} placeholder={t("settings.chatgptAccounts.proxyPlaceholder")} disabled={busy} autoFocus /><span className="mcp-field-hint">{t("settings.chatgptAccounts.proxyModalHint")}</span>{proxyAccount.usesMigratedProxy ? <span className="mcp-field-hint">{t("settings.chatgptAccounts.proxyMigratedHint")}</span> : null}</label>{message ? <p className="settings-form-error" role="alert">{message}</p> : null}</div>
+            <div className="settings-modal-body openai-account-modal-body"><p className="chatgpt-proxy-account-name">{proxyAccount.displayName}</p><label className="mcp-field"><span className="mcp-field-label">{t("settings.chatgptAccounts.proxyUrlField")}</span><input className="mcp-field-input" value={proxyDraft} onChange={(event) => setProxyDraft(event.target.value)} placeholder={t("settings.chatgptAccounts.proxyPlaceholder")} disabled={busy} autoFocus /><span className="mcp-field-hint">{t("settings.chatgptAccounts.proxyModalHint")}</span>{proxyAccount.usesMigratedProxy ? <span className="mcp-field-hint">{t("settings.chatgptAccounts.proxyMigratedHint")}</span> : null}</label>{message ? <p className="settings-form-error" role="alert">{formatUserFacingError(message, { translate: t })}</p> : null}</div>
             <footer className="settings-modal-footer"><button type="button" className="settings-modal-cancel" disabled={busy} onClick={() => setProxyAccount(undefined)}>{t("common.cancel")}</button><div className="settings-modal-footer-actions"><button type="submit" className="settings-primary-button" disabled={busy}>{busy ? t("settings.openaiAccounts.saving") : t("settings.chatgptAccounts.saveProxy")}</button></div></footer>
           </form>
         </div>, document.body,

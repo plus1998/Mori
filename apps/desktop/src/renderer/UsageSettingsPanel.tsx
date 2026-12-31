@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -182,7 +183,7 @@ export function UsageSettingsPanel() {
       </div>
       {error && (
         <p className="usage-error" role="alert">
-          {error}{" "}
+          <UserFacingErrorText error={error} />{" "}
           <button type="button" onClick={() => void load()}>
             {t("accountUsage.retry")}
           </button>

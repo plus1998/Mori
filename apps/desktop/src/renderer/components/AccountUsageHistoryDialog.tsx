@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import { History, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -207,7 +208,7 @@ function AccountUsageHistoryDialog({
           </div>
           {error ? (
             <div className="account-usage-warning" role="alert">
-              {error}{" "}
+              <UserFacingErrorText error={error} />{" "}
               <button type="button" disabled={loading} onClick={() => void load()}>
                 {t("accountUsage.retry")}
               </button>

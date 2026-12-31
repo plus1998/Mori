@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "../user-facing-error";
 import { useTranslation } from "react-i18next";
 import { canUseOpenAIAccountCredentials } from "../../shared/openai-account";
 interface CodexOAuthLoginProps {
@@ -13,7 +14,7 @@ export function CodexOAuthLogin({ status, loggingIn, onLoginClick, onLogoutClick
     <div className="codex-oauth-login">
       <div className="status">
         <span className={canUseOpenAIAccountCredentials(status) ? "logged-in" : "logged-out"}>
-          {status.message}
+          {canUseOpenAIAccountCredentials(status) ? status.message : formatUserFacingError(status.message, { translate: t })}
         </span>
       </div>
 

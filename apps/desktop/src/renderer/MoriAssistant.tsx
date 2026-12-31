@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { MoriWechatConnectionSettings } from "./MoriWechatConnectionSettings";
 import { KnowledgeAssistant } from "./MoriKnowledgeCitations";
 import { FileShareHost } from "./FileSharePanel";
@@ -331,7 +333,7 @@ function MoriFloatingPetSettings({
     <>
       {petListError ? (
         <p className="mori-error" role="alert">
-          {petListError}
+          <UserFacingErrorText error={petListError} />
         </p>
       ) : null}
       <SettingsSection className="mori-settings-section" title={t("moriUi.moriAssistant.floatingAppearance")}>
@@ -397,7 +399,7 @@ function MoriAssistantRemovalDialog({assistant,onClose,onRemoved}:{
     onCancel={event=>{event.preventDefault();if(!busyRef.current)onClose();}}>
     <h2 id={titleId}>{moriOperatorUiText("移除助理")}</h2>
     <p id={descriptionId}><strong>{assistant.name}</strong><br/>{moriOperatorUiText("仅从助理列表移除，本地资料不会删除。仍有未处理工作的助理不能移除。")}</p>
-    {error?<p role="alert" className="mori-error">{error}</p>:null}
+    {error?<p role="alert" className="mori-error"><UserFacingErrorText error={error} /></p>:null}
     <div className="mori-assistant-removal-actions">
       <SettingsButton type="button" autoFocus disabled={busy} onClick={onClose}>{moriOperatorUiText("取消")}</SettingsButton>
       <SettingsButton type="button" variant="danger" disabled={busy} onClick={()=>void confirm()}>{moriOperatorUiText("确认移除")}</SettingsButton>
@@ -469,7 +471,7 @@ function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, 
           onCustomizationFormState={setForm} onOpenCustomization={request} onFinishSetup={onClose}
           {...(onOpenAppSettings?{onOpenAppSettings:(section:AssistantGlobalSettings)=>request(undefined,section)}:{})} />}
       </div>
-      {guideExitError?<p role="alert" className="mori-error">{guideExitError}</p>:null}
+      {guideExitError?<p role="alert" className="mori-error"><UserFacingErrorText error={guideExitError} /></p>:null}
       {confirm ? (
         <div className="mori-customization-discard" role="alert">
           <p>{tab==="setup"?moriOperatorUiText("离开快速引导？尚未保存的步骤不会生效。"):moriOperatorUiText("有未保存的更改。要放弃这些更改吗？")}</p>
@@ -707,12 +709,12 @@ function MoriAssistantSettingsPanel({
         </Suspense>
         {error ? (
           <p className="mori-error" role="alert">
-            {error}
+            <UserFacingErrorText error={error} />
           </p>
         ) : null}
       </section>
     );
-  if (!settings || !snapshot) return <p role="status">{error || moriOperatorUiText("正在读取助手设置…")}</p>;
+  if (!settings || !snapshot) return <p role="status"><UserFacingErrorText error={error || moriOperatorUiText("正在读取助手设置…")} /></p>;
   const recommendedAccountMode = settings.accountMode === "recommended";
   const custom = !recommendedAccountMode && settings.modelSource === "custom";
   const selectedProvider = snapshot.customProviders.find((provider) => provider.id === settings.providerId);
@@ -1224,7 +1226,7 @@ function MoriAssistantSettingsPanel({
               !operatorSnapshot ? (
                 <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "20px 0", opacity: 0.78 }}>
                   {operatorError ? (
-                    <p role="alert" className="mori-error" style={{ margin: 0 }}>{operatorError}</p>
+                    <p role="alert" className="mori-error" style={{ margin: 0 }}><UserFacingErrorText error={operatorError} /></p>
                   ) : (
                     <>
                       <LoaderCircle size={14} className="spinning" />
@@ -1256,7 +1258,7 @@ function MoriAssistantSettingsPanel({
                         </SettingsSelect>} />
                     ))}
                   </SettingsGroup>
-                  {(error || operatorError) && <p role="alert" className="mori-error">{error || operatorError}</p>}
+                  {(error || operatorError) && <p role="alert" className="mori-error"><UserFacingErrorText error={error || operatorError} /></p>}
                 </SettingsSection>
               ) : tab === "memory" ? (
                 <MoriOperatorMemoryTab
@@ -1309,7 +1311,7 @@ function MoriAssistantSettingsPanel({
             ) : null}
             {error ? (
               <p className="mori-error" role="alert">
-                {error}
+                <UserFacingErrorText error={error} />
               </p>
             ) : null}
             <div className="mori-settings-actions">
@@ -2321,7 +2323,7 @@ export function MoriAssistantPanel({
       <div className="activity-messages-shell">
         <div className="activity-messages mori-messages" ref={setFeedRef} tabIndex={0}>
           <div className="activity-feed-content" data-markdown-workspace={workspacePath}>
-            {workGroupFeed.ready&&workGroupFeed.error?<p role="status">{moriOperatorUiText(workGroupFeed.error)} <SettingsButton type="button" variant="ghost" onClick={workGroupFeed.reload}>{t("moriUi.moriAssistant.retryLoad")}</SettingsButton></p>:null}
+            {workGroupFeed.ready&&workGroupFeed.error?<p role="status"><UserFacingErrorText error={workGroupFeed.error} /> <SettingsButton type="button" variant="ghost" onClick={workGroupFeed.reload}>{t("moriUi.moriAssistant.retryLoad")}</SettingsButton></p>:null}
             {!snapshot && !error ? <p role="status">{t("moriUi.moriAssistant.loading")}</p> : null}
             {!groupAfterDesktop&&groupSection}
             {hasFeedContent&&hasWorkGroupMessages&&<div className="work-group-feed-desktop-divider">{moriOperatorUiText("你与助理的桌面对话")}</div>}
@@ -2488,8 +2490,8 @@ export function MoriAssistantPanel({
               </Suspense>
             ) : null}
             {groupAfterDesktop&&groupSection}
-            {snapshot?.error?<p className="mori-error mori-chat-error" role="alert">{snapshot.error}</p>:null}
-            {error&&error!==snapshot?.error?<p className="mori-error mori-chat-error" role="alert">{error}</p>:null}
+            {snapshot?.error?<p className="mori-error mori-chat-error" role="alert"><UserFacingErrorText error={snapshot.error} /></p>:null}
+            {error&&error!==snapshot?.error?<p className="mori-error mori-chat-error" role="alert"><UserFacingErrorText error={error} /></p>:null}
             <div ref={end} className="activity-scroll-anchor" aria-hidden />
           </div>
         </div>
@@ -3434,8 +3436,8 @@ function MoriAssistantPetSurface({ mode }: { mode: "ball" | "notice" }) {
     <button
       type="button"
       className={`mori-ball is-${status}`}
-      title={petError || error || snapshot?.error || statusLabel}
-      aria-label={petError ? moriOperatorUiText("宠物加载失败：{{v0}}", {v0: petError}) : moriOperatorUiText("{{v0}}，打开或收起助手", {v0: statusLabel})}
+      title={petError || error || snapshot?.error ? formatUserFacingError(petError || error || snapshot?.error, { translate: t }) : statusLabel}
+      aria-label={petError ? moriOperatorUiText("宠物加载失败：{{v0}}", {v0: formatUserFacingError(petError, { translate: t })}) : moriOperatorUiText("{{v0}}，打开或收起助手", {v0: statusLabel})}
       onPointerEnter={greetOnBodyEntry}
       onPointerLeave={(event) => {
         pointerInBody.current = false;

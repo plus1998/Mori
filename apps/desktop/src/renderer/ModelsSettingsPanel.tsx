@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { isOrchestrationHarness, type OrchestrationHarness } from "../shared/project-orchestration-settings";
 import { ModelFieldLabel } from "./ModelFieldLabel";
 import { StatelessModelControl } from "./StatelessModelControl";
@@ -539,7 +541,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
       setModelsCache((current) => ({ ...current, [id]: { models: result.models } }));
     } catch (caught) {
       if (sequence !== requestSequence.current) return;
-      const error = t("settings.models.provider.modelsFailed", { detail: providerErrorText(caught) });
+      const error = t("settings.models.provider.modelsFailed", { detail: formatUserFacingError(providerErrorText(caught), { translate: t }) });
       setModelsCache((current) => ({ ...current, [id]: { models: [], error } }));
     } finally {
       if (sequence === requestSequence.current) setLoadingProviderId(null);
@@ -841,7 +843,7 @@ export const ModelsSettingsPanel = memo(function ModelsSettingsPanel({
         </div>
       )}
 
-      {panelError && <p className="settings-form-error mcp-list-error">{panelError}</p>}
+      {panelError && <p className="settings-form-error mcp-list-error"><UserFacingErrorText error={panelError} /></p>}
 
       {activeTab === "providers" && (
         <section className="provider-list-panel providers-list-section">
@@ -1701,7 +1703,7 @@ function ProviderEditorModal({
         </div>
 
         {formError && (
-          <div className="provider-form-error provider-modal-error" role="alert">{formError}</div>
+          <div className="provider-form-error provider-modal-error" role="alert"><UserFacingErrorText error={formError} /></div>
         )}
         <footer className="settings-modal-footer settings-modal-footer-split">
           {isEditing ? (

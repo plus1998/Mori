@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import type { ConversationMessage } from "@eco/shared";
 import {
   AlertCircle,
@@ -1374,7 +1375,7 @@ export function MoriTrayChat() {
               ) : null}
               {trayError || snapshotError || snapshot?.error || groupFeed.error ? (
                 <p className="mori-tray-error" role="alert">
-                  {trayError || snapshotError || snapshot?.error || groupFeed.error}
+                  <UserFacingErrorText error={trayError || snapshotError || snapshot?.error || groupFeed.error} />
                 </p>
               ) : null}
               </>}
@@ -1383,7 +1384,7 @@ export function MoriTrayChat() {
 
           {!expanded && ready && (trayError || snapshotError || snapshot?.error) ? (
             <p className="mori-tray-compact-error" role="alert">
-              {trayError || snapshotError || snapshot?.error}
+              <UserFacingErrorText error={trayError || snapshotError || snapshot?.error} />
             </p>
           ) : null}
 

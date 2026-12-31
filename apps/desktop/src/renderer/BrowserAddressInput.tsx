@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { type InputHTMLAttributes, useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -198,7 +199,7 @@ export function BrowserAddressInput({
       ) : null}
       {error ? (
         <div className="browser-viewport-error" role="alert">
-          {error}
+          <UserFacingErrorText error={error} />
         </div>
       ) : null}
     </>

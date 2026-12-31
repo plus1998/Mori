@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import type { AcpAgentId } from "@eco/runtime/core-runtime";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { FolderClosed } from "lucide-react";
@@ -205,7 +206,7 @@ export function ActivityHeaderProjectInfo({
       onError(
         error instanceof Error
           ? error.message
-          : t("thread.openProjectFolderFailed", { detail: String(error) }),
+          : t("thread.openProjectFolderFailed", { detail: formatUserFacingError(error, { translate: t }) }),
       );
     }
   }

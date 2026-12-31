@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { Maximize2, Minimize2, Minus, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -162,7 +163,7 @@ export default function WorkspaceDocxPreview({
       <div className="workspace-file-browser__status">{t("fileBrowser.docxNotice")}</div>
       {error ? (
         <p role="alert" className="workspace-file-browser__error">
-          {t("fileBrowser.docxFailed", { message: error })}
+          {t("fileBrowser.docxFailed", { message: formatUserFacingError(error, { translate: t }) })}
         </p>
       ) : loading || !srcDoc ? (
         <div className="workspace-file-browser__message">{t("fileBrowser.loadingPreview")}</div>

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {i18n} from "./i18n";
 import { OperatorDispatchEditor } from "./OperatorDispatchEditor";
 import { JevTestPanel } from "./JevTestPanel";
@@ -662,7 +663,7 @@ export function MoriOperatorSetupWizard({
           </Suspense>
           {error ? (
             <p role="alert" className="mori-error" style={{ margin: 0 }}>
-              {error}
+              <UserFacingErrorText error={error} />
             </p>
           ) : null}
         </div>
@@ -764,7 +765,7 @@ export function MoriOperatorSetupWizard({
         {error ? (
           <div role="alert" className="mori-op-wizard-alert is-error">
             <AlertTriangle size={15} style={{ flexShrink: 0 }} />
-            <span>{error}</span>
+            <span><UserFacingErrorText error={error} /></span>
           </div>
         ) : null}
         {notice ? (
@@ -1564,7 +1565,7 @@ export function MoriOperatorSetupWizard({
 
                 {readiness.feishuChannel?.lastError ? (
                   <p role="alert" className="mori-error" style={{ margin: 0 }}>
-                    {moriOperatorUiText("最近通道错误：")}{readiness.feishuChannel.lastError}
+                    {moriOperatorUiText("最近通道错误：")}<UserFacingErrorText error={readiness.feishuChannel.lastError} />
                   </p>
                 ) : null}
               </section>

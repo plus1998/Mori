@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
@@ -23,7 +24,7 @@ export function MoriAssistantAvatar({ size }: { size: number }) {
   const { avatar, error } = useSyncExternalStore(subscribeMoriAvatar, getMoriAvatarSnapshot);
   if (error) return (
     <span className="mori-avatar" style={{ width: size, height: size }}
-      role="img" aria-label={t("moriAvatar.settingsFailed", { message: error })} title={error}>
+      role="img" aria-label={t("moriAvatar.settingsFailed", { message: formatUserFacingError(error, { translate: t }) })} title={error ? formatUserFacingError(error, { translate: t }) : undefined}>
       <MoriIcon size={size} />
     </span>
   );
@@ -124,8 +125,8 @@ export function MoriAvatar({
   if (current?.error && fallback) return fallback;
   return (
     <span className="mori-avatar" style={{ width: size, height: size }}
-      role="img" aria-label={current?.error ? t("moriAvatar.loadFailed", { message: current.error }) : t("moriUi.moriAssistant.assistantAvatar")}
-      title={current?.error}>
+      role="img" aria-label={current?.error ? t("moriAvatar.loadFailed", { message: formatUserFacingError(current.error, { translate: t }) }) : t("moriUi.moriAssistant.assistantAvatar")}
+      title={current?.error ? formatUserFacingError(current?.error, { translate: t }) : undefined}>
       {current?.image ? <img src={current.image} alt="" /> : current?.error ? <MoriIcon size={size} mood={mood} animated={animated} /> : null}
     </span>
   );

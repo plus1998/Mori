@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   ArrowLeft,
@@ -164,7 +165,7 @@ export function FeishuRoomsSidebarList({
           <p className="mori-sidebar-empty">{query ? "没有匹配的群聊" : "暂无已接入的群聊"}</p>
         )}
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert"><UserFacingErrorText error={error} /></p>}
       <footer className="feishu-rooms-sidebar-foot">
         <span className={view?.connected ? "online" : ""} />
         {view?.connected ? "飞书已连接" : "飞书未连接"} {moriOperatorUiText("· 仅本地收发记录")}
@@ -295,7 +296,7 @@ export function FeishuRooms({
           ))}
           {!groups.length && view && <p>{query ? "没有匹配的群聊" : "暂无已接入的群聊"}</p>}
         </div>
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert"><UserFacingErrorText error={error} /></p>}
         <footer>
           <span className={view?.connected ? "online" : ""} />
           {view?.connected ? "飞书已连接" : "飞书未连接"} {moriOperatorUiText("· 仅本地收发记录")}

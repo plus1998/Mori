@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ChevronRight, Folder, GitMerge, LoaderCircle, RefreshCw, Settings, Trash2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -342,7 +343,7 @@ export function ThreadWorktreeControl({
       ) : null}
       {failure ? (
         <p className="thread-worktree-error" role="alert">
-          {failure}
+          <UserFacingErrorText error={failure} />
         </p>
       ) : null}
       {choosing ? (

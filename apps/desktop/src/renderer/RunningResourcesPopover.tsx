@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Activity, Folder, Globe, Loader2, MessageSquare, Server, Square, Terminal, X } from "lucide-react";
 import {
   type CSSProperties,
@@ -302,7 +304,7 @@ export function RunningResourcesPopover({
           </h3>
           {browserError ? (
             <p className="running-resources-error" role="alert">
-              {t("app.running.loadFailed", { detail: browserError })}
+              {t("app.running.loadFailed", { detail: formatUserFacingError(browserError, { translate: t }) })}
             </p>
           ) : null}
           {pages.length === 0 && !browserError ? (
@@ -366,7 +368,7 @@ export function RunningResourcesPopover({
           </h3>
           {terminalError ? (
             <p className="running-resources-error" role="alert">
-              {t("app.running.loadFailed", { detail: terminalError })}
+              {t("app.running.loadFailed", { detail: formatUserFacingError(terminalError, { translate: t }) })}
             </p>
           ) : null}
           {loading ? (
@@ -519,7 +521,7 @@ export function RunningResourcesPopover({
       </div>
       {actionError ? (
         <p className="running-resources-error is-action-error" role="alert">
-          {actionError}
+          <UserFacingErrorText error={actionError} />
         </p>
       ) : null}
     </div>,

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { i18n } from "./i18n";
 import {
   Activity,
@@ -585,7 +586,7 @@ export function SidebarSearchDialog({
         >
           {schedulingError && (
             <div className="sidebar-search-empty" role="alert">
-              {schedulingError}
+              <UserFacingErrorText error={schedulingError} />
             </div>
           )}
           {visibleResults.length === 0 ? (

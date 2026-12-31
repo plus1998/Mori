@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {
   ArrowLeft,
   ChevronLeft,
@@ -74,7 +75,7 @@ function LibraryPreview({
   }, [id, thumbnail, revision]);
   return error ? (
     <span className="image-library-preview-error" role="status">
-      {error}
+      <UserFacingErrorText error={error} />
     </span>
   ) : src ? (
     thumbnail ? (
@@ -349,7 +350,7 @@ export function ImageLibraryPanel({
         <div className="image-library-notices" aria-live="polite">
           {error && (
             <p className="image-library-error" role="alert">
-              {error}
+              <UserFacingErrorText error={error} />
             </p>
           )}
           {notice && <p>{notice}</p>}

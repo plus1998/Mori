@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Ellipsis, Folder, MessageSquare, RotateCw, Trash2 } from "lucide-react";
 import { moveRoleFocus, roleHints, ROLE_SEARCH_THRESHOLD, RoleSearch } from "./composer-subagent-list";
@@ -247,7 +248,7 @@ export function AntigravityAgentsRosterCardBody({
           <p className="agy-roster-empty" role="status">{filter ? t("subagentSettings.noResults") : key("noRoles")}</p>}
       </div>
       {panel && <div ref={detail} className="agy-roster-detail">
-        {error && <p className="is-danger" role="alert">{error}</p>}
+        {error && <p className="is-danger" role="alert"><UserFacingErrorText error={error} /></p>}
         {tools ? <>
           {workspacePath && <p>{key("workDirectory")}<code>{workspacePath}</code></p>}
           {onRefresh && <button type="button" className="agy-roster-button" disabled={busy}

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { formatAccelerator } from "../shared/keyboard-shortcuts";
 import { CustomSelect } from "./components/CustomSelect";
 import { shortcutMatches, useKeyboardShortcuts } from "./keyboard-shortcuts";
@@ -692,7 +693,7 @@ export function ProjectTodoPanel(props: Props) {
             </fieldset>
             {error && !composeTarget && (
               <div className="todo-error" role="alert">
-                <span>{error}</span>
+                <span><UserFacingErrorText error={error} /></span>
                 <button type="button" disabled={!!busy} onClick={() => void refresh()}>
                   {t("todos.refresh")}
                 </button>
@@ -812,7 +813,7 @@ export function ProjectTodoPanel(props: Props) {
                   {t(threadQuery.trim() ? "todos.noThreadsFound" : "todos.noThreads")}
                 </p>}
               </div>
-              {error && <p className="todo-error" role="alert">{error}</p>}
+              {error && <p className="todo-error" role="alert"><UserFacingErrorText error={error} /></p>}
               <p className="todo-thread-hint">{t("todos.existingHint")}</p>
             </div>
           </div>

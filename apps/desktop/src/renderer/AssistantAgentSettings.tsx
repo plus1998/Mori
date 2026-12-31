@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   cloneRecommendedAccountPolicy,
@@ -208,7 +209,7 @@ export function AssistantAgentSettings({
                     ))}
                   </SettingsSelect>
                 </label>
-                {grokError && <p role="alert">{grokError}</p>}
+                {grokError && <p role="alert"><UserFacingErrorText error={grokError} /></p>}
               </>
             )}
             {needsAgy && (
@@ -250,7 +251,7 @@ export function AssistantAgentSettings({
                     ))}
                   </SettingsSelect>
                 </label>
-                {agyError && <p role="alert">{agyError}</p>}
+                {agyError && <p role="alert"><UserFacingErrorText error={agyError} /></p>}
               </>
             )}
           </div>

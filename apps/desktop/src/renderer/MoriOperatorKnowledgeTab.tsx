@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {i18n} from "./i18n";
 import {
   AlertTriangle,
@@ -298,7 +299,7 @@ function KnowledgeLibrary(props: Props) {
 
       {error && (
         <div role="alert" className="mori-kb-error">
-          {error}
+          <UserFacingErrorText error={error} />
         </div>
       )}
       {notice && (
@@ -551,7 +552,7 @@ function DocumentList({
       </div>
       {error && (
         <div role="alert" className="mori-kb-error">
-          {error}
+          <UserFacingErrorText error={error} />
         </div>
       )}
       {library.partial && (
@@ -692,7 +693,7 @@ function RetrievalSettings({
       {(index.error || index.failed.length > 0) && (
         <div className="mori-kb-section">
           <div className="mori-kb-error" role="alert">
-            {index.error}
+            <UserFacingErrorText error={index.error} />
             {index.failed.length > 0 && (
               <div>
                 {t("全文索引失败，请检查原文")} · {index.failed.join("、")}

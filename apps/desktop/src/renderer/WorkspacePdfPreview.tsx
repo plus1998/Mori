@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ChevronLeft, ChevronRight, Minus, Plus } from "lucide-react";
 import {
   GlobalWorkerOptions,
@@ -167,7 +168,7 @@ export default function WorkspacePdfPreview({
       </div>
       {error ? (
         <p role="alert" className="workspace-file-browser__error">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
       <div ref={body} className="workspace-pdf-preview__body" aria-busy={rendering || !document}>

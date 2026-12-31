@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {i18n} from "./i18n";
 import { TopicShareApprovalPanel } from "./TopicShareApprovalPanel";
 import { moriOperatorUiText } from "./mori-ui-copy";
@@ -99,7 +100,7 @@ export function MoriOperatorApprovalsTab({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {error ? (
-        <p role="alert" className="mori-error" style={{ margin: 0 }}>{error}</p>
+        <p role="alert" className="mori-error" style={{ margin: 0 }}><UserFacingErrorText error={error} /></p>
       ) : null}
       {notice ? (
         <p role="status" style={{ margin: 0, color: "#16a34a", fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>

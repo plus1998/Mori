@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { parseTablePreview, TABLE_PREVIEW_COLUMNS, TABLE_PREVIEW_ROWS } from "./workspace-document-preview";
@@ -11,7 +12,7 @@ export function WorkspaceTablePreview({ content, delimiter }: { content: string;
     <div className="workspace-table-preview">
       {error ? (
         <p role="alert" className="workspace-file-browser__error">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
       {limited ? (

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   Check,
@@ -369,7 +370,7 @@ export function MoriVaultSettings({
 
       {error ? (
         <p className="mori-error" role="alert">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
 

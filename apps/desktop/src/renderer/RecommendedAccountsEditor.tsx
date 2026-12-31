@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { i18n } from "./i18n";
 import "./recommended-accounts.css";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight } from "lucide-react";
@@ -58,7 +59,7 @@ export function RecommendedAccountsEditor({
               />
               <img width="16" height="16" src={QUOTA_POOL_PROVIDER_ICONS[provider]} alt="" />
               <strong>{recommendedProviderLabel(provider)}</strong>
-              <span>{pool.error || translate("quotaSelection.count", { count: pool.ids.length })}</span>
+              <span><UserFacingErrorText error={pool.error || translate("quotaSelection.count", { count: pool.ids.length })} /></span>
             </label>
           );
         })}
@@ -477,7 +478,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                             {agyThinkingError ? (
                               <span className="mori-muted" style={{ fontSize: 12 }}>
                                 {i18n.t("desktopGlobal.recommended.fetchFailed")}
-                                {agyThinkingError}
+                                <UserFacingErrorText error={agyThinkingError} />
                               </span>
                             ) : null}
                           </label>
@@ -485,7 +486,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                       })()
                     : null}
 
-                  {catalogError[rule.provider] && <span role="alert">{catalogError[rule.provider]}</span>}
+                  {catalogError[rule.provider] && <span role="alert"><UserFacingErrorText error={catalogError[rule.provider]} /></span>}
                 </div>
               ) : null}
             </div>

@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { i18n } from "./i18n";
 import { useQuotaPools } from "./useQuotaPools";
 import { ACP_MODEL_VENDOR_ICONS, type AcpModelOption, type AcpModelVendor } from "../shared/acp-model-vendor";
@@ -895,9 +897,9 @@ export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolMana
               </span>
             ) : null}
             {errorText ? (
-              <span className="codex-pool-error-callout" title={errorText}>
+              <span className="codex-pool-error-callout" title={errorText ? formatUserFacingError(errorText) : undefined}>
                 <AlertCircle size={13} aria-hidden />
-                <span>{errorText}</span>
+                <span><UserFacingErrorText error={errorText} /></span>
               </span>
             ) : null}
           </span>
@@ -1088,7 +1090,7 @@ export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolMana
                 </span>
               ),
               statusText: accountStatus,
-              errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: quotaError }) : undefined,
+              errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: formatUserFacingError(quotaError, { translate: t }) }) : undefined,
             });
           })}
         </div>
@@ -1129,7 +1131,7 @@ export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolMana
                 </span>
               ),
               statusText: accountStatus,
-              errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: quotaError }) : undefined,
+              errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: formatUserFacingError(quotaError, { translate: t }) }) : undefined,
             });
           })}
         </div>
@@ -1192,7 +1194,7 @@ export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolMana
               </span>
             ),
             statusText: accountStatus,
-            errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: quotaError }) : undefined,
+            errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: formatUserFacingError(quotaError, { translate: t }) }) : undefined,
           });
         })}
       </div>
@@ -1332,7 +1334,7 @@ export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolMana
           {preferenceError ? (
             <p className="codex-pool-error-callout" role="alert">
               <AlertCircle size={13} aria-hidden />
-              <span>{t("codexQuotaPool.storageError", { message: preferenceError })}</span>
+              <span>{t("codexQuotaPool.storageError", { message: formatUserFacingError(preferenceError, { translate: t }) })}</span>
             </p>
           ) : null}
           {activeAccountsError ? (
@@ -1364,7 +1366,7 @@ export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolMana
             {switchError ? (
               <p className="codex-pool-footer-message is-error" role="alert">
                 <AlertCircle size={13} aria-hidden />
-                <span>{switchError}</span>
+                <span><UserFacingErrorText error={switchError} /></span>
               </p>
             ) : activeTabBlocked ? (
               <p className="codex-pool-footer-message">

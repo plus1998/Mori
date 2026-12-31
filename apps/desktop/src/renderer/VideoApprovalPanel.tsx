@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {
   AudioLines,
   ChevronDown,
@@ -208,7 +209,7 @@ export function VideoApprovalPanel({
             </div>
           </div>
         )}
-        {error && <div role="alert">{error}</div>}
+        {error && <div role="alert"><UserFacingErrorText error={error} /></div>}
         <div className="video-approval-notice">
           <Info size={14} aria-hidden />
           <span>

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import { i18n } from "../i18n";
 import {
   ArrowRight,
@@ -154,7 +155,7 @@ export function CodexAccountSharingDialog({
           ) : !snapshot ? (
             <div className="codex-sharing-empty" role="alert">
               <strong>{t("codexShare.loadFailed")}</strong>
-              <p>{error}</p>
+              <p><UserFacingErrorText error={error} /></p>
               <button type="button" className="codex-action-secondary" onClick={() => void refresh()}>
                 {t("common.retry")}
               </button>
@@ -278,12 +279,12 @@ export function CodexAccountSharingDialog({
               )}
               {snapshot.error ? (
                 <p className="codex-sharing-error" role="alert">
-                  {snapshot.error}
+                  <UserFacingErrorText error={snapshot.error} />
                 </p>
               ) : null}
               {error ? (
                 <p className="codex-sharing-error" role="alert">
-                  {error}
+                  <UserFacingErrorText error={error} />
                 </p>
               ) : null}
               {notice ? (

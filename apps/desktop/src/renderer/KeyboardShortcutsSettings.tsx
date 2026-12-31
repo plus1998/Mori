@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useTranslation } from "react-i18next";
 import { shortcutDisplayText } from "../shared/keyboard-shortcuts-i18n";
 import { localizedShortcutError } from "./keyboard-shortcuts";
@@ -198,7 +199,7 @@ export function KeyboardShortcutsSettings() {
       </p>
       {error || loadError ? (
         <p role="alert" className="keyboard-error">
-          {error || (loadError ? t("moriUi.keyboardShortcutsSettings.loadFailed",{detail:localizedShortcutError(loadError)}) : "")}
+          <UserFacingErrorText error={error || (loadError ? t("moriUi.keyboardShortcutsSettings.loadFailed",{detail:localizedShortcutError(loadError)}) : "")} />
         </p>
       ) : !loaded ? (
         <p role="status" className="keyboard-settings-note">
@@ -340,7 +341,7 @@ export function KeyboardShortcutsSettings() {
                     </div>
                     {editError ? (
                       <p role="alert" className="keyboard-error">
-                        {editError}
+                        <UserFacingErrorText error={editError} />
                       </p>
                     ) : null}
                   </>

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   Activity,
@@ -308,7 +309,7 @@ export function MoriOperatorOnboarding({
 
           {error ? (
             <p role="alert" className="mori-error" style={{ margin: 0 }}>
-              {error}
+              <UserFacingErrorText error={error} />
             </p>
           ) : null}
 

@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {
   AudioLines, Video,
   Palette,
@@ -270,7 +272,7 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
       <p>{t("browser.window.opened")}</p>
       <button type="button" onClick={() => void window.eco?.browserFocus({ browserId })}>{t("browser.window.focus")}</button>
       {!instance?.presentationLocked ? <button type="button" disabled={movingWindow} onClick={() => void moveWindow(false)}>{t("browser.window.dock")}</button> : null}
-      {windowError ? <p role="alert">{windowError}</p> : null}
+      {windowError ? <p role="alert"><UserFacingErrorText error={windowError} /></p> : null}
     </div>
   );
 
@@ -405,15 +407,15 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
       ) : null}
       {externalOpenError?.browserId === browserId && externalOpenError.url === displayUrl ? (
         <div className="browser-viewport-error" role="alert">
-          {t("browser.openExternalFailed", { error: externalOpenError.message })}
+          {t("browser.openExternalFailed", { error: formatUserFacingError(externalOpenError.message, { translate: t }) })}
         </div>
       ) : null}
       {screenshotError ? (
         <div className="browser-viewport-error" role="alert">
-          {t("browser.screenshotFailed", { error: screenshotError })}
+          {t("browser.screenshotFailed", { error: formatUserFacingError(screenshotError, { translate: t }) })}
         </div>
       ) : null}
-      {windowError ? <div className="browser-viewport-error" role="alert">{windowError}</div> : null}
+      {windowError ? <div className="browser-viewport-error" role="alert"><UserFacingErrorText error={windowError} /></div> : null}
       {visible && (showDownloads || selecting === "element") ? (
         <BrowserPanelOverlay browserId={browserId}>
           {showDownloads ? <BrowserDownloadsPanel browserId={browserId} files={downloads ?? []} onClose={() => setShowDownloads(false)} /> : null}
@@ -423,10 +425,10 @@ export function BrowserPanel({ active, visible = active, browserId, onOpenTool, 
       {viewportControlsVisible ? (
         <BrowserViewportControls browserId={browserId} viewport={instance?.viewport} onChange={setState} />
       ) : null}
-      {selectionError ? <div className="browser-viewport-error" role="alert">{selectionError}</div> : null}
+      {selectionError ? <div className="browser-viewport-error" role="alert"><UserFacingErrorText error={selectionError} /></div> : null}
       {instance?.viewportError ? (
         <div className="browser-viewport-error" role="alert">
-          {instance.viewportError}
+          <UserFacingErrorText error={instance.viewportError} />
         </div>
       ) : null}
       <div className="browser-panel-content">

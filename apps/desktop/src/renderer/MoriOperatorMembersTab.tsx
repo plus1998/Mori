@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { AlertTriangle, CircleHelp, Crown, Info, LoaderCircle, RefreshCw, Users } from "lucide-react";
 import {
@@ -344,7 +345,7 @@ export function MoriOperatorMembersTab({
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       {error ? (
         <p role="alert" className="mori-error" style={{ margin: 0 }}>
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
       {appMessage ? (

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { readAgyChildActivitySessionId } from "@eco/shared";
 import { agyForwardedToolOwner, attachAgyActivityDelegations, collectAgyForwardedActivityAgents } from "../shared/agy-child-activity";
 import { buildSubagentUsageByAgentId } from "../shared/conversation-v2-projection";
@@ -936,7 +937,7 @@ function MessageForkButton({
       </button>
       {error ? (
         <span role="alert" className="run-log-user-prompt-edit-error">
-          {error}
+          <UserFacingErrorText error={error} />
         </span>
       ) : null}
     </>
@@ -3581,7 +3582,7 @@ function RunLogTurnSection({
               .finally(() => setDetailLoading(false));
           }}
         >
-          {detailError}
+          <UserFacingErrorText error={detailError} />
         </button>
       ) : null}
       {final ? (
@@ -4370,7 +4371,7 @@ function ProjectionToolGroupBashChild({
                   .finally(() => setLoading(false));
               }}
             >
-              <span>{loadError}</span>
+              <span><UserFacingErrorText error={loadError} /></span>
               <span>{i18n.t("common.retry")}</span>
             </button>
           ) : null}
@@ -7955,7 +7956,7 @@ export function UserPromptBlock({
                 </span>
               ) : editError ? (
                 <span className="run-log-user-prompt-edit-error" role="alert">
-                  {editError}
+                  <UserFacingErrorText error={editError} />
                 </span>
               ) : editImages.length < COMPOSER_MAX_IMAGES ? (
                 <span className="run-log-user-prompt-edit-hint">

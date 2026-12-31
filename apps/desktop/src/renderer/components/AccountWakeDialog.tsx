@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "../user-facing-error";
 import { Loader2, X, Zap } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
@@ -149,7 +150,7 @@ export function AccountWakeDialog({
         </span>
         {wakeModelError ? (
           <p className="codex-wake-model-error" role="alert">
-            {t("settings.openaiAccounts.wakeModelFailed", { message: wakeModelError })}
+            {t("settings.openaiAccounts.wakeModelFailed", { message: formatUserFacingError(wakeModelError, { translate: t }) })}
           </p>
         ) : null}
         {status ? (
@@ -165,7 +166,7 @@ export function AccountWakeDialog({
               <Zap size={13} />
             )}
             <div>
-              <span>{status.message}</span>
+              <span>{status.phase === "error" ? formatUserFacingError(status.message, { translate: t }) : status.message}</span>
               {status.reply ? <p>{status.reply}</p> : null}
             </div>
           </div>

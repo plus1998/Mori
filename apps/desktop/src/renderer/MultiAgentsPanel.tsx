@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import type { PlanDelegationAgentOption } from "@eco/runtime/forced-plan-delegation";
 import {
   ArrowLeft,
@@ -172,7 +174,7 @@ function AntigravityMemberPicker({ member, accounts, accountsError, onChange }: 
       {models?.length === 0 && !displayError && (
         <span>{t("multiAgents.noModels")}</span>
       )}
-      {displayError && <span role="alert">{displayError}</span>}
+      {displayError && <span role="alert"><UserFacingErrorText error={displayError} /></span>}
     </div>
   );
 }
@@ -197,7 +199,7 @@ function GrokMemberAccount({ member, onChange }: {
       {id && !accounts.some(a => a.id === id) && <option value={id} disabled>{id} · {t("multiAgents.unavailable")}</option>}
       {accounts.map(a => <option key={a.id} value={a.id}>{a.name || a.id}</option>)}
     </SettingsSelect>
-    {error && <span role="alert">{error}</span>}
+    {error && <span role="alert"><UserFacingErrorText error={error} /></span>}
   </>;
 }
 
@@ -442,7 +444,7 @@ export function MultiAgentsSettingsPanel({
           );
       })
       .catch((error) => {
-        if (!disposed) setFailure(t("multiAgents.accountNamesFailed", { message: String(error) }));
+        if (!disposed) setFailure(t("multiAgents.accountNamesFailed", { message: formatUserFacingError(error, { translate: t }) }));
       });
     return () => {
       disposed = true;
@@ -507,7 +509,7 @@ export function MultiAgentsSettingsPanel({
     >
       {(failure || error) && (
         <p role="alert" className="multi-agents-notice is-error">
-          {failure || error}
+          <UserFacingErrorText error={failure || error} />
         </p>
       )}
       {!draft ? (
@@ -800,7 +802,7 @@ export function MultiAgentsChoices({
       <p>{t("multiAgents.choicesHint")}</p>
       {loadError && (
         <p role="alert" className="multi-agents-error">
-          {t("multiAgents.unableToLoadConfigurations")}{loadError}
+          {t("multiAgents.unableToLoadConfigurations")}<UserFacingErrorText error={loadError} />
         </p>
       )}
       {configs.map((config) => {
@@ -1540,13 +1542,13 @@ function MultiAgentsPopover({
           )}
           {task.error && (
             <p className={displayStatus === "awaiting_plan" ? "multi-agents-pop-note is-warning" : "multi-agents-pop-note is-danger"}>
-              {task.error}
+              <UserFacingErrorText error={task.error} />
             </p>
           )}
           {task.integrationError && (
             <p className="multi-agents-pop-note is-danger">
               {t("multiAgents.integrationConflict")}
-              {task.integrationError}
+              <UserFacingErrorText error={task.integrationError} />
             </p>
           )}
           {task.integrationResolution && (
@@ -1592,7 +1594,7 @@ function MultiAgentsPopover({
                     {(attempt.error || attempt.result) && (
                       <>
                         <br />
-                        {attempt.error || attempt.result}
+                        {attempt.error ? <UserFacingErrorText error={attempt.error} /> : attempt.result}
                       </>
                     )}
                   </p>
@@ -1713,12 +1715,12 @@ export function MultiAgentsRunPanel({
       {loadError && (
         <p role="alert" className="multi-agents-notice is-error">
           {t("multiAgents.unableToLoadMultiAgentsStatus")}
-          {loadError}
+          <UserFacingErrorText error={loadError} />
         </p>
       )}
       {error && (
         <p role="alert" className="multi-agents-notice is-error">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       )}
       {runs.map((run) => {

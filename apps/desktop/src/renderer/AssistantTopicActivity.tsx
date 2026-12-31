@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import {i18n} from "./i18n";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
@@ -323,7 +324,7 @@ function ActivityItem({
               </button>
             </small>
           )}
-          {error && <p role="alert">{error}</p>}
+          {error && <p role="alert"><UserFacingErrorText error={error} /></p>}
         </div>
       )}
     </article>
@@ -443,7 +444,7 @@ export function TopicActivity({ assistantId, threadId }: { assistantId: string; 
   if (error)
     return (
       <div className="ma-panel ma-empty" role="status">
-        {error} <SettingsButton onClick={() => void reload()}>{ui("刷新")}</SettingsButton>
+        <UserFacingErrorText error={error} /> <SettingsButton onClick={() => void reload()}>{ui("刷新")}</SettingsButton>
       </div>
     );
   if (!view) return null;

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Crosshair, X } from "lucide-react";
@@ -68,7 +69,7 @@ export function BrowserSelectionPreview() {
           <strong id={titleId}>{t("browser.selection.preview")}</strong>
           <button ref={closeRef} type="button" onClick={() => setId(undefined)} aria-label={t("browser.selection.close")}><X size={18} /></button>
         </header>
-        {error ? <p className="browser-selection-error" role="alert">{error}</p> : null}
+        {error ? <p className="browser-selection-error" role="alert"><UserFacingErrorText error={error} /></p> : null}
         {preview ? <>
           <div className="browser-selection-details">
             <strong>{preview.selection.title}</strong>

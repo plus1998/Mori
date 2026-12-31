@@ -1,3 +1,4 @@
+import { formatUserFacingError as formatNativeUserError, redactErrorDetails } from "../shared/user-facing-error";
 import { FirstRunStore, registerFirstRunHandlers } from "./first-run-store";
 import { createAssistantSdkBindingFactory } from "./mori-assistant-sdk-binding";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -3423,10 +3424,11 @@ async function createMainWindow(
     if (displayShortcut) {
       event.preventDefault();
       void displayControl.toggle(displayShortcut[1]).catch((error) => {
+        logUpstream("desktop.display-control-failed", { message: redactErrorDetails(errorMessage(error)) });
         void dialog.showMessageBox(window, {
           type: "error",
           title: mainText("native.screenControlFailed"),
-          message: errorMessage(localizeExpectedIpcError(error)),
+          message: formatNativeUserError(errorMessage(localizeExpectedIpcError(error)), { translate: key => mainText(key as Parameters<typeof mainText>[0]) }),
         });
       });
       return;
@@ -6190,7 +6192,7 @@ app
     try {
       dialog.showErrorBox(
         mainText("native.startupFailed"),
-        `${startupError.message}\n\n${mainText("native.startupLog", { path: getUpstreamLogFilePath() })}`,
+        `${formatNativeUserError(startupError, { translate: key => mainText(key as Parameters<typeof mainText>[0]) })}\n\n${mainText("native.startupLog", { path: getUpstreamLogFilePath() })}`,
       );
     } finally {
       app.quit();

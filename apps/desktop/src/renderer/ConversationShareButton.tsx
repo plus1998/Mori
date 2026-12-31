@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Copy, ExternalLink, Share2, X } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -128,7 +129,7 @@ export function ConversationShareDialog({ threadId, onClose, returnFocusRef }: C
           ) : null}
           {error ? (
             <p className="conversation-share-error" role="alert">
-              {error}
+              <UserFacingErrorText error={error} />
             </p>
           ) : null}
         </div>

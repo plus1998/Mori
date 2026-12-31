@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Diff } from "lucide-react";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -81,7 +82,7 @@ export function WorkspaceChangesCard({ summary, threadId }: WorkspaceChangesCard
         <p className="workspace-changes-note">{t("workspace.diff.notCommitted")}</p>
         {error ? (
           <p className="workspace-changes-error" role="alert">
-            {error}
+            <UserFacingErrorText error={error} />
           </p>
         ) : null}
       </div>

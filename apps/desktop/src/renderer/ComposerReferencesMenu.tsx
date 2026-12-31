@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ComposerReferenceIcon } from "./ComposerReferenceIcon";
 import { AtSign, CornerDownLeft, X } from "lucide-react";
 import { useEffect, useRef, type RefObject } from "react";
@@ -101,7 +102,7 @@ export function ComposerReferencesMenu({
       >
         {error ? (
           <p role="alert" className="composer-references-empty">
-            {error}
+            <UserFacingErrorText error={error} />
           </p>
         ) : loading ? (
           <p className="composer-references-empty">{t("composer.references.loading")}</p>

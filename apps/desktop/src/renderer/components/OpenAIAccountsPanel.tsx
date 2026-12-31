@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "../user-facing-error";
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import { AccountTerminalDialog } from "./AccountTerminalDialog";
 import { CustomSelect } from "./CustomSelect";
 import type { SchedulingProjectOption } from "../SchedulingProjectField";
@@ -508,7 +510,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
   const [draggedAccountId, setDraggedAccountId] = useState<string | null>(null);
   const [accountDropTarget, setAccountDropTarget] = useState<{ id: string; position: "before" | "after" } | null>(null);
   const [operationError, setOperationError] = useState(() => initialOrder.error
-    ? t("settings.openaiAccounts.orderLoadFailed", { message: initialOrder.error }) : "");
+    ? t("settings.openaiAccounts.orderLoadFailed", { message: formatUserFacingError(initialOrder.error, { translate: t }) }) : "");
   const [searchQuery, setSearchQuery] = useState("");
   const [sharingAccountId, setSharingAccountId] = useState<string | null | undefined>();
   const [statusFilter, setStatusFilter] = useState<AccountLoginFilter>("all");
@@ -978,7 +980,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
       setWakeStatus((previous) => ({ ...previous, [accountId]: {
         phase: "done",
         message: result.quotaError
-          ? t("settings.openaiAccounts.wokeQuotaFailed", { message: result.quotaError })
+          ? t("settings.openaiAccounts.wokeQuotaFailed", { message: formatUserFacingError(result.quotaError, { translate: t }) })
           : t("settings.openaiAccounts.woke"),
         reply: result.reply,
       } }));
@@ -986,7 +988,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
     } catch (error) {
       setWakeStatus((previous) => ({ ...previous, [accountId]: {
         phase: "error",
-        message: t("settings.openaiAccounts.wakeFailed", { message: error instanceof Error ? error.message : String(error) }),
+        message: t("settings.openaiAccounts.wakeFailed", { message: formatUserFacingError(error, { translate: t }) }),
       } }));
     } finally {
       wakingRef.current = false;
@@ -1352,7 +1354,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
       setImportText("");
       await refresh();
     } catch (error) {
-      setImportMessage(error instanceof Error ? error.message : String(error));
+      setImportMessage(formatUserFacingError(error, { translate: t }));
     } finally {
       setBusy(false);
     }
@@ -1524,10 +1526,10 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
       </div>
 
       {loadError && snapshot !== undefined ? <div className="codex-account-sync-error" role="alert">
-        {t("settings.openaiAccounts.loadFailed", { message: loadError })}
+        {t("settings.openaiAccounts.loadFailed", { message: formatUserFacingError(loadError, { translate: t }) })}
         <button type="button" className="chatgpt-inline-link" onClick={() => void refresh()}>{t("common.retry")}</button>
       </div> : null}
-      {operationError ? <div className="codex-account-sync-error">{operationError}</div> : null}
+      {operationError ? <div className="codex-account-sync-error"><UserFacingErrorText error={operationError} /></div> : null}
       {snapshot !== undefined && eco?.openAIAccountsSetCodexDesktopAccount ? (
         <div className="codex-desktop-sync-bar">
           <div className="codex-desktop-sync-meta">
@@ -1577,7 +1579,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
             ) : null}
             {desktopSyncState?.lastSyncError && !desktopSyncState.externalChange ? (
               <p className="codex-desktop-sync-error" role="alert">
-                {t("settings.openaiAccounts.codexDesktopSyncFailed", { message: desktopSyncState.lastSyncError })}
+                {t("settings.openaiAccounts.codexDesktopSyncFailed", { message: formatUserFacingError(desktopSyncState.lastSyncError, { translate: t }) })}
               </p>
             ) : null}
           </div>
@@ -1663,7 +1665,7 @@ function OpenAIAccountsContent({ onError, data, onOpenConnection, projects = [],
       {snapshot === undefined ? loadError ? (
         <div className="codex-empty-state" role="alert">
           <strong>{t("settings.openaiAccounts.listLoadFailed")}</strong>
-          <p>{loadError}</p>
+          <p><UserFacingErrorText error={loadError} /></p>
           <button type="button" className="settings-primary-button" onClick={() => void refresh()}>{t("common.retry")}</button>
         </div>
       ) : (

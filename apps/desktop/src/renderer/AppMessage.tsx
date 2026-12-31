@@ -1,3 +1,6 @@
+import "./user-error-details.css";
+import { formatUserFacingError, getUserFacingError } from "./user-facing-error";
+import { useTranslation } from "react-i18next";
 import { i18n } from "./i18n";
 import { useCallback, useEffect, useState } from "react";
 
@@ -45,10 +48,15 @@ export function AppMessage({
   onDismiss,
   durationMs = DEFAULT_DURATION_MS[kind],
 }: AppMessageProps) {
+  const { t } = useTranslation();
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  useEffect(() => setDetailsOpen(false), [message, kind]);
+  const presentation = kind === "error" ? getUserFacingError(message, { translate: t }) : undefined;
   useEffect(() => {
+    if (detailsOpen) return;
     const timer = setTimeout(onDismiss, durationMs);
     return () => clearTimeout(timer);
-  }, [message, durationMs, onDismiss, kind]);
+  }, [message, durationMs, onDismiss, kind, detailsOpen]);
 
   return (
     <div
@@ -56,7 +64,8 @@ export function AppMessage({
       role={kind === "error" ? "alert" : "status"}
       aria-live={kind === "error" ? "assertive" : "polite"}
     >
-      {message}
+      {presentation?.message ?? message}
+      {presentation?.detail ? <details key={message} className="user-error-details" onToggle={event => setDetailsOpen(event.currentTarget.open)}><summary>{t("userError.details")}</summary><pre>{presentation.detail}</pre></details> : null}
     </div>
   );
 }
@@ -68,12 +77,7 @@ export function formatDurationMs(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-/** Strip Electron's `Error invoking remote method '…': Error: …` wrapper for UI display. */
+/** Compatibility entrypoint: format only after the IPC operation has failed. */
 export function formatIpcInvokeError(caught: unknown, fallback = i18n.t("desktopGlobal.operationFailed")): string {
-  const raw = caught instanceof Error ? caught.message : String(caught);
-  const stripped = raw
-    .replace(/^Error invoking remote method '[^']+':\s*/i, "")
-    .replace(/^Error:\s*/i, "")
-    .trim();
-  return stripped || fallback;
+  return formatUserFacingError(caught, { fallback });
 }

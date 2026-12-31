@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import {
   Archive,
   ArchiveRestore,
@@ -661,7 +662,7 @@ function ProjectSidebarTreeView({
                   ...(execution?.status ? { planExecutionStatus: execution.status } : {}),
                 });
                 const executionError = execution?.error
-                  ? t("planExecution.loadFailed", { detail: execution.error }) : undefined;
+                  ? t("planExecution.loadFailed", { detail: formatUserFacingError(execution.error, { translate: t }) }) : undefined;
                 const isThreadUnread = !memberEntry && unreadThreadIds.has(thread.id);
                 const hasThreadStatusIndicator =
                   isThreadAwaitingApproval ||
@@ -727,7 +728,7 @@ function ProjectSidebarTreeView({
                       {hasThreadStatusIndicator ? (
                         <span className="chat-item-meta">
                           {executionError && !pendingBashApprovalThreadIds?.has(thread.id) ? (
-                            <span className="status-dot failed" title={executionError} role="img" aria-label={executionError} />
+                            <span className="status-dot failed" title={executionError ? formatUserFacingError(executionError) : undefined} role="img" aria-label={executionError ? formatUserFacingError(executionError) : undefined} />
                           ) : isThreadAwaitingApproval ? (
                             <span
                               className="chat-item-approval"
