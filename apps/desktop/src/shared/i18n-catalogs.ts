@@ -1,3 +1,4 @@
+import { userFacingErrorTranslations } from "./user-facing-error-i18n";
 import { firstRunTranslations } from "./first-run-i18n";
 import { desktopGlobalTranslations } from "./desktop-global-i18n";
 import { executionSettingsTranslations } from "./execution-settings-i18n";
@@ -15,6 +16,7 @@ export const i18nCatalogs = {
   "zh-CN": {
     translation: {
       ...desktopGlobalTranslations["zh-CN"],
+      ...userFacingErrorTranslations["zh-CN"],
       ...firstRunTranslations["zh-CN"],
       "mediaCatalog.loading": "正在加载…",
       "mediaCatalog.failed": "无法读取候选模型",
@@ -5221,6 +5223,7 @@ export const i18nCatalogs = {
   "en-US": {
     translation: {
       ...desktopGlobalTranslations["en-US"],
+      ...userFacingErrorTranslations["en-US"],
       ...firstRunTranslations["en-US"],
       "mediaCatalog.loading": "Loading…",
       "mediaCatalog.failed": "Unable to load models",
