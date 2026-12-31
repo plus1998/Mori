@@ -8,6 +8,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
   const state=(p=page)=>p.evaluate(()=>window.eco!.getFirstRunState());
   const checkState=async(wanted:FirstRunState,p=page)=>expect.poll(()=>state(p)).toEqual(wanted);
   const snap=(p=page)=>p.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
+  const darkCompact=process.argv.includes("--dark");
   const software=page.locator(".first-run-screen");await expect(software).toBeVisible({timeout:30000});
   await expect(software.getByRole("heading",{name:"Mori，一个工作台就够了"})).toBeVisible();
   await expect.poll(()=>software.locator(".first-run-orbit-harness img").evaluateAll(imgs=>imgs.length===5&&imgs.every(i=>(i as HTMLImageElement).complete&&(i as HTMLImageElement).naturalWidth>0))).toBe(true);
@@ -23,7 +24,13 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
   await page.screenshot({path:path.join(root,"first-run-welcome-en-dark.png")});
   await software.getByRole("button",{name:"Switch to Simplified Chinese",exact:true}).click();
   await expect(software.getByRole("heading",{name:"Mori，一个工作台就够了"})).toBeVisible();
-  if(await page.locator("html").getAttribute("data-theme")==="dark")await software.getByRole("button",{name:"切换浅色或深色",exact:true}).click();
+  if(darkCompact){
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith("http://127.0.0.1:"))!.setContentSize(1050,620));
+    await expect.poll(()=>page.evaluate(()=>innerHeight)).toBeLessThanOrEqual(640);
+    await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
+    await expect(software.getByRole("button",{name:"开始使用",exact:true})).toBeVisible();
+    await page.screenshot({path:path.join(root,"first-run-compact-welcome-dark.png")});
+  }else if(await page.locator("html").getAttribute("data-theme")==="dark")await software.getByRole("button",{name:"切换浅色或深色",exact:true}).click();
   if(skip){
     if(skipModel){
       await software.getByRole("button",{name:"开始使用",exact:true}).click();await expect(software.getByRole("heading",{name:"选择一个 AI 引擎"})).toBeVisible();
@@ -78,8 +85,19 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
   await expect(guide.getByText("把日常任务和需要持续跟进的事情交给我。",{exact:true})).toBeVisible();await page.screenshot({path:path.join(root,"first-run-bud-welcome.png")});
   if(skip){
     if(skipModel){
-      await guide.getByRole("button",{name:"开始设置",exact:true}).click();await guide.getByRole("button",{name:"继续",exact:true}).click();
+      await guide.getByRole("button",{name:"开始设置",exact:true}).click();
+      if(darkCompact){
+        await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
+        await expect(guide.getByRole("tab",{name:"森系精灵",exact:true})).toBeVisible();
+        await page.screenshot({path:path.join(root,"first-run-compact-bud-identity-dark.png")});
+        const textarea=guide.getByRole("textbox",{name:"角色指令（可选）",exact:true});await textarea.scrollIntoViewIfNeeded();await expect(textarea).toBeVisible();
+        const geometry=await guide.evaluate(el=>{const body=el.querySelector(".first-run-body")!,footer=el.querySelector(".first-run-footer")!,b=body.getBoundingClientRect(),f=footer.getBoundingClientRect();return {scrolls:body.scrollHeight>body.clientHeight,footerFits:f.bottom<=innerHeight,bodyEnd:b.bottom,footerTop:f.top};});
+        expect(geometry.scrolls).toBe(true);expect(geometry.footerFits).toBe(true);expect(geometry.bodyEnd).toBeLessThanOrEqual(geometry.footerTop+1);
+        await page.screenshot({path:path.join(root,"first-run-compact-bud-scroll-dark.png")});
+      }
+      await guide.getByRole("button",{name:"继续",exact:true}).click();
       await expect(guide.getByRole("button",{name:"继续",exact:true})).toBeDisabled();
+      if(darkCompact)await page.screenshot({path:path.join(root,"first-run-compact-bud-model-dark.png")});
       await guide.getByRole("button",{name:"连接或管理",exact:true}).click();await expect(guide.locator(".first-run-connection-panel .models-settings-tabs")).toBeVisible({timeout:15000});
       await guide.getByRole("button",{name:"返回引导",exact:true}).click();await guide.getByRole("button",{name:"稍后连接",exact:true}).click();
       await expect(guide.getByText("模型尚未配置；暂时只能浏览，稍后可在对话中选择模型。",{exact:true})).toBeVisible();await page.screenshot({path:path.join(root,"first-run-bud-unconfigured.png")});
@@ -112,6 +130,6 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
   await reopened.getByRole("button",{name:"设置",exact:true}).click();await reopened.locator(".settings-nav").getByRole("button",{name:"常规",exact:true}).click();const reopenButton=reopened.getByRole("button",{name:"重新运行首次引导",exact:true});await expect(reopenButton).toBeVisible({timeout:15000});await reopened.screenshot({path:path.join(root,"first-run-explicit-reopen.png")});await reopenButton.click();
   await expect(reopened.locator(".first-run-screen")).toBeVisible();await reopened.locator(".first-run-screen").getByRole("button",{name:"先浏览工作台",exact:true}).click();await expect(reopened.locator(".first-run-screen")).toHaveCount(0);await checkState(before,reopened);
   const marker=JSON.parse(await fs.readFile(path.join(profile,"first-run-state.json"),"utf8"));expect(marker).toMatchObject({installation:"fresh",...before});
-  await fs.writeFile(path.join(root,"first-run-reconciliation.json"),JSON.stringify({skip,skipModel,marker,explicitReopen:true,softwareWelcome:true,allFiveRealIcons:true,localeTheme:true,realProviderSettings:!skip,realModelRoute:!skip,realProject:!skip,firstDraftNotSent:true,assistantIdentity:!skip,optionalConnectionCancel:!skip,noDuplicateAssistant:true,restart:true},null,2));
+  await fs.writeFile(path.join(root,"first-run-reconciliation.json"),JSON.stringify({skip,skipModel,darkCompact,marker,explicitReopen:true,softwareWelcome:true,allFiveRealIcons:true,localeTheme:true,realProviderSettings:!skip,realModelRoute:!skip,realProject:!skip,firstDraftNotSent:true,assistantIdentity:!skip,optionalConnectionCancel:!skip,noDuplicateAssistant:true,restart:true},null,2));
   console.log("PASS real first-run software and Bud flow, independent durable outcomes, restart, no real external activity.");
 }
