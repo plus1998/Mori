@@ -168,7 +168,7 @@ const en: Record<keyof typeof zh, string> = {
   "firstRun.changed": "Settings changed in another window. Reopen setup to continue.",
   "firstRun.noDraftOverwrite": "An existing draft was left unchanged.",
   "firstRun.theme": "Switch light or dark theme",
-  "firstRun.language": "切换到中文",
+  "firstRun.language": "Switch to Simplified Chinese",
   "firstRun.cancelChanges": "Discard unsaved changes?",
 };
 export const firstRunTranslations = { "zh-CN": zh, "en-US": en } as const;

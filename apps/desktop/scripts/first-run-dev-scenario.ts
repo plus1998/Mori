@@ -21,7 +21,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
   if(await page.locator("html").getAttribute("data-theme")!=="dark")await software.getByRole("button",{name:"Switch light or dark theme",exact:true}).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
   await page.screenshot({path:path.join(root,"first-run-welcome-en-dark.png")});
-  await software.getByRole("button",{name:"切换到中文",exact:true}).click();
+  await software.getByRole("button",{name:"Switch to Simplified Chinese",exact:true}).click();
   await expect(software.getByRole("heading",{name:"Mori，一个工作台就够了"})).toBeVisible();
   if(await page.locator("html").getAttribute("data-theme")==="dark")await software.getByRole("button",{name:"切换浅色或深色",exact:true}).click();
   if(skip){
