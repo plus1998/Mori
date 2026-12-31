@@ -2398,6 +2398,32 @@ class DesktopRpc implements ReadAloudRemote {
     return ThreadSummary.fromJson(result['thread'] as Map<String, dynamic>);
   }
 
+  /// Use the desktop's existing context-handoff command and authenticated V2
+  /// envelope rather than reconstructing a running thread's identity locally.
+  Future<ThreadSummary> switchThreadHarness({
+    required String threadId,
+    required String coreKind,
+    String? acpAgentId,
+    required ThreadRuntimeConfigInput runtimeConfig,
+  }) async {
+    final request = await _v2CommandEnvelope(
+      threadId: threadId,
+      operation: 'switch-harness',
+      payload: {
+        'coreKind': coreKind,
+        'acpAgentId': ?acpAgentId,
+        'runtimeConfig': runtimeConfig.toJson(),
+      },
+    );
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'thread:switch-harness',
+      [request],
+      deadlineMs: 90000,
+    );
+    return ThreadSummary.fromJson(result['thread'] as Map<String, dynamic>);
+  }
+
   Future<ThreadSummary> updateRuntimeConfig({
     required String threadId,
     required ThreadRuntimeConfigInput runtimeConfig,
@@ -2518,6 +2544,9 @@ class DesktopRpc implements ReadAloudRemote {
   Future<List<GrokModelOption>> listGrokModels() =>
       _listAcpModels('grok:models-list', const []);
 
+  Future<List<GrokModelOption>> listGrokAccountModels(String accountId) =>
+      _listAcpModels('grok:models-list', [accountId], deadlineMs: 45000);
+
   Future<GrokQuotaSnapshot?> grokQuotaSnapshot(String threadId) async {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
@@ -2528,6 +2557,14 @@ class DesktopRpc implements ReadAloudRemote {
     return account == null
         ? null
         : GrokQuotaSnapshot.fromJson(account as Map<String, dynamic>);
+  }
+
+  Future<GrokQuotaSnapshot?> grokDraftQuotaSnapshotForAccount(String accountId) async {
+    final result = await _client.invoke<Map<String,dynamic>>(
+      desktopDeviceId, 'grok:quota-snapshot', ['', accountId],
+    );
+    final account = result['account'];
+    return account == null ? null : GrokQuotaSnapshot.fromJson(account as Map<String,dynamic>);
   }
 
   Future<String?> refreshGrokQuota(String accountId) async {

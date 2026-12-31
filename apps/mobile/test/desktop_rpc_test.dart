@@ -541,6 +541,34 @@ void main() {
     expect(client.args, ['work']);
   });
 
+  test('Grok account catalog and draft quota use exact selected account', () async {
+    final client = _RecordingEcoCenterClient();
+    final rpc = DesktopRpc(client, 'desktop_1');
+    await rpc.listGrokAccountModels('account_2');
+    expect(client.channel, 'grok:models-list');
+    expect(client.args, ['account_2']);
+    await rpc.grokDraftQuotaSnapshotForAccount('account_2');
+    expect(client.channel, 'grok:quota-snapshot');
+    expect(client.args, ['', 'account_2']);
+  });
+
+  test('quota-pool Harness switch uses authenticated V2 mutation and exact account', () async {
+    final client = _RecordingEcoCenterClient();
+    final rpc = DesktopRpc(client, 'desktop_1');
+    final config = ThreadRuntimeConfig(grokAccountId: 'account_2', grokModelId: 'actual-model',
+        subagentEnabled: const {}, sessionMode: 'agent', bashReviewMode: 'always');
+    final saved = await rpc.switchThreadHarness(threadId: 'thr_1',coreKind: 'acp',acpAgentId: 'grok',runtimeConfig: config);
+    expect(client.channel, 'thread:switch-harness');
+    final payload = client.args!.single as Map;
+    expect(payload['principalId'],'user_1');
+    expect(payload['threadId'],'thr_1');
+    expect(payload['expectedHistoryRevision'],0);
+    expect(payload['clientCommandId'],startsWith('command_switch-harness_'));
+    expect(payload['acpAgentId'],'grok');
+    expect((payload['runtimeConfig'] as Map)['grokAccountId'],'account_2');
+    expect(saved.runtimeConfig?.grokAccountId,'account_2');
+  });
+
   test('listGrokModels uses the dedicated Grok CLI channel', () async {
     final client = _RecordingEcoCenterClient();
     final rpc = DesktopRpc(client, 'desktop_1');
@@ -1376,6 +1404,11 @@ class _RecordingEcoCenterClient extends EcoCenterClient {
             'updatedAt': '2026-08-22T00:00:00.000Z',
           }
           as T;
+    }
+    if (channel == 'thread:switch-harness') {
+      final payload = args.single as Map<String,dynamic>;
+      return {'thread':{'id':payload['threadId'],'coreKind':payload['coreKind'],
+          'acpAgentId':payload['acpAgentId'],'runtimeConfig':payload['runtimeConfig']}} as T;
     }
     if (channel == 'thread:follow-up-queue-paused') {
       final payload = args.first as Map<String, dynamic>;

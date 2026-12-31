@@ -1204,12 +1204,15 @@ final candidateModelsProvider =
       return rpc.listCandidateModels(providerId);
     });
 
-final grokModelsProvider = FutureProvider<List<GrokModelOption>>((
-  ref,
-) async {
+final grokModelsProvider = FutureProvider<List<GrokModelOption>>((ref) async {
   final rpc = ref.watch(desktopRpcProvider);
   if (rpc == null) return const [];
-  return rpc.listGrokModels();
+  final accountId = ref.watch(
+    runtimeConfigProvider.select((config) => config?.grokAccountId),
+  );
+  return accountId == null || accountId.isEmpty
+      ? rpc.listGrokModels()
+      : rpc.listGrokAccountModels(accountId);
 });
 
 final antigravityAccountsProvider =

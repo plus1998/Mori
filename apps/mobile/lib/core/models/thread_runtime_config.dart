@@ -279,6 +279,7 @@ ThreadRuntimeConfig buildAcpRuntimeConfig({
   WorkflowSettingsSnapshot? workflow,
   String? acpAgentId,
   String? grokModelId,
+  String? grokAccountId,
   String? antigravityAccountId,
   String? antigravityModelId,
   String? antigravityThinkingLevel,
@@ -306,6 +307,7 @@ ThreadRuntimeConfig buildAcpRuntimeConfig({
       ? null
       : (grokModelId ?? workflow?.acpGrokModelId)?.trim();
   return ThreadRuntimeConfig(
+    grokAccountId: isAntigravity ? null : grokAccountId,
     grokModelId: selectedGrokModelId?.isEmpty == true
         ? null
         : selectedGrokModelId,

@@ -80,6 +80,8 @@ class SessionComposer extends ConsumerStatefulWidget {
     this.hostUiFeatures = AcpHostUiFeatures.showAll,
     this.onScheduledThreadCreated,
     this.subagentDraft,
+    this.quotaSuggestion,
+    this.routeMutationBusy = false,
   });
 
   final TextEditingController controller;
@@ -116,6 +118,8 @@ class SessionComposer extends ConsumerStatefulWidget {
   final AcpHostUiFeatures hostUiFeatures;
   final ValueChanged<String>? onScheduledThreadCreated;
   final ComposerSubagentDraftScope? subagentDraft;
+  final Widget? quotaSuggestion;
+  final bool routeMutationBusy;
 
   @override
   ConsumerState<SessionComposer> createState() => _SessionComposerState();
@@ -652,7 +656,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
 
   @override
   Widget build(BuildContext context) {
-    final canEditConfig = !widget.isRunning;
+    final canEditConfig = !widget.isRunning && !widget.routeMutationBusy;
     final showSpeechInput =
         _speechBusy || ref.watch(desktopRpcProvider) != null;
     final asrModel = ref.watch(asrStatusProvider).valueOrNull?.model;
@@ -709,6 +713,7 @@ class _SessionComposerState extends ConsumerState<SessionComposer> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (widget.quotaSuggestion != null) widget.quotaSuggestion!,
                     if (widget.onRestoreDraft != null)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
