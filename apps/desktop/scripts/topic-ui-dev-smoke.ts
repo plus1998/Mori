@@ -1,3 +1,4 @@
+import {runCodexLoginProxyScenario} from "./topic-codex-login-proxy-dev-scenario";
 import {runQuickConnectionScenario} from "./topic-quick-connection-dev-scenario";
 import {runFirstRunScenario} from "./first-run-dev-scenario";
 import {runAssistantBilingualScenario} from "./topic-assistant-bilingual-dev-scenario";
@@ -53,7 +54,8 @@ await Promise.all(
   ),
 );
 const backgroundFixture=process.argv.includes("--background");
-const firstRunMode=process.argv.includes("--first-run-fresh")||process.argv.includes("--first-run-skip")||process.argv.includes("--first-run-unconfigured");
+const codexLoginProxyMode=process.argv.includes("--codex-login-proxy");
+const firstRunMode=codexLoginProxyMode||process.argv.includes("--first-run-fresh")||process.argv.includes("--first-run-skip")||process.argv.includes("--first-run-unconfigured");
 const projectOrigin = process.argv.includes("--project-origin");
 const dockOverlap = process.argv.includes("--dock-overlap");
 const modelComposer=process.argv.includes("--composer-model");
@@ -312,7 +314,7 @@ const groupFixture=(workGroupMode||webSidebarMode||trayPrimaryMode||activityNavi
 const loadingFixture=initialLoadingMode&&groupFixture?await seedInitialLoad(profile,home,threadId,groupFixture):undefined;
 const fake = path.join(root, "codex-fixture.cjs");
 if (nativeRounds||trayPrimaryMode||firstRunMode) {
-  await fs.copyFile(path.join(desktop, firstRunMode?"test/fixtures/mori-first-run-codex-login.cjs":"test/fixtures/mori-topic-codex-gui.cjs"), fake);
+  await fs.copyFile(path.join(desktop, codexLoginProxyMode?"test/fixtures/mori-codex-proxy-login.cjs":firstRunMode?"test/fixtures/mori-first-run-codex-login.cjs":"test/fixtures/mori-topic-codex-gui.cjs"), fake);
   await fs.chmod(fake, 0o700);
 }
 async function allocatePort(): Promise<number> {
@@ -476,7 +478,9 @@ try {
   }
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
-  if(firstRunMode){
+  if(codexLoginProxyMode){
+    await runCodexLoginProxyScenario(page,app!,root);
+  }else if(firstRunMode){
     await runFirstRunScenario({page,app:app!,root,profile,workspace,skip:process.argv.includes("--first-run-skip")||process.argv.includes("--first-run-unconfigured"),skipModel:process.argv.includes("--first-run-unconfigured"),reopen:async()=>{await app!.close();app=undefined;return openRealDesktop();}});
   }else if(quickConnectionMode){
     await runQuickConnectionScenario(page,root);
