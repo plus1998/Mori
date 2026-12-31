@@ -153,6 +153,7 @@ export function ComposerMainModelPicker({
   assistantCandidateLabels,
   initialCustomProviderId,
   initialLoginAccountId,
+  initialOAuthAccountId,
   mainAccountId,
   onClear,
   onManageAccounts,
@@ -181,6 +182,8 @@ export function ComposerMainModelPicker({
   initialCustomProviderId?: string | undefined;
   /** Initial unsaved Codex authorization; never overrides an existing ModelRef. */
   initialLoginAccountId?: string | undefined;
+  /** Initial OAuth account when pre-selected outside the picker; never overrides an existing ModelRef. */
+  initialOAuthAccountId?: string | undefined;
   mainAccountId?: string | undefined;
   onClear?: (() => void | Promise<void>) | undefined;
   onManageAccounts?: (() => void) | undefined;
@@ -226,8 +229,8 @@ export function ComposerMainModelPicker({
   const [preferredEffort, setPreferredEffort] = useState<ThinkingEffort>(model?.thinkingEffort ?? "low");
   const [query, setQuery] = useState("");
   const [source, setSource] = useState<Source>(model?.providerId === "openai" ? "login"
-    : model?.providerId === "eco-coding-chatgpt" ? "oauth" : model?.providerId ?? (initialLoginAccountId?"login":""));
-  const [accountId, setAccountId] = useState(model?.accountId ?? (!model?initialLoginAccountId??"":""));
+    : model?.providerId === "eco-coding-chatgpt" ? "oauth" : model?.providerId ?? (initialLoginAccountId ? "login" : initialOAuthAccountId ? "oauth" : ""));
+  const [accountId, setAccountId] = useState(model?.accountId ?? (!model ? initialLoginAccountId ?? initialOAuthAccountId ?? "" : ""));
   const [candidates, setCandidates] = useState<CommitModelOptionView[]>([]);
   const loginListRevision = useRef(0);
   const [loginAccounts, setLoginAccounts] = useState<Account[]>([]);
@@ -283,12 +286,12 @@ export function ComposerMainModelPicker({
   useEffect(() => {
     if (!open) return;
     setSource(model?.providerId === "openai" ? "login"
-      : model?.providerId === "eco-coding-chatgpt" ? "oauth" : model?.providerId ?? (initialLoginAccountId?"login":""));
-    setAccountId(model?.accountId ?? (!model?initialLoginAccountId??"":""));
+      : model?.providerId === "eco-coding-chatgpt" ? "oauth" : model?.providerId ?? (initialLoginAccountId ? "login" : initialOAuthAccountId ? "oauth" : ""));
+    setAccountId(model?.accountId ?? (!model ? initialLoginAccountId ?? initialOAuthAccountId ?? "" : ""));
     setQuery("");
     setActiveChoice(model);
     setPreferredEffort(model?.thinkingEffort ?? "low");
-  }, [open, model?.providerId, model?.accountId,initialLoginAccountId]);
+  }, [open, model?.providerId, model?.accountId, initialLoginAccountId, initialOAuthAccountId]);
 
   useEffect(() => {
     if (managedCatalog || !open || !window.eco) return;

@@ -83,7 +83,7 @@ export async function runCodexLoginProxyScenario(page:Page,app:ElectronApplicati
     // A second account uses a distinct proxy in the external-link path; no
     // Chromium authorization browser is opened. The actual loopback callback
     // must trigger only the second account's native token request.
-    await software.getByRole("button",{name:"添加账号",exact:true}).click();await card("已有账号订阅").click();await card("Codex").click();await card("在自己的浏览器上授权").click();
+    await software.getByRole("button",{name:"添加账号",exact:true}).click();await card("Codex").click();await card("在自己的浏览器上授权").click();
     await panel.getByLabel(/代理.*可选|代理（可选）/).fill(second.url);await panel.getByRole("button",{name:"生成授权链接",exact:true}).click();
     const link=panel.getByLabel(/授权链接/).first();await expect(link).toHaveValue(/^https:\/\/oauth-proxy-fixture.invalid\//,{timeout:20000});
     const auth=new URL(await link.inputValue()),callback=new URL(auth.searchParams.get("redirect_uri")!);callback.searchParams.set("state",auth.searchParams.get("state")!);callback.searchParams.set("code","isolated-ok");

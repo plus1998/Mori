@@ -25,12 +25,14 @@ export interface RecommendedAccountsEditorProps {
   value: RecommendedAccountPolicy;
   onChange: (next: RecommendedAccountPolicy) => void;
   disabled?: boolean;
+  onPoolDialogClose?: () => void;
 }
 
 export function RecommendedAccountsEditor({
   value,
   onChange,
   disabled = false,
+  onPoolDialogClose,
 }: RecommendedAccountsEditorProps) {
   const { t: translate } = useTranslation();
   const pools = useQuotaPools();
@@ -95,7 +97,7 @@ export function RecommendedAccountsEditor({
       )}
       {manage && (
         <Suspense fallback={<span>{translate("common.loading")}</span>}>
-          <PoolDialog manageOnly initialTab={manage} onClose={() => setManage(undefined)} />
+          <PoolDialog manageOnly initialTab={manage} onClose={() => { setManage(undefined); onPoolDialogClose?.(); }} />
         </Suspense>
       )}
     </div>

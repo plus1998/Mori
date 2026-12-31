@@ -247,11 +247,11 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     await software.getByRole("button",{name:"Switch to English",exact:true}).click();await geometryCheck(software,5);await page.screenshot({path:path.join(root,"first-run-aligned-harness-en.png")});
     await software.getByRole("button",{name:"Switch to Simplified Chinese",exact:true}).click();
     await software.getByRole("button",{name:"添加账号",exact:true}).click();
-    await checkAccess(software);
+    await expect(software.getByRole("heading",{name:"选择你的订阅账号",exact:true})).toBeVisible();
     // Explicitly starting another Codex account cannot inherit or overwrite
     // the first account's proxy; it starts with the system-default blank field.
     await app.evaluate(()=>{(globalThis as any).__moriFirstRunFailAuth=true;});
-    await card(software,"已有账号订阅").click();await card(software,"Codex").click();
+    await card(software,"Codex").click();
     await card(software,"在 Mori 内登录").click();await card(software,"使用 Mori 浏览器").click();
     await expect(proxy).toHaveValue("");
     await proxy.fill(syntheticProxies.second);

@@ -38,6 +38,7 @@
 .first-run-radio { flex:none;border:1px solid var(--border-subtle);border-radius:50%;width:15px;height:15px;display:grid;place-items:center;margin-left:auto;color:white; }
 .first-run-choice[aria-pressed=true] .first-run-radio {background:#1688ff;border-color:#1688ff;}
 .first-run-fields {margin-top:13px;}
+.first-run-recommended-panel {margin-top:13px;padding:12px 14px;border:1px solid var(--border-subtle);border-radius:9px;}
 .first-run-row {display:flex;align-items:center;justify-content:space-between;padding:9px 12px;gap:14px;min-height:43px; min-width:0;font-size:13px;}
 .first-run-row>span {font-weight:530;flex-shrink:0;}
 .first-run-row select {max-width:min(65%,335px);}
@@ -116,6 +117,13 @@ html[data-theme=dark] .first-run-orbit-mori{background:#2d2d2d;border-color:#484
 .first-run-account-state{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;max-width:78%;}
 .first-run-account-state small{font-size:12px;color:var(--text-muted);overflow-wrap:anywhere;text-align:end;}
 .first-run-account-state .settings-ui-button{flex:none;white-space:nowrap;}
+.first-run-connection-mode{display:flex;gap:3px;padding:3px;border:1px solid var(--border-subtle);border-radius:9px;background:var(--nav-hover);margin:0 0 2px;}
+.first-run-connection-mode button{flex:1;min-width:0;min-height:31px;padding:4px 10px;border:0;border-radius:6px;background:transparent;color:var(--text-muted);font:inherit;font-size:13px;font-weight:530;white-space:nowrap;cursor:pointer;}
+.first-run-connection-mode button[aria-pressed=true]{background:var(--bg-main);color:var(--text-primary);box-shadow:0 1px 3px rgb(0 0 0 / 8%);}
+.first-run-connection-mode button:focus-visible{outline:2px solid var(--accent,#1688ff);outline-offset:1px;}
+.first-run-account-select-wrap{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;flex:1;}
+.first-run-account-select-wrap .settings-ui-select{min-width:140px;max-width:240px;}
+.first-run-account-select-wrap .settings-ui-button{flex:none;white-space:nowrap;}
 .first-run-row .settings-ui-select {width:auto;min-width:150px;max-width:70%;}
 /* The legacy assistant settings form stacks arbitrary labels vertically; the
  * first-run surface uses the same controls in compact native-style rows. */
