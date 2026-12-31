@@ -1694,6 +1694,7 @@ function App() {
             icon: Settings,
             keywords: [
               t("settings.preferences.general"),
+              t("firstRun.reopen"),
               t("settings.language"),
               ...(window.eco?.platform === "darwin" ? ["菜单栏聊天", "状态栏", "Menu bar chat", "Mori"] : []),
               t("settings.cacheBreakTips"),
@@ -18132,6 +18133,7 @@ function App() {
                     onSave={saveNotificationSettingsSnapshot}
                     localePreference={localePreference}
                     onLocalePreferenceChange={setLocalePreference}
+                    onOpenSetup={()=>{setSettingsOpen(false);setFirstRunGuide(true);}}
                     cacheBreakTipsEnabled={promptCacheTipPreferences.enabled}
                     onCacheBreakTipsEnabledChange={(enabled) => setPromptCacheTipPreferences({ enabled })}
                     followUpDeliveryMode={workflowSettings.followUpDeliveryMode ?? "steer"}
@@ -18169,7 +18171,7 @@ function App() {
                   />
                 )}
 
-                {settingsSection === "general" && (<>
+                {settingsSection === "general" && (
                   <LazyGeneralSettingsPanel
                     theme={appTheme}
                     onThemeChange={setAppTheme}
@@ -18178,8 +18180,7 @@ function App() {
                     terminalPlacement={terminalPlacement}
                     onTerminalPlacementChange={setTerminalPlacement}
                   />
-                  <button type="button" className="first-run-reopen" onClick={()=>{setSettingsOpen(false);setFirstRunGuide(true);}}>{t("firstRun.reopen")}</button>
-                </>)}
+                )}
 
                 {settingsSection === "personalization" && (
                   <LazyPersonalizationSettingsPanel

@@ -1,3 +1,4 @@
+import { SettingsButton } from "./components/SettingsControls";
 import { CustomSelect } from "./components/CustomSelect";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import { Switch } from "./components/Switch";
@@ -22,6 +23,7 @@ interface NotificationPreferencesPanelProps {
   onSave: (settings: NotificationSettingsSnapshot) => Promise<void>;
   localePreference: AppLocalePreference;
   onLocalePreferenceChange: (preference: AppLocalePreference) => void;
+  onOpenSetup?:()=>void;
   cacheBreakTipsEnabled: boolean;
   onCacheBreakTipsEnabledChange: (enabled: boolean) => void;
   followUpDeliveryMode: FollowUpDeliveryMode;
@@ -103,6 +105,7 @@ export function NotificationPreferencesPanel({
   onSave,
   localePreference,
   onLocalePreferenceChange,
+  onOpenSetup,
   cacheBreakTipsEnabled,
   onCacheBreakTipsEnabledChange,
   followUpDeliveryMode,
@@ -188,6 +191,8 @@ export function NotificationPreferencesPanel({
               </span>
             )}
           />
+
+          {onOpenSetup?<SettingsRow label={t("firstRun.software")} control={props=><SettingsButton {...props} type="button" aria-label={t("firstRun.reopen")} onClick={onOpenSetup}>{t("firstRun.reopen")}</SettingsButton>}/>:null}
 
           {typeof window !== "undefined" && isMoriTraySupportedPlatform(window.eco?.platform ?? "") && (
             <MoriTraySetting />
