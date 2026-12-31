@@ -3,7 +3,7 @@ import { getUserFacingError, formatUserFacingError } from "./user-facing-error";
 import { formatModelDisplayName } from "../shared/model-id";
 import { ComposerHoverTooltip } from "./ComposerHoverTooltip";
 import { withCodexLoginAccount } from "../shared/codex-auth-thread";
-import { Check, ChevronDown, CircleHelp, Search, Settings2 } from "lucide-react";
+import { Check, ChevronDown, CircleHelp, Plus, Search, Settings2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { CandidateModelView, CommitModelOptionView, ModelRef, ThinkingEffort } from "../shared/ipc";
@@ -137,6 +137,8 @@ export function ComposerMainModelPicker({
   onSelect,
   onAddProvider,
   quickConnectLabel,
+  addProviderInListLabel,
+  addProviderInListAriaLabel,
   onEditProvider,
   openRequest = 0,
   initialOpen = false,
@@ -200,6 +202,9 @@ export function ComposerMainModelPicker({
   onAddProvider?: (() => void) | undefined;
   /** Show the shared connection action even when configured models exist. */
   quickConnectLabel?: string | undefined;
+  /** Render the add-provider button at the bottom of the provider list instead of a footer row. */
+  addProviderInListLabel?: string | undefined;
+  addProviderInListAriaLabel?: string | undefined;
   onEditProvider?: ((providerId: string) => void) | undefined;
 }) {
   const { t, i18n } = useTranslation();
@@ -764,6 +769,13 @@ export function ComposerMainModelPicker({
                 </button>
               </div>;
             })}
+            {onAddProvider && !readOnly && addProviderInListLabel ? <button type="button"
+              className="composer-main-model-picker-add-provider-item"
+              aria-label={addProviderInListAriaLabel ?? addProviderInListLabel}
+              onClick={() => { setOpen(false); onAddProvider(); }}>
+              <Plus size={14} aria-hidden />
+              <span>{addProviderInListLabel}</span>
+            </button> : null}
           </div>
         </div>
         <div className="composer-main-model-picker-content">
@@ -874,7 +886,7 @@ export function ComposerMainModelPicker({
           </div> : null}
         </div>
       </div>
-      {onAddProvider && !readOnly && (quickConnectLabel || (!loadingData.has("custom") && candidates.length === 0)) ? <button type="button"
+      {onAddProvider && !readOnly && !addProviderInListLabel && (quickConnectLabel || (!loadingData.has("custom") && candidates.length === 0)) ? <button type="button"
         className="composer-main-model-picker-add-provider"
         onClick={() => { setOpen(false); onAddProvider(); }}>
         {quickConnectLabel ?? t("composer.model.addProvider")}

@@ -97,6 +97,7 @@ export function FirstRunModelChoice({route,onRoute,onReady,assistantId,onModelSe
     onRoute(emptyRoute(harness));setConnectedAccount(undefined);
   };
   const isAcp=route.harness==="grok"||route.harness==="antigravity";
+  const isProviderOnly=route.harness==="pi"||route.harness==="claude";
   const accounts=route.harness==="grok"?f?.grok.filter(grokAvailable).map(a=>({id:a.id,name:a.name,version:a.updatedAt}))??[]
     :route.harness==="antigravity"?f?.agy.filter(agyAvailable).map(a=>({id:a.id,name:a.name,version:a.loginGeneration??""}))??[]:[];
   const account=accounts.find(a=>a.id===route.accountId&&a.version===route.accountVersion);
@@ -151,16 +152,16 @@ export function FirstRunModelChoice({route,onRoute,onReady,assistantId,onModelSe
       </button>)}
     </div>
     <div className="first-run-fields">
-      <div className="first-run-row"><span>{t("firstRun.account")}</span><div className="first-run-account-state"><small>{currentAccountLabel??(route.harness==="recommended"&&recommendedReady?t("firstRun.recommendedReady"):t("firstRun.noModel"))}</small><SettingsButton type="button" disabled={!f||disabled} variant="secondary" onClick={()=>openConnection()}>{t("firstRun.addAccount")}<ChevronRight size={13}/></SettingsButton></div></div>
+      {!isProviderOnly?<div className="first-run-row"><span>{t("firstRun.account")}</span><div className="first-run-account-state"><small>{currentAccountLabel??(route.harness==="recommended"&&recommendedReady?t("firstRun.recommendedReady"):t("firstRun.noModel"))}</small><SettingsButton type="button" disabled={!f||disabled} variant="secondary" onClick={()=>openConnection()}>{t("firstRun.addAccount")}<ChevronRight size={13}/></SettingsButton></div></div>:null}
       {isAcp?<>
         <label className="first-run-row"><span>{t("firstRun.chooseAccount")}</span><SettingsSelect value={account?.id??""} disabled={disabled||!accounts.length} onChange={e=>{const a=accounts.find(a=>a.id===e.target.value);onRoute(a?{harness:route.harness,accountId:a.id,accountVersion:a.version}:emptyRoute(route.harness));}}><option value="">{t("firstRun.chooseAccount")}</option>{accounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</SettingsSelect></label>
         <label className="first-run-row"><span>{t("firstRun.model")}</span><SettingsSelect value={chosenAcp?route.acpModelId:""} disabled={disabled||!activeCatalog||loadingModels} onChange={e=>{const {thinkingLevel:_old,...base}=route;onRoute({...base,acpModelId:e.target.value});}}><option value="">{loadingModels?t("firstRun.loading"):t("firstRun.chooseModel")}</option>{activeCatalog?.models.map(m=><option key={m.id} value={m.id}>{m.displayName}</option>)}</SettingsSelect></label>
         {!assistantId&&thinking?.thinkingLevels.length?<label className="first-run-row"><span>{t("firstRun.effort")}</span><SettingsSelect value={route.thinkingLevel??thinking.currentThinkingLevel??""} disabled={disabled} onChange={e=>onRoute({...route,thinkingLevel:e.target.value})}><option value="">{t("common.default")}</option>{thinking.thinkingLevels.map(l=><option key={l.value} value={l.value}>{l.label}</option>)}</SettingsSelect></label>:null}
       </>:route.harness!=="recommended"?<div className="first-run-row"><span>{t("firstRun.model")}</span><div ref={anchor} className="first-run-model-anchor"><ComposerMainModelPicker key={route.harness+":"+revision} anchorRef={anchor} coreKind={route.harness} model={route.model} purpose={assistantId?"assistant":"main"}
         allowedCustomProviderIds={providerIds} assistantCandidateIds={candidateIds} assistantCandidateLabels={candidateLabels} includeOAuth={!assistantId} panelZIndex={10010} disabled={disabled||!f} onSelect={model=>onRoute({harness:route.harness,model})}
-        emptyLabel={t("firstRun.chooseModel")} onAddProvider={()=>openConnection("api")} initialLoginAccountId={connectedAccount?.kind==="codex"?connectedAccount.id:undefined}/></div></div>:null}
+        emptyLabel={t("firstRun.chooseModel")} addProviderInListLabel={isProviderOnly?t("firstRun.providerShort"):undefined} addProviderInListAriaLabel={isProviderOnly?t("firstRun.addProvider"):undefined} onAddProvider={()=>openConnection("api")} initialLoginAccountId={connectedAccount?.kind==="codex"?connectedAccount.id:undefined}/></div></div>:null}
     </div>
-    {reading?<p role="status" className="first-run-hint">{t("firstRun.loading")}</p>:<p role="status" className="first-run-hint">{route.harness==="recommended"?t(ready?"firstRun.recommendedReady":"firstRun.recommendedMissing"):t(ready?"firstRun.configured":"firstRun.unavailable")}</p>}
+    {reading?<p role="status" className="first-run-hint">{t("firstRun.loading")}</p>:<p role="status" className="first-run-hint">{route.harness==="recommended"?t(ready?"firstRun.recommendedReady":"firstRun.recommendedMissing"):t(ready?"firstRun.configured":isProviderOnly?"firstRun.providerUnavailable":"firstRun.unavailable")}</p>}
     <FirstRunError error={error??catalogError}/>
     <SettingsButton type="button" variant="ghost" disabled={disabled||reading} onClick={()=>bump(n=>n+1)}>{t("firstRun.refresh")}</SettingsButton>
   </div>;

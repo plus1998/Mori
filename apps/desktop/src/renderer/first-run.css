@@ -94,11 +94,16 @@
 .mori-settings .first-run-personal .first-run-connection-field input{max-width:100%;}
 
 .first-run-personal {display:flex;min-width:0;min-height:0;flex:1;flex-direction:column;}
+.first-run-personal-header {flex:none;padding:12px 12px 0;background:var(--bg-main);}
+.first-run-personal-header .first-run-heading {width:min(100%,566px);margin:0 auto 12px;}
 .first-run-personal .first-run-body {padding:18px 12px 15px;}
+.first-run-personal .first-run-personal-header + .first-run-body {padding-top:6px;}
 .first-run-personal .first-run-footer {margin:0 -12px;padding:12px 14px;background:transparent;}
 .first-run-personal .first-run-personal-portrait {margin:0 auto;}
+.first-run-personal-intro {display:flex;flex-direction:column;gap:8px;max-width:440px;margin:4px auto 0;}
+.first-run-personal-intro p {margin:0;color:var(--text-muted);font-size:15px;line-height:1.7;}
 .first-run-personal .first-run-fields input,.first-run-personal .first-run-fields textarea {max-width:70%;}
-.first-run-personal .first-run-fields textarea {min-height:66px;resize:vertical;}
+.first-run-personal .first-run-fields textarea {min-height:84px;resize:vertical;}
 .first-run-personal .first-run-form .mori-avatar-settings {margin-top:12px;}
 @media(max-height:630px){.first-run-body{padding-top:18px;}.first-run-orbit{width:min(390px,90%);}.first-run-welcome h1{margin-top:4px;}.first-run-personal .first-run-personal-portrait{transform:scale(.86);}}
 @media(max-width:650px){.first-run-body{padding-inline:16px;}.first-run-choice{gap:8px;}.first-run-choice-list:not(.first-run-harness-list) .first-run-choice>small{max-width:45%;}.first-run-footer{gap:7px;padding:10px 12px;}.first-run-footer-left,.first-run-footer-right{gap:3px;}.first-run-footer .settings-ui-button{white-space:normal;}.first-run-heading h1{font-size:23px;}}

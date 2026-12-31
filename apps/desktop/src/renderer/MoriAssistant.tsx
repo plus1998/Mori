@@ -58,6 +58,8 @@ import type { OperatorSnapshot } from "../shared/im-operator";
 import type { FollowUpDeliveryMode, ThreadPendingFollowUp } from "../shared/ipc";
 import {
   EGO_LITE_GUIDE_URL,
+  matchPersonalPersonaPresetId,
+  PERSONAL_ASSISTANT_PERSONA_PRESETS,
   type MoriAssistantNotice,
   type MoriAssistantSettings,
   type MoriAssistantSnapshot,
@@ -1009,6 +1011,25 @@ function MoriAssistantSettingsPanel({
                           onChange={(event) => patch("roleDescription", event.target.value)}
                         />
                       </label>
+                      {isPersonal ? (
+                        <label>
+                          {t("firstRun.personaPreset")}
+                          <SettingsSelect
+                            value={matchPersonalPersonaPresetId(settings.instructions) ?? "custom"}
+                            onChange={(event) => {
+                              const preset = PERSONAL_ASSISTANT_PERSONA_PRESETS.find((p) => p.id === event.target.value);
+                              if (preset) patch("instructions", preset.instructions);
+                            }}
+                          >
+                            {PERSONAL_ASSISTANT_PERSONA_PRESETS.map((p) => (
+                              <option key={p.id} value={p.id}>{t(`firstRun.persona.${p.id}`)}</option>
+                            ))}
+                            <option value="custom" disabled={Boolean(matchPersonalPersonaPresetId(settings.instructions))}>
+                              {t("firstRun.personaCustom")}
+                            </option>
+                          </SettingsSelect>
+                        </label>
+                      ) : null}
                       <label>
                         {t("moriUi.moriAssistant.instructions")}
                         <SettingsTextarea

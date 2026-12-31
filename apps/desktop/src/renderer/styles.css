@@ -41537,6 +41537,14 @@ body,
   background: var(--popover-hover);
 }
 
+.composer-main-model-picker-providers .composer-main-model-picker-add-provider-item {
+  color: var(--accent);
+}
+
+.composer-main-model-picker-providers .composer-main-model-picker-add-provider-item > svg {
+  flex: none;
+}
+
 .composer-model-label {
   display: inline-flex;
   min-width: 0;

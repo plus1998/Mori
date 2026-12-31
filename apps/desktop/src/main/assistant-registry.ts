@@ -140,7 +140,7 @@ export class AssistantRegistry {
           kind: "personal",
           name: deps.initialPersonalName ?? "Mori",
           roleTitle: "个人助理",
-          description: "仅服务主人本人的私人助理（桌宠、微信、个人记忆与知识库）。",
+          description: "帮我打理日常事务、整理资料、跟进待办和查办工作事项，既能随时聊天，也能操作浏览器与电脑协助完成任务。",
           createdAt: ts,
           updatedAt: ts,
         },
@@ -203,7 +203,7 @@ export class AssistantRegistry {
         kind: "personal",
         name: "Mori",
         roleTitle: "个人助理",
-        description: "仅服务主人本人的私人助理（桌宠、微信、个人记忆与知识库）。",
+        description: "帮我打理日常事务、整理资料、跟进待办和查办工作事项，既能随时聊天，也能操作浏览器与电脑协助完成任务。",
         createdAt: ts,
         updatedAt: ts,
       });

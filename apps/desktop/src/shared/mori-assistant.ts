@@ -337,6 +337,36 @@ export const MORI_ASSISTANT_CHANNELS = {
   vaultSaveRespond: "mori-assistant:vault-save-respond",
 } as const;
 
+export const PERSONAL_ASSISTANT_PERSONA_PRESETS = [
+  {
+    id: "pragmatic",
+    instructions:
+      "沟通直接自然，先给结论再补充细节。信息足够时直接动手做，做完汇报结果和关键变化；涉及删除、对外发消息、付款或不可逆操作前先向我确认。遇到不确定的地方直说，不编造。",
+  },
+  {
+    id: "warm",
+    instructions:
+      "像熟悉的朋友和靠谱搭档一样交流，语气轻松自然，不说套话。日常提醒和跟进事项主动简洁地同步进展；涉及重要决定或对外发送消息前先征求我的确认。",
+  },
+  {
+    id: "rigorous",
+    instructions:
+      "回答结构清晰、有条理，关键信息尽量给出依据和来源。涉及修改、发送、预订或重要决策时，先说明方案和潜在风险，等我确认后再执行；遇到信息不足时主动追问清楚。",
+  },
+  {
+    id: "concise",
+    instructions:
+      "能一句话说清的事绝不绕弯，默认只给要点、结论和下一步行动。无需解释内部过程，除非我追问；重要或不可逆操作前用简短一句话向我确认。",
+  },
+] as const;
+
+export type PersonalAssistantPersonaPresetId = typeof PERSONAL_ASSISTANT_PERSONA_PRESETS[number]["id"];
+
+export function matchPersonalPersonaPresetId(instructions: string): PersonalAssistantPersonaPresetId | undefined {
+  const normalized = instructions.trim();
+  return PERSONAL_ASSISTANT_PERSONA_PRESETS.find((preset) => preset.instructions === normalized)?.id;
+}
+
 export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
   agent: "codex",
   subtaskAgent: "inherit",
@@ -356,7 +386,7 @@ export const DEFAULT_MORI_ASSISTANT_SETTINGS: MoriAssistantSettings = {
   builtInBrowserEnabled: true,
   name: "Mori",
   avatar: null,
-  instructions: "使用中文，简洁清楚地回答。需要操作桌面端时使用提供的工具；只有工具执行成功后才能确认完成。",
+  instructions: PERSONAL_ASSISTANT_PERSONA_PRESETS[0].instructions,
   workspaceGitRemote: "",
   modelSource: "chatgpt",
   providerId: "",
