@@ -14,7 +14,7 @@ class ComposerThinkingSlider extends StatelessWidget {
     this.trailing,
     this.onChanged,
     this.onChangeEnd,
-  }) : assert(options.length > 0);
+  });
 
   final List<String> options;
   final String? value;
@@ -34,85 +34,87 @@ class ComposerThinkingSlider extends StatelessWidget {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+          padding: const EdgeInsets.fromLTRB(16, 9, 16, 2),
           child: Row(
             children: [
-              if (leading != null || trailing != null)
-                SizedBox(width: 48, child: leading),
+              ?leading,
               Expanded(
-                child: Column(
-                  children: [
-                    Text(
-                      context.l10n.composerThinkingEffort,
-                      style: TextStyle(fontSize: 11, color: eco.textMuted),
-                    ),
-                    const SizedBox(height: 1),
-                    Text(
-                      statusLabel ??
-                          (index < 0 ? '—' : optionLabel(options[index])),
-                      style: TextStyle(
-                        color: onChanged == null
-                            ? eco.textMuted
-                            : eco.accentText,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
+                child: Text(
+                  context.l10n.composerThinkingEffort,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: eco.textSecondary,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-              if (leading != null || trailing != null)
-                SizedBox(width: 48, child: trailing),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  statusLabel ??
+                      (index < 0 ? '—' : optionLabel(options[index])),
+                  style: TextStyle(
+                    color: onChanged == null ? eco.textMuted : eco.accentText,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                ),
+              ),
+              ?trailing,
             ],
           ),
         ),
-        Opacity(
-          opacity: onChanged == null ? 0.6 : 1,
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 22,
-              trackShape: _EffortSliderTrackShape(
-                tickCount: options.length,
-                inactiveDotColor: eco.textMuted.withValues(alpha: 0.72),
-                activeDotColor: Colors.white.withValues(alpha: 0.78),
+        if (options.length > 1)
+          Opacity(
+            opacity: onChanged == null ? 0.6 : 1,
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 10,
+                trackShape: _EffortSliderTrackShape(
+                  tickCount: options.length,
+                  inactiveDotColor: eco.textMuted.withValues(alpha: 0.72),
+                  activeDotColor: Colors.white.withValues(alpha: 0.78),
+                ),
+                thumbShape: const RoundSliderThumbShape(
+                  enabledThumbRadius: 11,
+                  disabledThumbRadius: 11,
+                  elevation: 1,
+                  pressedElevation: 2,
+                ),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 22),
+                activeTrackColor: eco.accent,
+                inactiveTrackColor: eco.composerPillBg,
+                disabledActiveTrackColor: eco.accent,
+                disabledInactiveTrackColor: eco.composerPillBg,
+                thumbColor: Colors.white,
+                disabledThumbColor: Colors.white,
+                overlayColor: eco.accent.withValues(alpha: 0.14),
+                activeTickMarkColor: Colors.transparent,
+                inactiveTickMarkColor: Colors.transparent,
+                disabledActiveTickMarkColor: Colors.transparent,
+                disabledInactiveTickMarkColor: Colors.transparent,
               ),
-              thumbShape: const RoundSliderThumbShape(
-                enabledThumbRadius: 14,
-                disabledThumbRadius: 14,
-                elevation: 1,
-                pressedElevation: 2,
+              child: Slider(
+                value: index.clamp(0, lastIndex).toDouble(),
+                max: lastIndex.toDouble(),
+                divisions: lastIndex > 0 ? lastIndex : null,
+                semanticFormatterCallback: (position) =>
+                    optionLabel(options[position.round()]),
+                onChanged: onChanged == null
+                    ? null
+                    : (position) => onChanged?.call(options[position.round()]),
+                onChangeEnd: onChangeEnd == null
+                    ? null
+                    : (position) =>
+                          onChangeEnd?.call(options[position.round()]),
               ),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 22),
-              activeTrackColor: eco.accent,
-              inactiveTrackColor: eco.composerPillBg,
-              disabledActiveTrackColor: eco.accent,
-              disabledInactiveTrackColor: eco.composerPillBg,
-              thumbColor: Colors.white,
-              disabledThumbColor: Colors.white,
-              overlayColor: eco.accent.withValues(alpha: 0.14),
-              activeTickMarkColor: Colors.transparent,
-              inactiveTickMarkColor: Colors.transparent,
-              disabledActiveTickMarkColor: Colors.transparent,
-              disabledInactiveTickMarkColor: Colors.transparent,
-            ),
-            child: Slider(
-              value: index.clamp(0, lastIndex).toDouble(),
-              max: lastIndex.toDouble(),
-              divisions: lastIndex > 0 ? lastIndex : null,
-              semanticFormatterCallback: (position) =>
-                  optionLabel(options[position.round()]),
-              onChanged: onChanged == null
-                  ? null
-                  : (position) => onChanged?.call(options[position.round()]),
-              onChangeEnd: onChangeEnd == null
-                  ? null
-                  : (position) => onChangeEnd?.call(options[position.round()]),
             ),
           ),
-        ),
       ],
     );
   }
@@ -175,7 +177,7 @@ class _EffortSliderTrackShape extends RoundedRectSliderTrackShape {
           ? x <= thumbCenter.dx
           : x >= thumbCenter.dx;
       paint.color = active ? activeDotColor : inactiveDotColor;
-      context.canvas.drawCircle(Offset(x, trackRect.center.dy), 2.5, paint);
+      context.canvas.drawCircle(Offset(x, trackRect.center.dy), 1.8, paint);
     }
   }
 }

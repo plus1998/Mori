@@ -729,8 +729,10 @@ class _ComposerMainModelPickerState
             : null);
     final modeDisabled =
         !widget.enabled || _saving || _catalogPending.contains('loginModels');
-    final effortOptions = supported.isEmpty ? _allEfforts : supported;
-    final effortValue = _normalizedEffort(effortOptions) ?? 'low';
+    // Do not draw fictitious disabled ticks when the selected catalogue entry
+    // does not support reasoning (or no model is selected).
+    final effortOptions = selectedEntry == null ? const <String>[] : supported;
+    final effortValue = _normalizedEffort(effortOptions);
     final modelLoading =
         optionsAsync.isLoading ||
         candidateAsync.isLoading ||
@@ -779,63 +781,157 @@ class _ComposerMainModelPickerState
         final contentHeight = constraints.maxHeight.isFinite
             ? constraints.maxHeight.clamp(0.0, desiredHeight).toDouble()
             : desiredHeight;
+        final compact =
+            contentHeight < 285 || MediaQuery.viewInsetsOf(context).bottom > 0;
+        final search = Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _queryController,
+                  onChanged: (value) => setState(() => _query = value),
+                  decoration: InputDecoration(
+                    hintText: context.l10n.modelCascadeSearchHint,
+                    prefixIcon: Icon(
+                      EcoIcons.search,
+                      size: 18,
+                      color: eco.textMuted,
+                    ),
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: MaterialLocalizations.of(
+                              context,
+                            ).clearButtonTooltip,
+                            onPressed: () {
+                              _queryController.clear();
+                              setState(() {
+                                _query = '';
+                              });
+                            },
+                            icon: const Icon(EcoIcons.close, size: 17),
+                          ),
+                    isDense: true,
+                    filled: true,
+                    fillColor: eco.composerPillBg,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+              ),
+              if (_source == 'login')
+                IconButton(
+                  tooltip: context.l10n.composerRefreshModels,
+                  onPressed: widget.enabled && !_saving && !modelLoading
+                      ? _refreshLoginModels
+                      : null,
+                  icon: const Icon(EcoIcons.refresh),
+                ),
+            ],
+          ),
+        );
+        final footer = Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Divider(height: 1, color: eco.borderSubtle),
+            if (!widget.stateless)
+              ComposerThinkingSlider(
+                leading: loginModel == null
+                    ? null
+                    : IconButton(
+                        tooltip:
+                            speedError?.toString() ??
+                            (nextSpeed == speed
+                                ? context.l10n.composerFastUnavailable
+                                : '${speedName(speed)} → ${speedName(nextSpeed)} · ${context.l10n.composerFastHint}'),
+                        icon: ComposerSpeedIcon(
+                          ultrafast: speed == 'ultrafast',
+                          size: 20,
+                        ),
+                        isSelected: fast,
+                        color: fast ? eco.accent : eco.textMuted,
+                        onPressed: modeDisabled || nextSpeed == speed
+                            ? null
+                            : () => _save(
+                                loginModel.withOptions(serviceTier: nextSpeed),
+                              ),
+                      ),
+                trailing:
+                    loginModel == null ||
+                        (!selectedEntry!.supportsPersistent && !persistent)
+                    ? null
+                    : IconButton(
+                        tooltip: context.l10n.composerPersistentHint,
+                        icon: const Icon(EcoIcons.persistentMode),
+                        iconSize: 21,
+                        isSelected: persistent,
+                        color: persistent ? eco.accent : eco.textMuted,
+                        onPressed: modeDisabled
+                            ? null
+                            : () => _save(
+                                loginModel.withOptions(
+                                  persistentMode: !persistent,
+                                ),
+                              ),
+                      ),
+                options: effortOptions,
+                value: effortValue,
+                optionLabel: _effortLabel,
+                statusLabel: selectedEntry == null
+                    ? '—'
+                    : supported.isEmpty
+                    ? context.l10n.composerReasoningUnsupported
+                    : null,
+                onChanged:
+                    !widget.enabled ||
+                        persistent ||
+                        _saving ||
+                        candidateAsync.hasError ||
+                        selectedEntry == null ||
+                        supported.isEmpty ||
+                        selectedEntry.candidateId != null &&
+                            candidateAsync.isLoading
+                    ? null
+                    : (effort) => setState(() => _effort = effort),
+                onChangeEnd: (effort) {
+                  final current = _selectedModel;
+                  if (selectedEntry != null &&
+                      current != null &&
+                      current.thinkingEffort != effort) {
+                    unawaited(
+                      _save(current.withOptions(thinkingEffort: effort)),
+                    );
+                  }
+                },
+              ),
+            if (error != null || speedError != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 64),
+                  child: SingleChildScrollView(
+                    child: Text(
+                      (error ?? speedError).toString(),
+                      style: TextStyle(color: eco.statusDenyText, fontSize: 12),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
         return SizedBox(
           height: contentHeight,
           child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _queryController,
-                        onChanged: (value) => setState(() => _query = value),
-                        decoration: InputDecoration(
-                          hintText: context.l10n.modelCascadeSearchHint,
-                          prefixIcon: Icon(
-                            EcoIcons.search,
-                            size: 18,
-                            color: eco.textMuted,
-                          ),
-                          suffixIcon: _query.isEmpty
-                              ? null
-                              : IconButton(
-                                  tooltip: MaterialLocalizations.of(
-                                    context,
-                                  ).clearButtonTooltip,
-                                  onPressed: () {
-                                    _queryController.clear();
-                                    setState(() {
-                                      _query = '';
-                                    });
-                                  },
-                                  icon: const Icon(EcoIcons.close, size: 17),
-                                ),
-                          isDense: true,
-                          filled: true,
-                          fillColor: eco.composerPillBg,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide.none,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (_source == 'login')
-                      IconButton(
-                        tooltip: context.l10n.composerRefreshModels,
-                        onPressed: widget.enabled && !_saving && !modelLoading
-                            ? _refreshLoginModels
-                            : null,
-                        icon: const Icon(EcoIcons.refresh),
-                      ),
-                  ],
-                ),
-              ),
               Expanded(
                 child: CustomScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
                   slivers: [
+                    SliverToBoxAdapter(child: search),
                     SliverToBoxAdapter(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -935,15 +1031,16 @@ class _ComposerMainModelPickerState
                       ),
                     ),
                     if (modelLoading)
-                      const SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: Center(
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                      const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.all(20),
+                          child: Center(
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
                         ),
                       )
                     else if (accountSource && accounts.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
+                      SliverToBoxAdapter(
                         child: Center(
                           child: Text(
                             context.l10n.composerMainModelPickerNoAccounts,
@@ -952,8 +1049,7 @@ class _ComposerMainModelPickerState
                         ),
                       )
                     else if (accountSource && _accountId.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
+                      SliverToBoxAdapter(
                         child: Center(
                           child: Text(
                             context.l10n.composerMainModelPickerSelectAccount,
@@ -962,8 +1058,7 @@ class _ComposerMainModelPickerState
                         ),
                       )
                     else if (visibleModels.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
+                      SliverToBoxAdapter(
                         child: Center(
                           child: Text(
                             needle.isEmpty
@@ -976,14 +1071,7 @@ class _ComposerMainModelPickerState
                     else
                       SliverPadding(
                         padding: const EdgeInsets.symmetric(horizontal: 10),
-                        sliver: SliverGrid(
-                          gridDelegate:
-                              const SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 2,
-                                mainAxisExtent: 46,
-                                mainAxisSpacing: 6,
-                                crossAxisSpacing: 7,
-                              ),
+                        sliver: SliverList(
                           delegate: SliverChildBuilderDelegate((
                             context,
                             index,
@@ -1003,6 +1091,9 @@ class _ComposerMainModelPickerState
                                     _selectedModel?.candidateModelId ==
                                         model.candidateId);
                             return _PickerTile(
+                              key: ValueKey(
+                                'composer-direct-model:${model.id}:${model.candidateId ?? ''}',
+                              ),
                               title: model.name,
                               selected: selected,
                               onTap:
@@ -1026,98 +1117,12 @@ class _ComposerMainModelPickerState
                           }, childCount: visibleModels.length),
                         ),
                       ),
+
+                    if (compact) SliverToBoxAdapter(child: footer),
                   ],
                 ),
               ),
-              Divider(height: 1, color: eco.borderSubtle),
-              if (!widget.stateless)
-                ComposerThinkingSlider(
-                  leading: loginModel == null
-                      ? null
-                      : IconButton(
-                          tooltip:
-                              speedError?.toString() ??
-                              (nextSpeed == speed
-                                  ? context.l10n.composerFastUnavailable
-                                  : '${speedName(speed)} → ${speedName(nextSpeed)} · ${context.l10n.composerFastHint}'),
-                          icon: ComposerSpeedIcon(
-                            ultrafast: speed == 'ultrafast',
-                            size: 20,
-                          ),
-                          isSelected: fast,
-                          color: fast ? eco.accent : eco.textMuted,
-                          onPressed: modeDisabled || nextSpeed == speed
-                              ? null
-                              : () => _save(
-                                  loginModel.withOptions(
-                                    serviceTier: nextSpeed,
-                                  ),
-                                ),
-                        ),
-                  trailing:
-                      loginModel == null ||
-                          (!selectedEntry!.supportsPersistent && !persistent)
-                      ? null
-                      : IconButton(
-                          tooltip: context.l10n.composerPersistentHint,
-                          icon: const Icon(EcoIcons.persistentMode),
-                          iconSize: 21,
-                          isSelected: persistent,
-                          color: persistent ? eco.accent : eco.textMuted,
-                          onPressed: modeDisabled
-                              ? null
-                              : () => _save(
-                                  loginModel.withOptions(
-                                    persistentMode: !persistent,
-                                  ),
-                                ),
-                        ),
-                  options: effortOptions,
-                  value: effortValue,
-                  optionLabel: _effortLabel,
-                  statusLabel: selectedEntry == null
-                      ? '—'
-                      : supported.isEmpty
-                      ? context.l10n.composerReasoningUnsupported
-                      : null,
-                  onChanged:
-                      !widget.enabled ||
-                          persistent ||
-                          _saving ||
-                          candidateAsync.hasError ||
-                          selectedEntry == null ||
-                          supported.isEmpty ||
-                          selectedEntry.candidateId != null &&
-                              candidateAsync.isLoading
-                      ? null
-                      : (effort) => setState(() => _effort = effort),
-                  onChangeEnd: (effort) {
-                    final current = _selectedModel;
-                    if (selectedEntry != null &&
-                        current != null &&
-                        current.thinkingEffort != effort) {
-                      unawaited(
-                        _save(current.withOptions(thinkingEffort: effort)),
-                      );
-                    }
-                  },
-                ),
-              if (error != null || speedError != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 64),
-                    child: SingleChildScrollView(
-                      child: Text(
-                        (error ?? speedError).toString(),
-                        style: TextStyle(
-                          color: eco.statusDenyText,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+              if (!compact) footer,
             ],
           ),
         );
@@ -1559,6 +1564,7 @@ class _PickerChoice extends StatelessWidget {
 
 class _PickerTile extends StatelessWidget {
   const _PickerTile({
+    super.key,
     required this.title,
     required this.selected,
     required this.onTap,
@@ -1573,21 +1579,18 @@ class _PickerTile extends StatelessWidget {
     final eco = ecoColors(context);
     return Semantics(
       button: true,
+      enabled: onTap != null,
       selected: selected,
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: onTap,
         child: Container(
-          constraints: const BoxConstraints(minHeight: 42),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          constraints: const BoxConstraints(minHeight: 44),
+          margin: const EdgeInsets.only(bottom: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           decoration: BoxDecoration(
-            color: selected ? eco.composerPillBg : null,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: selected
-                  ? eco.accent.withValues(alpha: 0.46)
-                  : Colors.transparent,
-            ),
+            color: selected ? eco.accentSoft : eco.cardSurface,
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Row(
             children: [
@@ -1599,12 +1602,11 @@ class _PickerTile extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                    color: eco.textPrimary,
+                    color: onTap == null ? eco.textMuted : eco.textPrimary,
                   ),
                 ),
               ),
-              if (selected)
-                Icon(EcoIcons.check, size: 17, color: eco.accentText),
+              if (selected) Icon(EcoIcons.check, size: 18, color: eco.accent),
             ],
           ),
         ),
