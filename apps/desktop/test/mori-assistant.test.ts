@@ -5876,7 +5876,7 @@ test("v3 shell with explicit background intent retains unknown evidence but not 
   const f=await scopedWorkerFixture(undefined,service=>{service["deps"].desktopProjects=()=>[{path:project,name:"隔离测试项目"}];});
   try{
     // Short lived synthetic background job; must never run against user data.
-    const {task}=await f.start("shell-detached","mcp-tool:"+JSON.stringify({name:"mori_run_project_bash",args:{projectPath:project,command:"sleep 0.3 >/dev/null 2>&1 &",actionKey:"background"}}));
+    const {item,task}=await f.start("shell-detached","mcp-tool:"+JSON.stringify({name:"mori_run_project_bash",args:{projectPath:project,command:"sleep 0.3 >/dev/null 2>&1 &",actionKey:"background"}}));
     for(let n=0;n<300&&task.status!=="completed";n++)await Bun.sleep(10);
     expect(task.status).toBe("completed");
     const resourceKey="mori-project:"+project;
@@ -5884,6 +5884,19 @@ test("v3 shell with explicit background intent retains unknown evidence but not 
     expect(f.db.prepare("SELECT state FROM session_execution_effects WHERE resource_key=?").get(resourceKey)).toMatchObject({state:"unknown"});
     await Bun.sleep(350);
     expect(f.bus.executionResources.canAcquire(resourceKey)).toBe(true);
+    // A completed native answer is not proof that its own detached/unknown
+    // action completed. This exact worker's outcome is durably uncertain.
+    const facts=()=>f.operator.topics.readExecutionFacts(item.id,f.topic.id,f.auth);
+    expect(facts().find(x=>x.attempt===task.runId)).toMatchObject({state:"unknown",receipt:{state:"completed",needsReconciliation:true}});
+    const sameArgs={workItemId:item.id,title:"另一个独立检查",prompt:"核对原项目不同目标",key:"independent-sibling"};
+    await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_subtask",args:sameArgs}),"desktop","independent-sibling",[],
+      {topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId,sourceKey:"independent-sibling"});
+    const sibling=f.service["subtasks"].workersForItem(item.id).find(t=>t.taskId!==task.taskId)!;
+    for(let n=0;n<400&&!facts().some(x=>x.attempt===sibling.runId&&x.state==="succeeded");n++)await Bun.sleep(10);
+    expect(facts().find(x=>x.attempt===sibling.runId)?.state).toBe("succeeded");
+    expect(facts().find(x=>x.attempt===task.runId)?.state).toBe("unknown");
+    expect(()=>f.operator.topics.reviewWorkItem({itemId:item.id,topicId:f.topic.id,expectedSpecRevision:item.specRevision,
+      state:"accepted",evidence:"仅凭另一支成功不够",auth:f.auth})).toThrow();
   }finally{await f.close();}
 },35000);
 
@@ -8147,5 +8160,46 @@ test("historical two-project unknown Bash records survive cold restart without l
     }
     expect(oldRows()).toEqual(original); // no historical false release/success
     expect(items.every(i=>f.operator.topics.getCurrentWorkItem(i.id,auth)?.businessState!=="accepted")).toBeTrue();
+  }finally{await f.close();}
+},35000);
+
+test("project start with a lost real native receipt never replays the same Bus action; a distinct action is admitted but cannot fake review",async()=>{
+  const project=await fs.realpath(await temp());
+  const f=await scopedWorkerFixture({realTaskMessages:true},service=>{service["deps"].desktopProjects=()=>[{path:project,name:"隔离项目"}];});
+  try{
+    const item=f.operator.createTopicWorkItem({topicId:f.topic.id,title:"项目独立行动",objective:"确认两个独立结果",sourceKey:"project-intents",actionKey:"item",auth:f.auth});
+    const native=f.service["deps"].invoke,starts=()=>f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart).length;
+    f.service["deps"].invoke=async(channel,args,source)=>{
+      const result=await native(channel,args,source);
+      if(channel===IPC_CHANNELS.threadStart&&starts()===1)throw Error("fixture lost receipt after native creation");
+      return result;
+    };
+    const send=(sourceKey:string,command:string,useWorktree:boolean)=>f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_task",
+      args:{workItemId:item.id,actionKey:"start",projectPath:project,prompt:"独立原生动作 "+command,coreKind:"pi",providerId:"custom",modelId:"custom-model",useWorktree}}),
+      "desktop",command,[],{topicAuthority:f.auth,topicId:f.topic.id,targetThreadId:f.threadId,sourceKey});
+    await send("original-admission","uncertain-start",false);
+    expect(starts()).toBe(1);
+    const raw=f.db.prepare("SELECT endpoint_request,endpoint_state,bus_message_id,body FROM session_messages WHERE meta_kind='endpoint.start'").get()!;
+    expect(raw.endpoint_state).toBe("unknown");
+    const exact={...JSON.parse(String(raw.endpoint_request)),body:String(raw.body)} as import("../src/main/session-endpoint").SessionEndpointCommand;
+    expect((await f.bus.dispatchEndpoint(exact)).state).toBe("unknown");
+    expect(starts()).toBe(1);
+    const facts=()=>f.operator.topics.readExecutionFacts(item.id,f.topic.id,f.auth);
+    expect(facts()).toMatchObject([{attempt:raw.bus_message_id,state:"unknown",receipt:{needsReconciliation:true}}]);
+    // Another intentional source/action may use an isolated worktree without
+    // unlocking, replaying, or marking the historical dispatch successful.
+    await send("new-admission","independent-start",true);
+    expect(starts()).toBe(2);
+    expect((f.commands.filter(c=>c.channel===IPC_CHANNELS.threadStart).at(-1)?.args[0] as {developmentMode:string})?.developmentMode).toBe("isolated");
+    const nativeId=f.service.store.state.taskIds[0]!,v2=f.conversations.conversationV2();
+    const request=v2.latestUserMessageId(nativeId)!,runId="independent-real-run",e={conversationId:nativeId,turnId:"real-turn",runId,occurredAt:new Date().toISOString()};
+    v2.appendRuntime({...e,eventId:randomUUID(),type:"run.started",payload:{status:"running"}});
+    v2.bindNativeRunInputs(nativeId,runId,[request]);
+    v2.appendRuntime({...e,eventId:randomUUID(),type:"message.created",messageId:"real-answer",payload:{role:"assistant",channel:"answer",status:"final",body:"独立行动实际完成"}});
+    v2.appendRuntime({...e,eventId:randomUUID(),type:"run.completed",payload:{status:"completed"}});
+    f.conversations.updateThread(nativeId,{status:"completed",message:""});await f.service.taskChanged(nativeId);
+    expect(facts().some(x=>x.state==="succeeded")).toBeTrue();
+    expect(facts().find(x=>x.attempt===raw.bus_message_id)?.state).toBe("unknown");
+    expect(()=>f.operator.topics.reviewWorkItem({itemId:item.id,topicId:f.topic.id,expectedSpecRevision:item.specRevision,state:"accepted",evidence:"只凭另一支成功",auth:f.auth})).toThrow();
   }finally{await f.close();}
 },35000);

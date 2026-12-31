@@ -2668,6 +2668,36 @@ export class MoriTopicStore {
       this.reconcileWorkReviewReadiness(input.itemId);
     });
   }
+  /** Persist the exact not-yet-confirmed project input before the native
+   * call, in one transaction. This is an execution intent, not a success. */
+  registerPendingProjectExecution(input:{executionKey:string;itemId:string;topicId:string;specRevision:number;attempt:string;
+    auth:TopicAuthority;sourceThreadId:string}):void{
+    this.transaction(()=>{
+      this.registerExecution({...input,execution:{key:input.executionKey,status:"queued",sourceThreadId:input.sourceThreadId}});
+      this.recordExecution({...input,state:"unknown",receipt:{nativeDelivery:"pending",needsReconciliation:true}});
+    });
+  }
+  /** The accepted input receipt binds a previously registered, exact
+   * project dispatch to its native thread. It does not complete the task. */
+  bindAcceptedProjectExecution(input:{executionKey:string;itemId:string;topicId:string;specRevision:number;attempt:string;
+    auth:TopicAuthority;execution:WorkExecution;requestId:string}):void{
+    this.transaction(()=>{
+      this.workRow(input.itemId,input.topicId,input.auth);
+      const row=this.row("SELECT * FROM assistant_executions WHERE execution_key=?",input.executionKey);
+      assert(row&&row.item_id===input.itemId&&row.topic_spec_revision===input.specRevision&&row.topic_attempt===input.attempt&&
+        input.execution.key===input.executionKey&&input.execution.threadId&&input.requestId,"原项目派发事实不匹配");
+      const old=JSON.parse(row.execution_json);
+      assert(!old.threadId||old.threadId===input.execution.threadId,"已绑定其他原生项目会话");
+      this.run("UPDATE assistant_executions SET execution_json=? WHERE execution_key=?",
+        JSON.stringify({...input.execution,topicSpecRevision:input.specRevision,topicAttempt:input.attempt}),input.executionKey);
+      const receipt=row.topic_receipt_json?JSON.parse(row.topic_receipt_json):undefined;
+      if(row.topic_execution_state==="unknown"&&receipt?.nativeDelivery==="pending"){
+        this.run("UPDATE assistant_executions SET topic_execution_state='queued',topic_receipt_json=? WHERE execution_key=?",
+          JSON.stringify({threadId:input.execution.threadId,requestId:input.requestId,nativeDelivery:"accepted"}),input.executionKey);
+      }
+      this.reconcileWorkReviewReadiness(input.itemId);
+    });
+  }
   recordExecution(input: {
     executionKey: string;
     itemId: string;

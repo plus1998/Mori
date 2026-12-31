@@ -18,6 +18,9 @@ export interface SessionExecutionLease {
   permissionKey: string;
   workRef: string;
   attemptId: string;
+  /** Physical native owner of a tool invocation, not the broader Topic/item.
+   * Legacy claims without this proof remain historical uncertainty. */
+  nativeExecutionRef?:string;
   actual: ExecutionSelection;
   accountId: string;
   generation: number;
@@ -108,7 +111,7 @@ export class SessionExecutionResources {
 
   /** Read-only uncertainty summary for Agent/owner context. No secret input
    * or raw payload is returned; callers must already hold the exact scope. */
-  unconfirmedProjectActions(input:{assistantId:string;scopeId:string;subjectId?:string;resourceKey?:string;excludeWorkRef?:string}):
+  unconfirmedProjectActions(input:{assistantId:string;scopeId:string;subjectId?:string;resourceKey?:string;excludeWorkRef?:string;nativeExecutionRef?:string}):
     {unknownEffectCount:number;unconfirmedStopCount:number} {
     const sql=`SELECT c.lease_json,c.state,e.state AS effect_state FROM session_execution_claims c
       LEFT JOIN session_execution_effects e ON e.token=c.token
@@ -117,9 +120,11 @@ export class SessionExecutionResources {
       AND (?='' OR json_extract(c.lease_json,'$.subjectId')=?)
       AND (?='' OR c.resource_key=?)
       AND (?='' OR json_extract(c.lease_json,'$.workRef')!=?)
+      AND (?='' OR json_extract(c.lease_json,'$.nativeExecutionRef')=?)
       AND (c.state='stop_requested' OR e.state='unknown')`;
     const rows=this.db.prepare(sql).all(input.assistantId,input.scopeId,input.subjectId??"",input.subjectId??"",
-      input.resourceKey??"",input.resourceKey??"",input.excludeWorkRef??"",input.excludeWorkRef??"") as Row[];
+      input.resourceKey??"",input.resourceKey??"",input.excludeWorkRef??"",input.excludeWorkRef??"",
+      input.nativeExecutionRef??"",input.nativeExecutionRef??"") as Row[];
     return {unknownEffectCount:rows.filter(r=>r.effect_state==="unknown").length,
       unconfirmedStopCount:new Set(rows.filter(r=>r.state==="stop_requested").map(r=>r.lease_json)).size};
   }
@@ -167,7 +172,7 @@ export class SessionExecutionResources {
           existing.state !== "writing" ||
           existing.binding !== binding ||
           existing.authority !== authority ||
-          lease.accountId !== fields.accountId
+          lease.accountId !== fields.accountId || lease.nativeExecutionRef!==fields.nativeExecutionRef
         )
           throw new Error("旧尝试已被隔离或绑定冲突。");
         return lease;

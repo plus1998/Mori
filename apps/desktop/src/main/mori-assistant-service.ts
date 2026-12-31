@@ -244,6 +244,7 @@ interface WorkerToolContext {
   accountId?: string;
   binding: WorkerBinding;
   taskId: string;
+  runId:string;
 }
 
 function startTaskTool(workAssistant: boolean): AssistantTool {
@@ -1235,7 +1236,7 @@ export class MoriAssistantService {
           tool("mori_ask_subtask", "需要补充信息时向交办方提问并等待回复。", { question: text }, ["question"]),
         ];
         const worker: WorkerToolContext = {
-          origin: task.origin, events, access, knowledgeRefs: new Set(task.origin.knowledgeRefs), binding, taskId:task.taskId,
+          origin: task.origin, events, access, knowledgeRefs: new Set(task.origin.knowledgeRefs), binding, taskId:task.taskId,runId:task.runId,
           ...(binding.accountId ? { accountId: binding.accountId } : {}),
         };
         const host: AssistantSessionHost = {
@@ -5583,7 +5584,12 @@ export class MoriAssistantService {
       return this.createTopicWorkItem({topicId,title:str("title"),objective:str("objective"),auth,sourceKey,actionKey,reply:{requestRef:sourceKey,address:this.replyAddress(auth)}});
     }
     if(name==="mori_topic_revise_item"){
-      this.topicItem(topicId,str("itemId"),auth);
+      const item=this.topicItem(topicId,str("itemId"),auth);
+      if(!store.findActionForSource(auth.scopeId,sourceKey,actionKey,auth)){
+        const branches=this.desktopWorkBranches(item,auth);
+        if(branches.some(b=>b.view.decision?.kind==="approval"))
+          throw Error("原执行有实际待确认的人工审批，请先核对原审批，不能通过修改目标绕过。");
+      }
       // Revising the goal does not declare any old execution stopped or
       // consume its result. Version CAS protects the old attempt from settling
       // a newer goal; the Agent chooses how to coordinate independent work.
@@ -5825,6 +5831,14 @@ export class MoriAssistantService {
     const effort=coreKind==="acp"?config.antigravityThinkingLevel:ref?.thinkingEffort;
     return {actual:{provider,harness:coreKind,model,...(effort?{effort}:{}),...(accountId?{pinnedAccountId:accountId}:{})},accountId:accountId??"provider:"+provider};
   }
+  private registerPendingProjectDelivery(item:TopicWorkItem,auth:TopicAuthority,origin:SubtaskOrigin,attempt:SessionEndpointAttempt):string {
+    const executionKey="project-action:"+attempt.busMessageId;
+    // Crash/transport timeout before the real native input receipt must not
+    // vanish merely because a different worker successfully completes.
+    this.topicStore!.registerPendingProjectExecution({executionKey,itemId:item.id,topicId:item.topicId,specRevision:item.specRevision,
+      attempt:attempt.busMessageId,auth,sourceThreadId:origin.threadId});
+    return executionKey;
+  }
   private async deliverProjectEndpoint(c:SessionEndpointCommand,attempt:SessionEndpointAttempt):Promise<SessionEndpointAck> {
     const {auth,item,topicId,origin,entry}=this.projectBinding(c);
     const w=origin.topicWork!, bus=this.sessionBus!;
@@ -5848,18 +5862,25 @@ export class MoriAssistantService {
       const effect={actionKey:attempt.busMessageId,payload:{project,prompt:c.body,core:input.coreKind,revision:item.specRevision}};
       const prior=bus.executionResources.beginEffect(lease,effect);
       if(prior.disposition!=="execute")return {state:"unknown",detail:"原项目会话请求待核对。"};
+      let executionKey:string;
+      try{executionKey=this.registerPendingProjectDelivery(item,auth,origin,attempt);}
+      catch{
+        bus.executionResources.settleEffect(lease,{...effect,state:"not_applied",evidence:{reason:"original project admission rejected before native call"}});
+        bus.executionResources.confirmStopped(lease,{kind:"reconciled",reference:"project-native-not-started"});
+        return {state:"not_delivered",detail:"原事项或目标版本已改变，原生任务未启动。"};
+      }
       const result=await this.deps.invoke("thread:start",[{...input,workspacePath:project}],origin.source==="wechat"?"wechat":undefined) as {thread:ThreadSummary;messageId?:string};
       if(!result.thread?.id)throw new Error("工作会话创建未获原生回执。");
       const native=result.thread,requestId=result.messageId;
       if(!requestId||this.deps.conversations.conversationV2().getMessage(native.id,requestId)?.role!=="user")
         throw new Error("工作会话已创建但首条消息原生身份待核对，未自动重发。");
-      const executionKey="thread:"+native.id+":"+item.specRevision+":"+attempt.busMessageId;
       this.store.state.topicProjectExecutions??={};
       this.store.state.topicProjectExecutions[native.id]={origin,executionKey,attempt:attempt.busMessageId,lease,...(requestId?{requestId}:{})};
       this.trackTask(native.id,origin.requester);
       await this.store.save();
       bus.executionResources.settleEffect(lease,{...effect,state:"applied",evidence:{threadId:native.id,requestId}});
-      this.topicStore!.registerExecution({executionKey,itemId:item.id,topicId,specRevision:item.specRevision,attempt:attempt.busMessageId,auth,execution:{...this.executionFor(native),key:executionKey}});
+      this.topicStore!.bindAcceptedProjectExecution({executionKey,itemId:item.id,topicId,specRevision:item.specRevision,attempt:attempt.busMessageId,
+        auth,execution:{...this.executionFor(native),key:executionKey},requestId});
       void this.taskChanged(native.id).catch(()=>{});
       return {state:"accepted",nativeId:native.id,...(requestId?{turnId:requestId}:{})};
     }
@@ -5880,16 +5901,22 @@ export class MoriAssistantService {
       permissionKey:c.permissionKey,workRef:item.id,attemptId:attempt.busMessageId,...nextBinding,authorizedAccounts:[nextBinding.accountId]});
     const effect={actionKey:attempt.busMessageId,payload:{threadId:target.id,body:c.body,revision:item.specRevision}};
     if(bus.executionResources.beginEffect(nextLease,effect).disposition!=="execute")return {state:"unknown",detail:"原追加动作待核对。"};
+    let executionKey:string;
+    try{executionKey=this.registerPendingProjectDelivery(item,auth,origin,attempt);}
+    catch{
+      bus.executionResources.settleEffect(nextLease,{...effect,state:"not_applied",evidence:{reason:"original project admission rejected before native input"}});
+      bus.executionResources.confirmStopped(nextLease,{kind:"reconciled",reference:"project-native-input-not-sent"});
+      return {state:"not_delivered",detail:"原事项或目标版本已改变，原生追加未发送。"};
+    }
     const receipt=await this.deps.invoke("conversation:send-message",[{principalId:"mori-assistant",clientCommandId:attempt.busMessageId,conversationId:target.id,text:c.body,
       ...(c.payload?.attachments?{attachments:c.payload.attachments}:{})}],origin.source==="wechat"?"wechat":undefined) as {messageId?:string};
     if(!receipt.messageId)throw new Error("原生会话未返回接收凭据。");
-    const executionKey="thread:"+target.id+":"+item.specRevision+":"+attempt.busMessageId;
     const nextOrigin={...origin,topicWork:{...w,specRevision:item.specRevision}};
     this.store.state.topicProjectExecutions![target.id]={origin:nextOrigin,executionKey,attempt:attempt.busMessageId,lease:nextLease,requestId:receipt.messageId};
     await this.store.save();
     bus.executionResources.settleEffect(nextLease,{...effect,state:"applied",evidence:{messageId:receipt.messageId}});
-    this.topicStore!.registerExecution({executionKey,itemId:item.id,topicId,specRevision:item.specRevision,attempt:attempt.busMessageId,auth,
-      execution:{...this.executionFor(target),key:executionKey,status:"queued"},preserveUncertainPrior:true});
+    this.topicStore!.bindAcceptedProjectExecution({executionKey,itemId:item.id,topicId,specRevision:item.specRevision,attempt:attempt.busMessageId,
+      auth,execution:{...this.executionFor(target),key:executionKey,status:"queued"},requestId:receipt.messageId});
     return {state:"accepted",nativeId:target.id,turnId:receipt.messageId};
   }
   private async projectChanged(thread:ThreadSummary):Promise<void> {
@@ -6369,6 +6396,13 @@ export class MoriAssistantService {
       });
       return {state:"accepted",nativeId:targetSession.threadId,turnId:"mori-run-"+attempt.busMessageId};
     }
+  private workerProjectEffectUncertain(task:Readonly<WorkerTask>):boolean {
+    const w=task.origin.topicWork;
+    if(!w)return false;
+    const facts=this.sessionBus?.executionResources.unconfirmedProjectActions({assistantId:this.assistantId,scopeId:w.auth.scopeId,
+      subjectId:w.itemId,nativeExecutionRef:"worker:"+task.taskId+":"+task.runId});
+    return !!facts&&(facts.unknownEffectCount>0||facts.unconfirmedStopCount>0);
+  }
   private trackTopicWorker(task:Readonly<WorkerTask>):void {
     const w=task.origin.topicWork!;
     try{
@@ -6379,7 +6413,11 @@ export class MoriAssistantService {
       const key="subtask:"+task.taskId+":"+task.runId+":"+w.specRevision;
       const history=this.topicStore!.readExecutionFacts(w.itemId,topicId,w.auth);
       const known=history.some(f=>f.executionKey===key);
-      const state:TopicExecutionState=task.status==="completed"?"succeeded":task.status==="failed"?"failed":
+      const unresolvedOwnEffect=this.workerProjectEffectUncertain(task);
+      const terminal=["completed","failed","cancelled","interrupted"].includes(task.status);
+      // A native answer can finish while its own external action is unknown.
+      // The worker's result remains visible, but cannot be treated as a verified execution.
+      const state:TopicExecutionState=terminal&&unresolvedOwnEffect?"unknown":task.status==="completed"?"succeeded":task.status==="failed"?"failed":
         task.status==="cancelled"?"cancelled":task.status==="interrupted"?"interrupted":
         task.status==="question"?"blocked":task.status==="waiting"||task.status==="starting"?"queued":"running";
       if(!known){
@@ -6387,11 +6425,12 @@ export class MoriAssistantService {
         const consumed=task.inputs.findLast(input=>input.status==="consumed"||task.status==="waiting"&&input.status==="accepted");
         this.topicStore!.registerExecution({executionKey:key,itemId:w.itemId,topicId,specRevision:w.specRevision,attempt:task.runId,auth:w.auth,
         execution:{key,status:"queued",subtaskId:task.taskId,sourceThreadId:task.threadId,...(task.previous?{reworkOf:task.previous}:{})},
+        preserveUncertainPrior:true,
         ...(previous&&consumed?{supersedesExecutionKey:previous.executionKey,continuationReceipt:{nativeInput:consumed.id,runId:task.runId,state:consumed.status==="accepted"?"queued_instruction_replaced":"consumed",
           ...(task.confirmedInputReceipts?.[consumed.id]?{nativeReceipt:task.confirmedInputReceipts[consumed.id]}:{})}}:{})});
       }
       this.topicStore!.recordExecution({executionKey:key,itemId:w.itemId,topicId,specRevision:w.specRevision,attempt:task.runId,auth:w.auth,state,
-        receipt:{nativeId:task.nativeId??task.taskId,state:task.status,...(task.stopReceipt?{confirmedStop:task.stopReceipt}:{}),...(task.status==="completed"?{result:task.result,files:task.files}:{}),...(task.status==="interrupted"||task.inputs.some(i=>i.status==="unknown")?{needsReconciliation:true}:{})}});
+        receipt:{nativeId:task.nativeId??task.taskId,state:task.status,...(task.stopReceipt?{confirmedStop:task.stopReceipt}:{}),...(task.status==="completed"?{result:task.result,files:task.files}:{}),...(task.status==="interrupted"||task.inputs.some(i=>i.status==="unknown")||terminal&&unresolvedOwnEffect?{needsReconciliation:true}:{})}});
       // If a queued branch was cancelled before a native attempt, no worker
       // result will ever arrive. Only the already verified Main consumption of
       // other terminal results can qualify this as an orphan; a normal active
@@ -6417,7 +6456,8 @@ export class MoriAssistantService {
     if(!item)throw new SubtaskReportBlocked("原事项已移动到不可访问的范围。");
     const topicId=item.topicId;
     const body=JSON.stringify({event,title:task.title,objective:item.objective,executionRevision:work.specRevision,currentRevision:item.specRevision,
-      state:task.status,...(event==="question"?{question:task.question,approval:task.approvalDetail!==undefined}:{result:task.result,progress:task.progress,files:task.files})});
+      state:task.status,...(event==="question"?{question:task.question,approval:task.approvalDetail!==undefined}:{result:task.result,progress:task.progress,files:task.files,
+        ...(this.workerProjectEffectUncertain(task)?{executionOutcome:"unknown",needsReconciliation:true}:{})})});
     const receipt=await this.sessionBus.dispatchEndpoint({assistantId:this.assistantId,scopeId:work.auth.scopeId,subjectId:work.itemId,permissionKey:this.topicPermissionKey(work.auth),
       sourceKey:"worker:"+task.runId,actionKey:event==="question"?"question:"+task.questionId:"result",from:{kind:"subtask",id:task.taskId},to:{kind:"assistant",id:topicId},
       operation:"result",revision:work.specRevision,body,delivery:"queue",payload:{auth:work.auth,topicId}});
@@ -6465,7 +6505,9 @@ export class MoriAssistantService {
       represented.add(key);
       const previousVersion=spec!==item.specRevision;
       const inputStatus=task.inputs.at(-1)?.status;
-      const unknown=task.status==="interrupted"||task.inputs.some(i=>i.status==="unknown");
+      const fact=facts.find(f=>f.executionKey===key);
+      const unknown=task.status==="interrupted"||task.inputs.some(i=>i.status==="unknown")||fact?.state==="unknown"||
+        !!(fact?.receipt as {needsReconciliation?:boolean}|undefined)?.needsReconciliation;
       const active=["starting","waiting","running","question","stopping"].includes(task.status);
       const successor=workers.some(t=>t.previous===task.taskId);
       const actions:TopicActivityBranch["actions"]=[];
@@ -6544,9 +6586,13 @@ export class MoriAssistantService {
         ...(directSession?{target:{kind:"assistant",id:directSession.threadId}}:{}),
         unsettled:!settled,unknown:!settled&&(!direct||fact.state==="unknown"||fact.state==="interrupted")});
     }
-    // An explicit revision remains tied to this exact branch and version;
-    // unrelated old facts are still visible, not a reason to block a new goal.
+    // Preserve an actual outstanding approval or live physical branch when
+    // revising the selected native target. A finished, unknown historical
+    // effect does not occupy a project or suppress independent work.
     for(const branch of branches){
+      if(branches.some(other=>other!==branch&&other.unsettled&&
+        (!!other.view.decision||!!other.view.activeExecution||["queued","running","stopping"].includes(other.view.stage))))
+        branch.view.actions=branch.view.actions.filter(a=>a!=="revise");
       if(item.businessState==="cancelled")branch.view.actions=branch.view.actions.filter(a=>a==="stop"||a==="reject");
     }
     return branches;
@@ -6956,7 +7002,8 @@ export class MoriAssistantService {
     const resourceKey="mori-project:"+realCwd;
     const resources=bus.executionResources;
     const lease=resources.claim({resourceKey,assistantId:this.assistantId,scopeId:auth.scopeId,subjectId,permissionKey:this.topicPermissionKey(auth),
-      workRef,attemptId,actual:{provider,harness:agent==="grok"||agent==="antigravity"?"acp":agent,model,...(effort?{effort}:{}),
+      workRef,attemptId,...(worker?{nativeExecutionRef:"worker:"+worker.taskId+":"+worker.runId}:direct?{nativeExecutionRef:"body:"+direct.start.runId}:{}),
+      actual:{provider,harness:agent==="grok"||agent==="antigravity"?"acp":agent,model,...(effort?{effort}:{}),
         ...(accountId?{pinnedAccountId:accountId}:{})},accountId:account,authorizedAccounts:[account]});
     const effect={actionKey:workRef,payload:{kind:"bash",commandDigest:digest([originalArgs.command,originalArgs.vaultKeys??[],originalArgs.egoBrowserNodejs===true]),project:realCwd}};
     // Persist no command plaintext, vault values, stdout, stderr, or secret
