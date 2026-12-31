@@ -2170,8 +2170,7 @@ class ComposerRouteSummary extends ConsumerWidget {
       coreKind,
       resolvedSnapshot: snapshot,
     );
-    final showGrokQuota =
-        isAcp && (acpAgentId == 'grok' || acpAgentId == null);
+    final showGrokQuota = isAcp && (acpAgentId == 'grok' || acpAgentId == null);
     final showAntigravityQuota =
         antigravityAccountId != null && antigravityAccountId.isNotEmpty;
     final showRing =
@@ -2357,10 +2356,10 @@ void _showComposerHarnessModelPicker(
             ),
             child: EcoSheetScaffold(
               title: l10n.composerMainModelPickerTitle,
-              maxHeightFactor: 0.78,
+              maxHeightFactor: 0.82,
               bottomPadding: 8,
               child: SizedBox(
-                height: MediaQuery.sizeOf(context).height * 0.66,
+                height: MediaQuery.sizeOf(context).height * 0.70,
                 child: Column(
                   children: [
                     _HarnessSelector(
@@ -2525,6 +2524,7 @@ class _HarnessSelector extends StatelessWidget {
                                         Text(
                                           option.label,
                                           maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                           style: labelStyle?.copyWith(
                                             color: option.harness == selected
                                                 ? eco.accentText
@@ -2597,8 +2597,7 @@ class _ComposerAcpModelControlState
                         ?.models
                   : const <AcpModelOption>[]) ??
               const <AcpModelOption>[]
-        : ref.watch(grokModelsProvider).valueOrNull ??
-              const <AcpModelOption>[];
+        : ref.watch(grokModelsProvider).valueOrNull ?? const <AcpModelOption>[];
     final selectedModelId = isAntigravity
         ? widget.runtimeConfig.antigravityModelId
         : widget.runtimeConfig.grokModelId;
@@ -2630,11 +2629,13 @@ class _ComposerAcpModelControlState
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Text(
-              modelName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: labelStyle,
+            Flexible(
+              child: Text(
+                modelName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: labelStyle,
+              ),
             ),
           ],
         ),
@@ -2708,17 +2709,21 @@ Future<void> showComposerAcpModelPickerSheet(
   return showEcoActionSheet<void>(
     context: context,
     isScrollControlled: true,
-    builder: (context) => EcoSheetScaffold(
-      title: context.l10n.composerSelectModel,
-      maxHeightFactor: 0.78,
-      child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * 0.6,
-        child: _ComposerAcpModelPicker(
-          runtimeConfig: runtimeConfig,
-          threadId: threadId,
-          onChanged: onChanged,
-          isAntigravity: isAntigravity,
-          canEdit: canEdit,
+    builder: (context) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: EcoSheetScaffold(
+        title: context.l10n.composerSelectModel,
+        maxHeightFactor: 0.82,
+        bottomPadding: 8,
+        child: SizedBox(
+          height: MediaQuery.sizeOf(context).height * 0.69,
+          child: _ComposerAcpModelPicker(
+            runtimeConfig: runtimeConfig,
+            threadId: threadId,
+            onChanged: onChanged,
+            isAntigravity: isAntigravity,
+            canEdit: canEdit,
+          ),
         ),
       ),
     ),
@@ -2912,11 +2917,32 @@ class _ComposerAcpModelPickerState
       }
     }
 
-    return Column(
-      children: [
+    final needsAccount = isAntigravity && isNewThread && !hasAccount;
+    return EcoModelCascadeList(
+      options: needsAccount
+          ? const []
+          : [
+              for (final model
+                  in models.valueOrNull ?? const <AcpModelOption>[])
+                ModelCascadeEntry(
+                  key: model.id,
+                  providerKey: classifyAcpModelVendor(model).toString(),
+                  providerName: acpModelVendorLabel(
+                    l10n,
+                    classifyAcpModelVendor(model),
+                  ),
+                  modelId: model.id,
+                  title: model.displayName,
+                  badge: model.current ? l10n.composerAcpModelCurrent : null,
+                ),
+            ],
+      selectedKey: isAntigravity ? resolvedModel.id : selectedModelId,
+      enabled: enabled && !models.isLoading && !models.hasError,
+      layout: EcoModelCascadeLayout.grouped,
+      groupedHeader: [
         if (isAntigravity)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 8, 6),
+            padding: const EdgeInsets.fromLTRB(16, 2, 8, 10),
             child: Row(
               children: [
                 Expanded(
@@ -2933,7 +2959,6 @@ class _ComposerAcpModelPickerState
                     onTap: canPickAccount ? pickAccount : null,
                   ),
                 ),
-                const SizedBox(width: 4),
                 IconButton(
                   tooltip: l10n.composerRefreshModels,
                   onPressed:
@@ -2942,112 +2967,92 @@ class _ComposerAcpModelPickerState
                           (!isNewThread || hasAccount)
                       ? refreshModels
                       : null,
-                  icon: const Icon(EcoIcons.refresh),
+                  icon: const Icon(EcoIcons.refresh, size: 20),
                 ),
               ],
             ),
           ),
         if (refreshError != null)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Text(localizedAppError(refreshError!, l10n)),
           ),
         if (models.hasError)
           Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(models.error.toString()),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(localizedAppError(models.error!, l10n)),
           ),
         if (models.isLoading || refreshing) const LinearProgressIndicator(),
-        if (isAntigravity)
-          _AntigravityThinkingPicker(
-            threadId: threadId,
-            runtimeConfig: currentConfig,
-            enabled: enabled && (!isNewThread || hasAccount),
-            onChanged: (modelId, level) => save(
-              currentConfig.copyWith(
-                antigravityModelId: modelId,
-                antigravityThinkingLevel: level,
-              ),
-            ),
-          ),
-        Expanded(
-          child: isAntigravity && isNewThread && !hasAccount
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: accountsAsync.isLoading
-                        ? const CircularProgressIndicator()
-                        : accountsAsync.hasError
-                        ? Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                localizedAppError(accountsAsync.error!, l10n),
-                                textAlign: TextAlign.center,
-                              ),
-                              const SizedBox(height: 8),
-                              TextButton(
-                                onPressed: () =>
-                                    ref.invalidate(antigravityAccountsProvider),
-                                child: Text(l10n.commonRetry),
-                              ),
-                            ],
-                          )
-                        : Text(
-                            connectedAccounts.isEmpty
-                                ? l10n.composerMainModelPickerNoAccounts
-                                : l10n.composerMainModelPickerSelectAccount,
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodyMedium
-                                ?.copyWith(color: ecoColors(context).textMuted),
-                          ),
-                  ),
-                )
-              : EcoModelCascadeList(
-                  options: [
-                    for (final model
-                        in models.valueOrNull ?? const <AcpModelOption>[])
-                      ModelCascadeEntry(
-                        key: model.id,
-                        providerKey: classifyAcpModelVendor(model).toString(),
-                        providerName: acpModelVendorLabel(
-                          l10n,
-                          classifyAcpModelVendor(model),
+      ],
+      showSearch: !needsAccount,
+      groupedEmptyState: needsAccount
+          ? Padding(
+              padding: const EdgeInsets.all(24),
+              child: accountsAsync.isLoading
+                  ? const Center(child: CircularProgressIndicator())
+                  : accountsAsync.hasError
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          localizedAppError(accountsAsync.error!, l10n),
+                          textAlign: TextAlign.center,
                         ),
-                        modelId: model.id,
-                        title: model.displayName,
-                        badge: model.current
-                            ? l10n.composerAcpModelCurrent
-                            : null,
+                        TextButton(
+                          onPressed: () =>
+                              ref.invalidate(antigravityAccountsProvider),
+                          child: Text(l10n.commonRetry),
+                        ),
+                      ],
+                    )
+                  : Text(
+                      connectedAccounts.isEmpty
+                          ? l10n.composerMainModelPickerNoAccounts
+                          : l10n.composerMainModelPickerSelectAccount,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: ecoColors(context).textMuted,
                       ),
-                  ],
-                  selectedKey: isAntigravity
-                      ? resolvedModel.id
-                      : selectedModelId,
-                  enabled: enabled,
-                  layout: EcoModelCascadeLayout.split,
-                  height: 400,
-                  flexibleBody: true,
-                  leading: isAntigravity
-                      ? const []
-                      : [
-                          EcoSheetOptionTile(
-                            title: l10n.composerAcpModelDefault,
-                            selected: selectedModelId == null,
-                            enabled: enabled,
-                            onTap: () => save(
-                              currentConfig.copyWith(clearGrokModelId: true),
-                            ),
-                          ),
-                        ],
-                  onSelected: (id) => save(
-                    isAntigravity
-                        ? currentConfig.copyWith(antigravityModelId: id)
-                        : currentConfig.copyWith(grokModelId: id),
+                    ),
+            )
+          : (models.isLoading || refreshing)
+          ? const SizedBox.shrink()
+          : null,
+      leading: isAntigravity
+          ? const []
+          : [
+              EcoSheetModelTile(
+                title: l10n.composerAcpModelDefault,
+                selected: selectedModelId == null,
+                enabled: enabled,
+                onTap: () =>
+                    save(currentConfig.copyWith(clearGrokModelId: true)),
+              ),
+            ],
+      groupedFooter: isAntigravity && !needsAccount
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Divider(height: 1, color: ecoColors(context).borderSubtle),
+                _AntigravityThinkingPicker(
+                  threadId: threadId,
+                  runtimeConfig: currentConfig,
+                  enabled: enabled && !models.isLoading && !models.hasError,
+                  onChanged: (modelId, level) => save(
+                    currentConfig.copyWith(
+                      antigravityModelId: modelId,
+                      antigravityThinkingLevel: level,
+                    ),
                   ),
                 ),
-        ),
-      ],
+              ],
+            )
+          : null,
+      onSelected: (id) => save(
+        isAntigravity
+            ? currentConfig.copyWith(antigravityModelId: id)
+            : currentConfig.copyWith(grokModelId: id),
+      ),
     );
   }
 }
@@ -3377,8 +3382,18 @@ class _AntigravityThinkingPickerState
         ),
         data: (options) {
           final modelId = options.modelId;
-          if (modelId == null || options.levels.isEmpty) {
-            return Text(l10n.composerReasoningUnsupported);
+          final requested = widget.runtimeConfig.antigravityModelId;
+          if (modelId == null ||
+              options.levels.isEmpty ||
+              (requested != null &&
+                  requested.isNotEmpty &&
+                  requested != modelId)) {
+            return ComposerThinkingSlider(
+              options: const [],
+              value: null,
+              optionLabel: (level) => level,
+              statusLabel: l10n.composerReasoningUnsupported,
+            );
           }
           final level =
               widget.runtimeConfig.antigravityThinkingLevel ??

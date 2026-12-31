@@ -1,3 +1,5 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
+import { i18n } from "./i18n";
 import "./recommended-accounts.css";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
@@ -18,18 +20,19 @@ const PoolDialog = lazy(() =>
   import("./CodexQuotaPoolDialog").then((m) => ({ default: m.CodexQuotaPoolDialog })),
 );
 
-const t = (text: string) => text;
 
 export interface RecommendedAccountsEditorProps {
   value: RecommendedAccountPolicy;
   onChange: (next: RecommendedAccountPolicy) => void;
   disabled?: boolean;
+  onPoolDialogClose?: () => void;
 }
 
 export function RecommendedAccountsEditor({
   value,
   onChange,
   disabled = false,
+  onPoolDialogClose,
 }: RecommendedAccountsEditorProps) {
   const { t: translate } = useTranslation();
   const pools = useQuotaPools();
@@ -58,7 +61,7 @@ export function RecommendedAccountsEditor({
               />
               <img width="16" height="16" src={QUOTA_POOL_PROVIDER_ICONS[provider]} alt="" />
               <strong>{recommendedProviderLabel(provider)}</strong>
-              <span>{pool.error || translate("quotaSelection.count", { count: pool.ids.length })}</span>
+              <span><UserFacingErrorText error={pool.error || translate("quotaSelection.count", { count: pool.ids.length })} /></span>
             </label>
           );
         })}
@@ -94,7 +97,7 @@ export function RecommendedAccountsEditor({
       )}
       {manage && (
         <Suspense fallback={<span>{translate("common.loading")}</span>}>
-          <PoolDialog manageOnly initialTab={manage} onClose={() => setManage(undefined)} />
+          <PoolDialog manageOnly initialTab={manage} onClose={() => { setManage(undefined); onPoolDialogClose?.(); }} />
         </Suspense>
       )}
     </div>
@@ -131,7 +134,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
         (a) => a.connected && a.loginGeneration && pools.antigravity.ids.includes(a.id),
       );
       if (!live) return;
-      if (!accounts.length) throw new Error("额度池中没有已登录的 Antigravity 账号");
+      if (!accounts.length) throw new Error(i18n.t("desktopGlobal.recommended.noAntigravity"));
       const results = await Promise.allSettled(
         accounts.map((a) => api.listAntigravityModels(a.id, agySelectedModelId)),
       );
@@ -257,7 +260,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
       const accounts = (await api.listGrokApiKeys()).filter(
         (a) => a.enabled && a.oauthExpiresAt !== 0 && pools.grok.ids.includes(a.id),
       );
-      if (!accounts.length) throw new Error("额度池中没有可用 Grok 账号");
+      if (!accounts.length) throw new Error(i18n.t("desktopGlobal.recommended.noGrok"));
       const results = await Promise.allSettled(accounts.map((a) => api.listGrokModels(a.id)));
       const models = new Map<string, string>();
       const errors: string[] = [];
@@ -290,7 +293,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
             <div key={rule.provider} className="mori-rec-card">
               <div className="mori-rec-card-head">
                 <span className="mori-rec-priority">
-                  {t("优先级")} {index + 1}
+                  {i18n.t("desktopGlobal.recommended.priority")} {index + 1}
                 </span>
                 <img
                   src={QUOTA_POOL_PROVIDER_ICONS[rule.provider]}
@@ -302,7 +305,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                 />
                 <strong className="mori-rec-name">{recommendedProviderLabel(rule.provider)}</strong>
                 <span className="mori-rec-summary">
-                  {rule.modelId ? rule.modelId : t("默认模型")}
+                  {rule.modelId ? rule.modelId : i18n.t("desktopGlobal.recommended.defaultModel")}
                   {rule.provider === "codex" && rule.reasoningEffort ? ` · ${rule.reasoningEffort}` : ""}
                   {rule.provider === "antigravity" && rule.thinkingLevel ? ` · ${rule.thinkingLevel}` : ""}
                 </span>
@@ -310,7 +313,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                   <SettingsButton
                     type="button"
                     variant="ghost"
-                    aria-label={t("上移")}
+                    aria-label={i18n.t("desktopGlobal.recommended.moveUp")}
                     disabled={disabled || index === 0}
                     onClick={() => move(index, -1)}
                   >
@@ -319,7 +322,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                   <SettingsButton
                     type="button"
                     variant="ghost"
-                    aria-label={t("下移")}
+                    aria-label={i18n.t("desktopGlobal.recommended.moveDown")}
                     disabled={disabled || index === value.providers.length - 1}
                     onClick={() => move(index, 1)}
                   >
@@ -334,7 +337,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                     }
                   >
                     {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                    <span style={{ fontSize: 12 }}>{t("选项")}</span>
+                    <span style={{ fontSize: 12 }}>{i18n.t("desktopGlobal.recommended.options")}</span>
                   </SettingsButton>
                 </div>
               </div>
@@ -342,7 +345,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
               {isOpen ? (
                 <div className="mori-rec-options">
                   <label className="mori-rec-field">
-                    <span>{t("指定模型（留空则自动使用该账号可用默认模型）")}</span>
+                    <span>{i18n.t("desktopGlobal.recommended.chooseModel")}</span>
                     <div className="mori-rec-model-row">
                       {models.length > 0 ? (
                         <SettingsSelect
@@ -351,7 +354,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                           onChange={(e) => updateRule(rule.provider, { modelId: e.target.value })}
                           style={{ flex: 1, minWidth: 160 }}
                         >
-                          <option value="">{t("自动使用可用默认模型")}</option>
+                          <option value="">{i18n.t("desktopGlobal.recommended.autoDefault")}</option>
                           {rule.modelId && !models.some((m) => m.id === rule.modelId) ? (
                             <option value={rule.modelId}>{rule.modelId}</option>
                           ) : null}
@@ -366,7 +369,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                           disabled={disabled}
                           value={rule.modelId ?? ""}
                           maxLength={160}
-                          placeholder={t("留空使用默认模型，或输入模型 ID")}
+                          placeholder={i18n.t("desktopGlobal.recommended.modelIdPlaceholder")}
                           onChange={(e) => updateRule(rule.provider, { modelId: e.target.value.trim() })}
                           style={{ flex: 1, minWidth: 160 }}
                         />
@@ -378,7 +381,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                           disabled={disabled || grokModelsLoading || !pools.grok.ids.length}
                           onClick={() => void loadGrokModels()}
                         >
-                          {grokModelsLoading ? t("加载中…") : t("读取模型")}
+                          {grokModelsLoading ? i18n.t("desktopGlobal.recommended.loading") : i18n.t("desktopGlobal.recommended.readModels")}
                         </SettingsButton>
                       ) : null}
                     </div>
@@ -399,7 +402,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                           (Boolean(rule.modelId) && efforts.length === 0 && !hasStaleEffort);
                         return (
                           <label className="mori-rec-field">
-                            <span>{t("思考强度（留空则使用模型/工作流默认强度）")}</span>
+                            <span>{i18n.t("desktopGlobal.recommended.effortWithWorkflow")}</span>
                             <SettingsSelect
                               disabled={effortDisabled}
                               value={rule.reasoningEffort ?? ""}
@@ -411,16 +414,16 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                             >
                               <option value="">
                                 {!rule.modelId && !rule.reasoningEffort
-                                  ? t("请先指定模型后再设置思考强度")
+                                  ? i18n.t("desktopGlobal.recommended.chooseModelFirst")
                                   : rule.modelId && efforts.length === 0 && !hasStaleEffort
-                                    ? t("当前模型未提供思考强度选项")
+                                    ? i18n.t("desktopGlobal.recommended.noEffort")
                                     : selectedModel?.defaultReasoningEffort
-                                      ? `${t("默认")} (${selectedModel.defaultReasoningEffort})`
-                                      : t("默认（使用模型/工作流默认强度）")}
+                                      ? `${i18n.t("desktopGlobal.recommended.default")} (${selectedModel.defaultReasoningEffort})`
+                                      : i18n.t("desktopGlobal.recommended.workflowDefault")}
                               </option>
                               {hasStaleEffort && rule.reasoningEffort ? (
                                 <option value={rule.reasoningEffort}>
-                                  {rule.reasoningEffort} ({t("当前模型不支持或未加载")})
+                                  {rule.reasoningEffort} ({i18n.t("desktopGlobal.recommended.effortUnavailable")})
                                 </option>
                               ) : null}
                               {efforts.map((effort) => (
@@ -448,7 +451,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                           (Boolean(rule.modelId) && loaded && levels.length === 0 && !hasStaleLevel);
                         return (
                           <label className="mori-rec-field">
-                            <span>{t("思考强度（留空则使用模型默认强度）")}</span>
+                            <span>{i18n.t("desktopGlobal.recommended.effortWithModel")}</span>
                             <SettingsSelect
                               disabled={levelDisabled}
                               value={rule.thinkingLevel ?? ""}
@@ -456,16 +459,16 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                             >
                               <option value="">
                                 {!rule.modelId && !rule.thinkingLevel
-                                  ? t("请先指定模型后再设置思考强度")
+                                  ? i18n.t("desktopGlobal.recommended.chooseModelFirst")
                                   : agyThinkingLoading
-                                    ? t("加载思考强度中…")
+                                    ? i18n.t("desktopGlobal.recommended.loadingEffort")
                                     : loaded && levels.length === 0 && !hasStaleLevel
-                                      ? t("当前模型未提供思考强度选项")
-                                      : t("默认（使用模型默认强度）")}
+                                      ? i18n.t("desktopGlobal.recommended.noEffort")
+                                      : i18n.t("desktopGlobal.recommended.modelDefault")}
                               </option>
                               {hasStaleLevel && rule.thinkingLevel ? (
                                 <option value={rule.thinkingLevel}>
-                                  {rule.thinkingLevel} ({t("当前模型不支持或未加载")})
+                                  {rule.thinkingLevel} ({i18n.t("desktopGlobal.recommended.effortUnavailable")})
                                 </option>
                               ) : null}
                               {levels.map((level) => (
@@ -476,8 +479,8 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                             </SettingsSelect>
                             {agyThinkingError ? (
                               <span className="mori-muted" style={{ fontSize: 12 }}>
-                                {t("获取模型或思考强度失败：")}
-                                {agyThinkingError}
+                                {i18n.t("desktopGlobal.recommended.fetchFailed")}
+                                <UserFacingErrorText error={agyThinkingError} />
                               </span>
                             ) : null}
                           </label>
@@ -485,7 +488,7 @@ function AdvancedOptions({ value, onChange, disabled = false }: RecommendedAccou
                       })()
                     : null}
 
-                  {catalogError[rule.provider] && <span role="alert">{catalogError[rule.provider]}</span>}
+                  {catalogError[rule.provider] && <span role="alert"><UserFacingErrorText error={catalogError[rule.provider]} /></span>}
                 </div>
               ) : null}
             </div>

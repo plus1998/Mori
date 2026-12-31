@@ -32,6 +32,15 @@ const mentionItemSchema = {
   additionalProperties: false,
 };
 
+const urgentRecipientSchema = {
+  type: "object",
+  properties: {
+    platformUserId: { type: "string", description: "平台用户 ID（飞书为 open_id，如 ou_xxx）。" },
+    principalId: { type: "string", description: "Mori 成员 principalId，会自动解析为该通道对应的平台用户 ID。" },
+  },
+  additionalProperties: false,
+};
+
 const cardButtonSchema = {
   type: "object",
   properties: {
@@ -53,7 +62,7 @@ export const MORI_IM_TOOLS: AssistantTool[] = [
   ),
   imTool(
     "mori_im_list_channels",
-    "列出已配置的 IM 机器人通道（如飞书、微信）、连接状态、当前模式（仅观察 / 自动处理）及通道支持的能力（mentions / interactiveCards / cardUpdateInPlace / recallMessage）。",
+    "列出已配置的 IM 机器人通道（如飞书、微信）、连接状态、当前模式（仅观察 / 自动处理）及通道支持的能力（mentions / interactiveCards / cardUpdateInPlace / recallMessage / urgentMessage）。",
     {},
   ),
   imTool(
@@ -203,6 +212,30 @@ export const MORI_IM_TOOLS: AssistantTool[] = [
       messageId: { type: "string", description: "要撤回的消息 platformMessageId（可从发送返回值或 mori_im_list_recent_messages 获取）。" },
     },
     ["messageId"],
+  ),
+  imTool(
+    "mori_im_urgent_message",
+    "对机器人自己已发出的飞书消息发起加急提醒（调用 im.v1.message.urgentApp / urgentSms / urgentPhone）。默认使用应用内加急（urgentType='app'，免费，需 im:message.urgent 权限）；短信加急（'sms'，需 im:message.urgent:sms）和电话加急（'phone'，需 im:message.urgent:phone）会消耗企业加急额度且强打扰，仅在用户明确要求时使用。平台限制：只能加急机器人自己发出的消息（不能直接加急他人消息；若需加急提醒他人内容，请先发送或回复一条新消息，再对返回的 messageId 发起加急），单次最多 200 人，目标用户未读加急总数不能超过 200 条。如遇权限不足、额度不足或部分用户无效，必须如实向用户反馈。",
+    {
+      channelId: { type: "string", description: "通道 ID，默认 feishu:default。" },
+      messageId: {
+        type: "string",
+        description: "要加急的消息 platformMessageId（必须是机器人自己发出的消息，可从发送返回值或 mori_im_list_recent_messages 获取）。",
+      },
+      recipients: {
+        type: "array",
+        minItems: 1,
+        maxItems: 200,
+        items: urgentRecipientSchema,
+        description: "要加急通知的目标用户列表（1-200 人，每项提供 platformUserId 或 principalId；不支持直接指定全员，需先查明具体成员）。",
+      },
+      urgentType: {
+        type: "string",
+        enum: ["app", "sms", "phone"],
+        description: "加急方式：app（应用内加急，默认）、sms（短信加急，消耗企业额度，仅用户明确要求时使用）、phone（电话加急，消耗企业额度，仅用户明确要求时使用）。",
+      },
+    },
+    ["messageId", "recipients"],
   ),
   imTool(
     "mori_im_list_pending_approvals",

@@ -215,6 +215,7 @@ typedef ThreadToolToggle = ({String kind, String key, bool enabled});
 class ThreadRuntimeConfig {
   const ThreadRuntimeConfig({
     this.grokModelId,
+    this.grokAccountId,
     this.antigravityAccountId,
     this.antigravityLoginGeneration,
     this.antigravityModelId,
@@ -340,6 +341,7 @@ class ThreadRuntimeConfig {
     final sessionMode = normalizeSessionMode(json['sessionMode'] as String?);
     return ThreadRuntimeConfig(
       grokModelId: grokModelId,
+      grokAccountId: readAntigravityField('grokAccountId'),
       antigravityAccountId: readAntigravityField('antigravityAccountId'),
       antigravityLoginGeneration: readAntigravityField(
         'antigravityLoginGeneration',
@@ -374,6 +376,7 @@ class ThreadRuntimeConfig {
   Map<String, dynamic> toJson() => {
     if (grokModelId != null && grokModelId!.trim().isNotEmpty)
       'grokModelId': grokModelId!.trim(),
+    if (grokAccountId != null) 'grokAccountId': grokAccountId,
     if (antigravityAccountId != null)
       'antigravityAccountId': antigravityAccountId,
     if (antigravityLoginGeneration != null)
@@ -401,6 +404,8 @@ class ThreadRuntimeConfig {
   ThreadRuntimeConfig copyWith({
     String? grokModelId,
     bool clearGrokModelId = false,
+    String? grokAccountId,
+    bool clearGrokAccountId = false,
     String? antigravityAccountId,
     bool clearAntigravityAccountId = false,
     String? antigravityLoginGeneration,
@@ -454,6 +459,9 @@ class ThreadRuntimeConfig {
                   : null);
     return ThreadRuntimeConfig(
       grokModelId: clearGrokModelId ? null : (grokModelId ?? this.grokModelId),
+      grokAccountId: clearGrokAccountId
+          ? null
+          : (grokAccountId ?? this.grokAccountId),
       antigravityAccountId: nextAntigravityAccountId,
       antigravityLoginGeneration: nextAntigravityLoginGeneration,
       antigravityModelId: nextAntigravityModelId,
@@ -484,6 +492,7 @@ class ThreadRuntimeConfig {
   }
 
   final String? grokModelId;
+  final String? grokAccountId;
   final String? antigravityAccountId;
   final String? antigravityLoginGeneration;
   final String? antigravityModelId;

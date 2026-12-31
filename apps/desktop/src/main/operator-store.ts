@@ -1,3 +1,4 @@
+import { MoriAssistantInbox, inboxKey, type InboxAcceptInput } from "./mori-assistant-inbox";
 import {
   validateRecommendedAccountPolicy,
   type RecommendedAccountPolicy,
@@ -10,6 +11,11 @@ import { Mem0Index } from "./mem0-index";
 import { memoryReadScope, type MemoryFilters, type MemoryReader } from "./operator-memory-service";
 import { EXECUTION_LABELS, WORK_ACTIONS, isWorkEvent, type WorkExecution, type WorkRules, type WorkAction } from "../shared/work-automation";
 import { randomUUID } from "node:crypto";
+import { MoriTopicStore } from "./mori-topic-store";
+import {topicBusinessTerminal,topicWorkStatus} from "../shared/mori-topic-business-state";
+const workOpenSql=(alias:string)=>`((${alias}.topic_id IS NULL AND ${alias}.status NOT IN ('done','cancelled')) OR (${alias}.topic_id IS NOT NULL AND ${alias}.topic_business_state NOT IN ('accepted','cancelled','legacy_closed')))`;
+import { backupBeforeTopicUpgrade } from "./mori-topic-migration";
+import type { TopicAuthority, TopicReplyAddress, TopicWorkItem } from "../shared/mori-topic";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -321,6 +327,10 @@ interface OutboxRow {
   id: string;
   channel_id: string;
   coalesce_key: string | null;
+  intent_key: string | null;
+  message_id: string | null;
+  receipt_json: string | null;
+  first_attempt_at: string | null;
   op_type: OutboxOpType;
   payload_json: string;
   status: OutboxStatus;
@@ -466,7 +476,9 @@ export interface ExternalSessionCheckpoint {
 }
 
 export class OperatorStore {
+  readonly inbox: MoriAssistantInbox;
   readonly mem0: Mem0Index;
+  readonly topics: MoriTopicStore;
   readonly knowledgeIndex: KnowledgeIndex;
   readonly knowledgeDbPath: string | undefined;
   readonly onClosing = new AbortController();
@@ -489,7 +501,20 @@ export class OperatorStore {
       this.db = dbOrPath;
       this.ownsDb = false;
     }
-    this.initializeSchema();
+    try {
+      if(typeof dbOrPath==="string"&&dbOrPath!==":memory:")backupBeforeTopicUpgrade(this.db,dbOrPath);
+      this.initializeSchema();
+      const outboxColumns = new Set(this.db.prepare("PRAGMA table_info(im_outbox)").all().map(r=>String(r.name)));
+      for (const col of ["intent_key","message_id","first_attempt_at","receipt_json"]) {
+        if (!outboxColumns.has(col)) this.db.exec(`ALTER TABLE im_outbox ADD COLUMN ${col} TEXT`);
+      }
+      this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_im_outbox_intent ON im_outbox(channel_id,intent_key) WHERE intent_key IS NOT NULL");
+      this.inbox = new MoriAssistantInbox(this.db);
+      this.topics = new MoriTopicStore(this.db,(id)=>this.syncWorkItemFts(id));
+    } catch(error) {
+      if(this.ownsDb)this.db.close();
+      throw error;
+    }
     this.ensureDefaults();
     // Preserve stable IDs, visibility, proposal status and project/person links.
     for (const table of ["operator_memories", "operator_memory_proposals"]) {
@@ -2008,6 +2033,44 @@ export class OperatorStore {
 
   // ---------- Inbound Events, Batches, Triage Runs & Decision Trace ----------
 
+  /** The adapter can ACK after this transaction, before enrichment/models. */
+  stageInbound(message: NormalizedInboundMessage, info: Omit<InboxAcceptInput, "sourceRef">): {
+    record: InboundEventRecord; key: string; inserted: boolean; eligible: boolean;
+  } {
+    return this.transaction(() => {
+      const key = inboxKey(info);
+      const existing = this.inbox.get(key);
+      // Distinct transport event IDs remain an audit trail; no target can consume another target's key.
+      if (existing) {
+        const duplicate = this.recordInboundEvent(message, "ignored_duplicate", { principalId: info.principalId });
+        return { record: duplicate.record, key, inserted: false, eligible: false };
+      }
+      const source = this.recordInboundEvent(message, "received", { principalId: info.principalId });
+      if (!source.inserted && source.record.ingestStatus !== "received") {
+        return { record: source.record, key, inserted: false, eligible: false };
+      }
+      const accepted = this.inbox.accept({ ...info, sourceRef: source.record.id });
+      return { record: source.record, key, inserted: accepted.inserted, eligible: accepted.record.state === "pending" };
+    });
+  }
+  inboundEvent(id: string): InboundEventRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM im_inbound_events WHERE id=?").get(id) as unknown as InboundEventRow | undefined;
+    return row ? this.mapInboundRow(row) : undefined;
+  }
+  /** Update enrichment of the same received event; never create another business unit. */
+  finalizeInboundEvent(message: NormalizedInboundMessage, status: InboundEventIngestStatus, options?: { principalId?: string; batchId?: string }) {
+    const row = this.db.prepare("SELECT * FROM im_inbound_events WHERE channel_id=? AND platform_event_id=?")
+      .get(message.channelId,message.platformEventId) as unknown as InboundEventRow | undefined;
+    if (!row) return this.recordInboundEvent(message,status,options);
+    const inbox = this.inbox.getBySourceRef(row.id);
+    if (!inbox || inbox.state !== "pending") return { inserted:false, record:this.mapInboundRow(row) };
+    this.db.prepare(
+      "UPDATE im_inbound_events SET ingest_status=?,principal_id=?,batch_id=?,text_content=?,attachments_json=?,raw_meta_json=? WHERE id=?"
+    ).run(status,options?.principalId??row.principal_id,options?.batchId??row.batch_id,message.text,
+      JSON.stringify(message.attachments),JSON.stringify({ ...message.rawMeta, senderType: message.senderType ?? "user", senderTenantKey: message.senderTenantKey, occurredAt: message.occurredAt, inThread: message.address.inThread === true, platformThreadId: message.address.platformThreadId }),row.id);
+    return { inserted:true,record:this.inboundEvent(row.id)! };
+  }
+
   recordInboundEvent(
     message: NormalizedInboundMessage,
     ingestStatus: InboundEventIngestStatus,
@@ -2037,7 +2100,7 @@ export class OperatorStore {
         Number(message.mentionedBot),
         message.text,
         JSON.stringify(message.attachments),
-        JSON.stringify(message.rawMeta),
+        JSON.stringify({ ...message.rawMeta, senderType: message.senderType ?? "user", senderTenantKey: message.senderTenantKey, occurredAt: message.occurredAt, inThread: message.address.inThread === true, platformThreadId: message.address.platformThreadId }),
         ingestStatus,
         options?.batchId ?? null,
         receivedAt,
@@ -2077,7 +2140,8 @@ export class OperatorStore {
       SELECT e.*, COALESCE(NULLIF(TRIM(i.raw_name), ''),
         CASE WHEN p.role != 'owner' OR p.display_name != '主人' THEN NULLIF(TRIM(p.display_name), '') END
       ) AS sender, p.role AS sender_role, b.status AS batch_status,
-        t.gate_outcome, json_extract(t.decision_json, '$.workScopeConfidence') AS scope_confidence
+        CASE WHEN ixb.classification IN ('ambient_quiet','ambient_pending') THEN 'drop_ignore' ELSE t.gate_outcome END AS gate_outcome,
+        CASE WHEN ixb.classification='ambient_quiet' THEN 1.0 WHEN ixb.classification='ambient_pending' THEN 0.0 ELSE json_extract(t.decision_json,'$.workScopeConfidence') END AS scope_confidence
       FROM json_each(?) AS g JOIN im_inbound_events AS e ON e.rowid IN (
         SELECT rowid FROM im_inbound_events
         WHERE channel_id=? AND chat_id=g.value AND chat_type='group'
@@ -2088,6 +2152,7 @@ export class OperatorStore {
       LEFT JOIN principals p ON p.id=COALESCE(i.principal_id,e.principal_id)
       LEFT JOIN im_message_batches b ON b.id=e.batch_id
       LEFT JOIN triage_runs t ON t.id=b.triage_run_id AND b.status='ignored'
+      LEFT JOIN assistant_inbox ixb ON ixb.source_ref=e.id
     `).all(ids,channelId,recent ? 100 : 1) as unknown as (InboundEventRow & {
       sender: string | null; sender_role: string | null; batch_status: MessageBatchRecord["status"] | null;
       gate_outcome: TriageRunRecord["gateOutcome"] | null; scope_confidence: number | null;
@@ -2107,19 +2172,93 @@ export class OperatorStore {
     };
   }
 
+  /** Status only: the owner group projection never opens batch prompt/body. */
+  workGroupBatchStatus(batchId:string):MessageBatchStatus|undefined {
+    return (this.db.prepare("SELECT status FROM im_message_batches WHERE id=?").get(batchId) as {status:MessageBatchStatus}|undefined)?.status;
+  }
+
+  /** Inspect transport status only for this exact authorized original reply.
+   * Another sent reply must not hide an unresolved independent send action. */
+  workGroupDeliveryState(input:{channelId:string;chatId:string;messageId:string;inboxKey:string;scopeId:string;principalId:string;authorityVersion:string}):"unknown"|"pending"|"failed"|undefined {
+    const row=this.db.prepare(`SELECT status FROM im_outbox WHERE channel_id=?
+      AND op_type IN ('send_message','send_card','send_image','send_file') AND status IN ('unknown','pending','sending','failed')
+      AND json_extract(payload_json,'$.address.platform')='feishu' AND json_extract(payload_json,'$.address.channelId')=?
+      AND json_extract(payload_json,'$.address.chatType')='group' AND json_extract(payload_json,'$.address.chatId')=?
+      AND json_extract(payload_json,'$.address.replyToMessageId')=?
+      AND json_extract(payload_json,'$.authority.scopeId')=? AND json_extract(payload_json,'$.authority.principalId')=?
+      AND json_extract(payload_json,'$.authority.authorityVersion')=?
+      AND (json_extract(payload_json,'$.sourceKey')=? OR json_extract(payload_json,'$.originalReplyRef')=?)
+      ORDER BY CASE status WHEN 'unknown' THEN 0 WHEN 'sending' THEN 1 WHEN 'pending' THEN 1 ELSE 2 END LIMIT 1`)
+      .get(input.channelId,input.channelId,input.chatId,input.messageId,input.scopeId,input.principalId,input.authorityVersion,input.messageId,input.inboxKey) as {status:string}|undefined;
+    return row?.status==="unknown"?"unknown":row?.status==="pending"||row?.status==="sending"?"pending":row?.status==="failed"?"failed":undefined;
+  }
+
+  /** Bounded, read-only group transport rows for the owner's main message view.
+   * Join Inbox by original source row so rejected/duplicate unrelated traffic
+   * cannot displace legitimate requests. Caller must revalidate live authority. */
+  workGroupActivity(channelId: string, targetId: string, chatIds: readonly string[], limit: number) {
+    const ids = JSON.stringify(chatIds);
+    const n = Math.max(1, Math.min(400, Math.trunc(limit)));
+    const inbound = this.db.prepare(`
+      SELECT e.* FROM im_inbound_events e
+      JOIN assistant_inbox i ON i.source_ref=e.id
+      WHERE e.channel_id=? AND e.chat_type='group' AND e.chat_id IN (SELECT value FROM json_each(?))
+        AND i.platform='feishu' AND i.target_id=? AND i.channel_id=e.channel_id AND i.source_id=e.platform_message_id
+        AND (i.state!='rejected' OR i.recalled_at IS NOT NULL)
+      ORDER BY e.received_at DESC,e.rowid DESC LIMIT ?
+    `).all(channelId,ids,targetId,n) as unknown as InboundEventRow[];
+    const outbound = this.db.prepare(`
+      SELECT * FROM im_outbound_messages WHERE channel_id=? AND chat_type='group'
+        AND chat_id IN (SELECT value FROM json_each(?)) AND reply_to_message_id IS NOT NULL
+      ORDER BY created_at DESC,rowid DESC LIMIT ?
+    `).all(channelId,ids,n) as unknown as OutboundMessageRow[];
+    return { inbound: inbound.map(e => this.mapInboundRow(e)), outbound: outbound.map(o=>this.mapOutboundMessageRow(o)) };
+  }
+
+  /** Resolve the exact source row, never another duplicate event, tenant or chat. */
+  workGroupReplySource(channelId:string,targetId:string,chatId:string,messageId:string):InboundEventRecord|undefined {
+    const rows = this.db.prepare(`
+      SELECT e.* FROM im_inbound_events e JOIN assistant_inbox i ON i.source_ref=e.id
+      WHERE e.channel_id=? AND e.chat_type='group' AND e.chat_id=? AND e.platform_message_id=?
+        AND i.channel_id=e.channel_id AND i.source_id=e.platform_message_id AND i.platform='feishu' AND i.target_id=?
+      ORDER BY e.received_at DESC LIMIT 2
+    `).all(channelId,chatId,messageId,targetId) as unknown as InboundEventRow[];
+    return rows.length===1 ? this.mapInboundRow(rows[0]!) : undefined;
+  }
+
+  /** The audit preview truncates long messages. Recover more text only from
+   * a uniquely identified *sent* transport command whose actual destination,
+   * reply target, platform receipt and visible audit prefix all agree. */
+  workGroupSentText(message:OutboundMessageRecord):string|undefined {
+    if(message.msgType!=="text"||message.recalledAt||!message.replyToMessageId)return;
+    const rows=this.db.prepare(`
+      SELECT payload_json FROM im_outbox WHERE channel_id=? AND message_id=?
+        AND op_type='send_message' AND status='sent' LIMIT 2
+    `).all(message.channelId,message.platformMessageId) as {payload_json:string}[];
+    if(rows.length!==1)return;
+    const payload=parseJsonRecord(rows[0]!.payload_json);
+    const address=payload.address as Record<string,unknown>|undefined;
+    if(!address||address.platform!=="feishu"||address.channelId!==message.channelId||
+       address.chatId!==message.chatId||address.chatType!=="group"||
+       address.replyToMessageId!==message.replyToMessageId||typeof payload.text!=="string"||
+       payload.text.slice(0,1200)!==message.contentPreview)return;
+    return payload.text;
+  }
+
   mentionCandidates(channelId: string, chatId: string, ids: readonly string[]) {
     if (!ids.length) return [];
     return this.db.prepare(`
       SELECT DISTINCT e.platform_message_id AS messageId,
-        CASE WHEN b.status IN ('debouncing','queued','triaging') THEN b.id END AS pendingBatchId
+        CASE WHEN e.ingest_status='received' THEN e.id WHEN b.status IN ('debouncing','queued','triaging') THEN b.id END AS pendingBatchId
       FROM im_inbound_events e
       LEFT JOIN im_message_batches b ON b.id=e.batch_id
       LEFT JOIN triage_runs t ON t.id=b.triage_run_id
       WHERE e.channel_id=? AND e.chat_id=? AND e.chat_type='group'
         AND e.platform_message_id IN (SELECT value FROM json_each(?))
-        AND e.mentioned_bot=0 AND json_extract(e.raw_meta_json, '$.senderType') IS NOT 'app'
-        AND (e.ingest_status='ignored_no_mention' OR (e.ingest_status='accepted' AND
-          (b.status IN ('debouncing','queued','triaging') OR (b.status='ignored' AND t.gate_outcome='drop_ignore'))))
+        AND json_extract(e.raw_meta_json, '$.senderType') IS NOT 'app'
+        AND json_extract(e.raw_meta_json, '$.senderType') IS NOT 'unknown'
+        AND e.ingest_status IN ('ignored_no_mention','received','accepted')
+        AND NOT EXISTS (SELECT 1 FROM assistant_inbox ixb WHERE ixb.source_ref=e.id AND ixb.recalled_at IS NOT NULL)
       ORDER BY e.received_at ASC
     `).all(channelId, chatId, JSON.stringify(ids)) as unknown as { messageId: string; pendingBatchId: string | null }[];
   }
@@ -2160,11 +2299,12 @@ export class OperatorStore {
             (? = 1 AND ingest_status = 'ignored_no_mention' AND json_extract(raw_meta_json, '$.senderType') IS NOT 'app'))
           AND COALESCE(json_extract(raw_meta_json, '$.threadId'), '') = ?
           AND (chat_type = 'group' OR sender_platform_id = ?)
+          AND NOT EXISTS (SELECT 1 FROM assistant_inbox ixb WHERE ixb.source_ref=im_inbound_events.id AND ixb.recalled_at IS NOT NULL)
       )
       SELECT platform_message_id AS id, sender_platform_id AS sender, received_at AS time,
         json_extract(raw_meta_json, '$.parentId') AS parent,
         (SELECT display_name FROM principals WHERE id = visible.principal_id) AS name,
-        substr(text_content,1,1200) AS body, attachments_json AS attachments
+        text_content AS body, attachments_json AS attachments
         FROM visible WHERE instr(lower(text_content), lower(?)) > 0
       UNION ALL
       SELECT o.platform_message_id, 'assistant', o.created_at, o.reply_to_message_id, '助理', substr(o.content_preview,1,1200), '[]'
@@ -2184,8 +2324,15 @@ export class OperatorStore {
           ...(att.fileName ? { fileName: att.fileName } : {}),
           ...(att.unsupportedReason ? { unsupportedReason: att.unsupportedReason } : {}),
         }));
+      const sent=row.sender==="assistant"&&scope.chatType==="group"
+        ?this.db.prepare("SELECT * FROM im_outbound_messages WHERE channel_id=? AND chat_id=? AND platform_message_id=? AND recalled_at IS NULL LIMIT 2")
+           .all(scope.channelId,scope.chatId,String(row.id)) as unknown as OutboundMessageRow[]:undefined;
+      const full=sent?.length===1?this.workGroupSentText(this.mapOutboundMessageRow(sent[0]!)):undefined;
+      const raw=full??String(row.body);
+      const marker="\n…[超长历史保留首尾]…\n", max=8192;
+      const body=raw.length<=max?raw:raw.slice(0,Math.floor((max-marker.length)/3))+marker+raw.slice(-Math.ceil((max-marker.length)*2/3));
       return {
-        id: String(row.id), sender: String(row.sender), name: row.name, parent: row.parent, time: String(row.time), body: String(row.body),
+        id: String(row.id), sender: String(row.sender), name: row.name, parent: row.parent, time: String(row.time), body,
         image: attachments.some(a => a.kind === "image"),
         ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
       };
@@ -2504,7 +2651,7 @@ export class OperatorStore {
 
   pendingFeishuWork(threadId: string, channelId: string, chatId: string, owner: string) {
     const rows = this.db.prepare(WORK_ITEM_SELECT_WITH_LOG_SUMMARY + `
-      WHERE w.status IN ('active', 'waiting_owner') AND w.next_follow_up_at IS NULL
+      WHERE w.topic_id IS NULL AND w.status IN ('active', 'waiting_owner') AND w.next_follow_up_at IS NULL
         AND json_extract(w.notify_target_json, '$.feishu.channelId') = ?
         AND json_extract(w.notify_target_json, '$.feishu.chatId') = ?
         AND json_extract(w.notify_target_json, '$.feishu.mentionPlatformUserId') = ?
@@ -2565,10 +2712,30 @@ export class OperatorStore {
           status: "waiting_agent", visibilityScope: "owner_only",
           ...(start!.feishu ? { notifyChannel: "feishu", notifyTarget: { feishu: start!.feishu } } : {}),
         });
+      if(item.topicId){
+        const f=this.db.prepare("SELECT topic_spec_revision,topic_attempt,topic_execution_state FROM assistant_executions WHERE execution_key=?").get(update.key);
+        // Registered native execution identities are immutable; stale or ambiguous updates cannot overwrite their evidence.
+        if(f?.topic_attempt && ((update.topicAttempt && update.topicAttempt!==f.topic_attempt) || (update.topicSpecRevision!==undefined&&update.topicSpecRevision!==f.topic_spec_revision)))return item;
+        if(f?.topic_execution_state==="succeeded" && execution.status!=="completed" || f?.topic_execution_state==="failed" && execution.status!=="failed" || f?.topic_execution_state==="cancelled" && execution.status!=="cancelled")return item;
+      }
       this.db.prepare(`INSERT INTO assistant_executions(execution_key, item_id, execution_json)
         VALUES (?, ?, ?) ON CONFLICT(execution_key) DO UPDATE SET execution_json = excluded.execution_json`)
         .run(update.key, item.id, json);
       const { status } = execution;
+      if (item.topicId) {
+        // Topic business completion belongs to the Main's explicit review, not a host state transition.
+        const topicSpecRevision = execution.topicSpecRevision ?? previous?.topicSpecRevision;
+        const previousFact = this.db.prepare("SELECT topic_spec_revision,topic_attempt,topic_execution_state FROM assistant_executions WHERE execution_key=?").get(update.key) as {topic_spec_revision:number|null;topic_attempt:string|null;topic_execution_state:string|null}|undefined;
+        const spec = topicSpecRevision ?? previousFact?.topic_spec_revision;
+        const attempt = execution.topicAttempt ?? previousFact?.topic_attempt;
+        const fact = status === "completed" ? "succeeded" : status === "running" || status === "starting" ? "running" : status === "queued" ? "queued" : status === "failed" ? "failed" : status === "cancelled" ? "cancelled" : status === "idle" ? "unknown" : "blocked";
+        if(spec!==undefined && spec!==null && attempt && (!previousFact?.topic_attempt || previousFact.topic_attempt===attempt || (previousFact.topic_spec_revision ?? 0)<spec)
+          &&!["succeeded","failed","cancelled"].includes(previousFact?.topic_execution_state??"")){
+          this.db.prepare("UPDATE assistant_executions SET topic_spec_revision=?,topic_attempt=?,topic_execution_state=?,topic_receipt_json=? WHERE execution_key=?").run(spec,attempt,fact,JSON.stringify({status,key:execution.key}),execution.key);
+          this.topics.reconcileWorkReviewReadiness(item.id);
+        }
+        return this.getWorkItem(item.id);
+      }
       // Loading legacy subtask metadata must not replace an archived item's closure note.
       if ((previous?.status === status && previous.review === execution.review) ||
           (previous && execution.subtaskId && WORK_ITEM_CLOSED_STATUSES.has(item.status))) {
@@ -2740,12 +2907,21 @@ export class OperatorStore {
     opType: OutboxOpType;
     payload: Record<string, unknown>;
     coalesceKey?: string;
+    intentKey?: string;
     nextAttemptAt?: string;
   }): OutboxRecord {
     const now = nowIso();
     const nextAttemptAt = input.nextAttemptAt ?? now;
     return this.transaction(() => {
-      if (input.coalesceKey) {
+      if(input.intentKey){
+        const previous=this.db.prepare("SELECT * FROM im_outbox WHERE channel_id=? AND intent_key=?").get(input.channelId,input.intentKey) as OutboxRow|undefined;
+        if(previous){
+          if(previous.op_type!==input.opType || previous.payload_json!==JSON.stringify(input.payload))
+            throw new Error("相同发送意图对应了不同目标或正文，待核对，不重复发送");
+          return this.mapOutboxRow(previous);
+        }
+      }
+      if (input.coalesceKey && !input.intentKey) {
         const existing = this.db
           .prepare(
             "SELECT * FROM im_outbox WHERE channel_id = ? AND coalesce_key = ? AND status = 'pending' LIMIT 1",
@@ -2764,14 +2940,15 @@ export class OperatorStore {
       this.db
         .prepare(
           `INSERT INTO im_outbox(
-            id, channel_id, coalesce_key, op_type, payload_json, status,
+            id, channel_id, coalesce_key, intent_key, op_type, payload_json, status,
             attempts, next_attempt_at, last_error, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?)`,
         )
         .run(
           id,
           input.channelId,
           input.coalesceKey ?? null,
+          input.intentKey ?? null,
           input.opType,
           JSON.stringify(input.payload),
           nextAttemptAt,
@@ -2794,7 +2971,7 @@ export class OperatorStore {
   updateOutboxStatus(
     id: string,
     status: OutboxStatus,
-    options?: { attempts?: number; nextAttemptAt?: string; lastError?: string | null },
+    options?: { attempts?: number; nextAttemptAt?: string; lastError?: string | null; messageId?:string;receipt?:Record<string,unknown> },
   ): void {
     const now = nowIso();
     this.db
@@ -2804,12 +2981,41 @@ export class OperatorStore {
              attempts = COALESCE(?, attempts),
              next_attempt_at = COALESCE(?, next_attempt_at),
              last_error = ?,
+             message_id=COALESCE(?,message_id),
+             receipt_json=COALESCE(?,receipt_json),
              updated_at = ?
          WHERE id = ?`,
       )
-      .run(status, options?.attempts ?? null, options?.nextAttemptAt ?? null, options?.lastError ?? null, now, id);
+      .run(status, options?.attempts ?? null, options?.nextAttemptAt ?? null, options?.lastError ?? null,options?.messageId??null,options?.receipt?JSON.stringify(options.receipt):null, now, id);
   }
 
+  claimOutbox(id:string,now=nowIso()):OutboxRecord|undefined {
+    const change=this.db.prepare("UPDATE im_outbox SET status='sending',attempts=attempts+1,first_attempt_at=COALESCE(first_attempt_at,?),updated_at=? WHERE id=? AND status='pending' AND next_attempt_at<=?").run(now,now,id,now);
+    return change.changes ? this.getOutboxRecord(id) : undefined;
+  }
+
+  enqueueOutboxBatch(inputs:Array<Parameters<OperatorStore["enqueueOutbox"]>[0]>):OutboxRecord[]{
+    return this.transaction(()=>inputs.map(input=>this.enqueueOutbox(input)));
+  }
+  findOutboxByIntent(channelId:string,intentKey:string):OutboxRecord|undefined{
+    const row=this.db.prepare("SELECT * FROM im_outbox WHERE channel_id=? AND intent_key=?").get(channelId,intentKey) as OutboxRow|undefined;
+    return row?this.mapOutboxRow(row):undefined;
+  }
+  /** Exact business address and source, never compare message text or merely
+   * another delivery in the same group. Host rechecks authority and version. */
+  wakeBusinessOutbox(channelId:string,chatId:string,messageId:string):OutboxRecord[] {
+    const rows=this.db.prepare(`SELECT * FROM im_outbox WHERE channel_id=? AND op_type='send_message'
+      AND status IN ('sent','pending','sending','unknown')
+      AND json_extract(payload_json,'$.sourceKey')=?
+      AND json_extract(payload_json,'$.address.chatId')=?
+      AND json_extract(payload_json,'$.address.replyToMessageId')=?
+      ORDER BY updated_at DESC`).all(channelId,messageId,chatId,messageId) as unknown as OutboxRow[];
+    return rows.map(row=>this.mapOutboxRow(row));
+  }
+  outboundByReceipt(channelId:string,messageId:string):OutboundMessageRecord|undefined {
+    const row=this.db.prepare(`SELECT * FROM im_outbound_messages WHERE channel_id=? AND platform_message_id=?`).get(channelId,messageId) as OutboundMessageRow|undefined;
+    return row?this.mapOutboundMessageRow(row):undefined;
+  }
   getOutboxRecord(id: string): OutboxRecord | undefined {
     const row = this.db.prepare("SELECT * FROM im_outbox WHERE id = ?").get(id) as OutboxRow | undefined;
     return row ? this.mapOutboxRow(row) : undefined;
@@ -2828,17 +3034,12 @@ export class OperatorStore {
 
   recoverStaleSendingOutbox(staleBeforeIso: string): number {
     const now = nowIso();
-    const result = this.db
-      .prepare(
-        `UPDATE im_outbox
-         SET status = 'pending',
-             next_attempt_at = ?,
-             last_error = COALESCE(last_error, '上次进程退出时发送中断，等待重试'),
-             updated_at = ?
-         WHERE status = 'sending' AND updated_at <= ?`,
-      )
-      .run(now, now, staleBeforeIso) as { changes?: number };
-    return Number(result?.changes ?? 0);
+    // Legacy sending rows lack a stable request UUID. With an expired window
+    // or unsupported delivery kind a crash means unknown, never blind resend.
+    return Number(this.db.prepare(`
+      UPDATE im_outbox SET status='unknown',last_error='先前发送中断，须核对实际送达',
+      updated_at=? WHERE status='sending' AND updated_at<=?
+    `).run(now,staleBeforeIso).changes);
   }
 
   // ---------- External Request Cards ----------
@@ -3566,6 +3767,10 @@ export class OperatorStore {
       id: row.id,
       channelId: row.channel_id,
       ...(row.coalesce_key ? { coalesceKey: row.coalesce_key } : {}),
+      ...(row.intent_key ? { intentKey: row.intent_key } : {}),
+      ...(row.message_id ? { messageId: row.message_id } : {}),
+      ...(row.receipt_json?{receipt:parseJsonRecord(row.receipt_json)}:{}),
+      ...(row.first_attempt_at ? { firstAttemptAt: row.first_attempt_at } : {}),
       opType: row.op_type,
       payload: parseJsonRecord(row.payload_json),
       status: row.status,
@@ -3629,6 +3834,20 @@ export class OperatorStore {
       .run(now, now, channelId, platformMessageId);
   }
 
+  /** Resolve a verified quoted platform message to the original persisted
+   * business request, never by textual identifiers or title similarity. */
+  inboxSourceForReply(channelId:string,chatId:string,parentId:string):string|undefined {
+    const row=this.db.prepare("SELECT platform_message_id FROM im_inbound_events WHERE channel_id=? AND chat_id=? AND platform_message_id=? ORDER BY received_at DESC LIMIT 1")
+      .get(channelId,chatId,parentId) as {platform_message_id:string}|undefined;
+    const sent=!row?this.db.prepare("SELECT reply_to_message_id FROM im_outbound_messages WHERE channel_id=? AND chat_id=? AND platform_message_id=? AND recalled_at IS NULL LIMIT 1")
+      .get(channelId,chatId,parentId) as {reply_to_message_id:string|null}|undefined:undefined;
+    const ref=row?.platform_message_id??sent?.reply_to_message_id;
+    if(!ref)return;
+    const receipt=this.db.prepare(`SELECT i.inbox_key FROM assistant_inbox i
+      JOIN im_inbound_events e ON e.id=i.source_ref WHERE e.channel_id=? AND e.chat_id=? AND e.platform_message_id=? AND i.recalled_at IS NULL LIMIT 1`)
+      .get(channelId,chatId,ref) as {inbox_key:string}|undefined;
+    return receipt?.inbox_key;
+  }
   isChatReplyTarget(channelId: string, chatId: string, id: string) {
     return Boolean(this.db.prepare(`SELECT 1 FROM im_outbound_messages
       WHERE channel_id = ? AND chat_id = ? AND platform_message_id = ? AND recalled_at IS NULL`)
@@ -3748,6 +3967,23 @@ export class OperatorStore {
     };
   }
 
+  /** Historical tracker records with no current Topic and no external target.
+   * Never filter the normal bounded 200-row catalogue after reading it. */
+  hasUnresolvedScheduledWorkItem():boolean {
+    // A future arrangement is an unresolved obligation, even when the worker is idle.
+    // This is a scoped assistant DB, not a global catalogue; query existence directly.
+    return Boolean(this.db.prepare(`
+      SELECT 1 FROM assistant_work_items w WHERE next_follow_up_at IS NOT NULL
+        AND ${workOpenSql("w")}
+      LIMIT 1`).get());
+  }
+
+  listLegacyLocalFollowUps():AssistantWorkItemRecord[]{
+    return (this.db.prepare(`${WORK_ITEM_SELECT_WITH_LOG_SUMMARY}
+      WHERE w.topic_id IS NULL AND w.notify_channel='desktop' AND w.notify_target_json IS NULL
+        AND w.visibility_scope='owner_only' ORDER BY w.updated_at DESC`).all() as unknown as WorkItemJoinedRow[]).map(row=>this.mapWorkItemRow(row));
+  }
+
   listWorkItems(input?: OperatorListWorkItemsInput): AssistantWorkItemRecord[] {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
@@ -3760,9 +3996,9 @@ export class OperatorStore {
     }
     if (input?.status) {
       if (input.status === "open") {
-        clauses.push("w.status NOT IN ('done', 'cancelled')");
+        clauses.push(workOpenSql("w"));
       } else if (input.status === "closed") {
-        clauses.push("w.status IN ('done', 'cancelled')");
+        clauses.push("NOT "+workOpenSql("w"));
       } else {
         if (!WORK_ITEM_STATUSES.includes(input.status)) {
           throw new Error(`无效的事项状态：${input.status}`);
@@ -3782,7 +4018,7 @@ export class OperatorStore {
       params.push(input.waitingOnPrincipalId.trim());
     }
     if (input?.dueOnly) {
-      clauses.push("w.status NOT IN ('done', 'cancelled')");
+      clauses.push(workOpenSql("w"));
       clauses.push("w.next_follow_up_at IS NOT NULL");
       clauses.push("w.next_follow_up_at <= ?");
       params.push(nowIso());
@@ -3845,7 +4081,7 @@ export class OperatorStore {
     const rows = this.db
       .prepare(
         `${WORK_ITEM_SELECT_WITH_LOG_SUMMARY}
-         WHERE w.status NOT IN ('done', 'cancelled')
+         WHERE ${workOpenSql("w")}
            AND w.next_follow_up_at IS NOT NULL
            AND w.next_follow_up_at <= ?
          ORDER BY w.next_follow_up_at ASC,
@@ -3854,6 +4090,23 @@ export class OperatorStore {
       )
       .all(atIso, clampedLimit) as unknown as WorkItemJoinedRow[];
     return rows.map((row) => this.mapWorkItemRow(row));
+  }
+
+  createTopicWorkItem(input: {topicId:string;title:string;objective:string;auth:TopicAuthority;sourceKey:string;actionKey:string;reply?:{requestRef:string;address:TopicReplyAddress}}): TopicWorkItem {
+    return this.transaction(()=>{
+      const action=this.topics.commitAction({sourceKey:input.sourceKey,actionKey:input.actionKey,scopeId:input.auth.scopeId,topicId:input.topicId,intent:"create_work",targetRef:input.topicId,payload:{title:input.title,objective:input.objective,reply:input.reply??null},auth:input.auth});
+      if(action.status==="committed"){
+        const id=(action.receipt as {itemId?:string}|undefined)?.itemId;
+        const known=id?this.topics.getCurrentWorkItem(id,input.auth):undefined;
+        if(!known)throw new Error("已提交事项已关闭或授权失效");return known;
+      }
+      if(action.status!=="prepared")throw new Error("事项创建意图未确认");
+      const item=this.saveWorkItem({title:input.title,objective:input.objective,visibilityScope:input.auth.isOwner?"owner_only":"external_safe"});
+      const scoped=this.topics.bindWorkItem({topicId:input.topicId,itemId:item.id,auth:input.auth,createdInCurrentTransaction:true});
+      if(input.reply)this.topics.subscribeReply({topicId:input.topicId,itemId:item.id,requestRef:input.reply.requestRef,address:input.reply.address,auth:input.auth});
+      this.topics.settleAction(action.id,"committed",{itemId:item.id});
+      return scoped;
+    });
   }
 
   saveWorkItem(input: OperatorSaveWorkItemInput): AssistantWorkItemRecord {
@@ -4025,6 +4278,9 @@ export class OperatorStore {
         throw new Error(`无效的可见范围：${visibilityScope}`);
       }
 
+      if (existing?.topicId) {
+        throw new Error("话题事项必须通过当前授权话题操作更新。");
+      }
       const completedAt = isClosed ? (existing?.completedAt ?? now) : null;
       let targetId: string;
 
@@ -4166,6 +4422,9 @@ export class OperatorStore {
         .run(logId, existing.id, actor, eventType, summary, sourceRefJson, now);
 
       const status: WorkItemStatus = input.status ?? existing.status;
+      if (existing.topicId && (status!==existing.status||input.nextFollowUpAt!==undefined||input.nextAction!==undefined||input.followUpPolicy!==undefined||input.deadlineAt!==undefined||input.waitingOnType!==undefined||input.waitingOnPrincipalId!==undefined||input.waitingOnLabel!==undefined)) {
+        throw new Error("话题事项的进展或规则必须通过当前授权话题操作更新。");
+      }
       if (!WORK_ITEM_STATUSES.includes(status)) {
         throw new Error(`无效的事项状态：${status}`);
       }
@@ -4284,6 +4543,7 @@ export class OperatorStore {
   deleteWorkItem(input: OperatorDeleteWorkItemInput): boolean {
     const existing = this.getWorkItem(input.id);
     if (!existing) return false;
+    if (existing.topicId)throw new Error("话题事项必须保留历史；请取消或归档而不是删除。");
     if (input.expectedRevision !== undefined && existing.revision !== input.expectedRevision) {
       throw new Error(
         `跟进事项 ${existing.code} 已被修改（当前 revision=${existing.revision}，传入=${input.expectedRevision}），请重新读取后再删除。`,
@@ -4334,8 +4594,10 @@ export class OperatorStore {
   }
 
   private mapWorkItemRow(row: WorkItemJoinedRow): AssistantWorkItemRecord {
+    const status=row.topic_id?topicWorkStatus(row.topic_business_state,row.status):row.status;
     return {
       id: row.id,
+      ...(row.topic_id ? {topicId:row.topic_id,specRevision:row.spec_revision,topicBusinessState:row.topic_business_state as import("../shared/mori-topic").TopicBusinessState}:{}),
       code: formatWorkItemCode(row.seq),
       ...(row.executions !== "[]" ? { executions: JSON.parse(row.executions) as WorkExecution[] } : {}),
       seq: row.seq,
@@ -4343,8 +4605,8 @@ export class OperatorStore {
       ...(row.parent_id ? { parentId: row.parent_id } : {}),
       title: row.title,
       objective: row.objective,
-      status: WORK_ITEM_STATUSES.includes(row.status as WorkItemStatus)
-        ? (row.status as WorkItemStatus)
+      status: WORK_ITEM_STATUSES.includes(status as WorkItemStatus)
+        ? (status as WorkItemStatus)
         : "active",
       priority: WORK_ITEM_PRIORITIES.includes(row.priority as WorkItemPriority)
         ? (row.priority as WorkItemPriority)
@@ -4375,7 +4637,7 @@ export class OperatorStore {
       ...(row.latest_log_at ? { latestLogAt: row.latest_log_at } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
-      ...(row.completed_at ? { completedAt: row.completed_at } : {}),
+      ...(row.completed_at&&(!row.topic_id||topicBusinessTerminal(row.topic_business_state)) ? { completedAt: row.completed_at } : {}),
     };
   }
 
@@ -4459,6 +4721,9 @@ function inferWaitingOnType(
 }
 
 interface WorkItemJoinedRow {
+  topic_id: string|null;
+  spec_revision: number;
+  topic_business_state: string;
   executions: string;
   id: string;
   seq: number;

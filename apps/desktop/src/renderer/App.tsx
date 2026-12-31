@@ -1,8 +1,15 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { MoriFirstRun } from "./MoriFirstRun";
+import { QuickModelConnectionDialog } from "./QuickModelConnectionDialog";
+import type { ChatApiCompat } from "../shared/api-compat";
+import { validateFirstRunRoute,type FirstRunRoute } from "./FirstRunModelChoice";
+import type { FirstRunState,FirstRunOutcome } from "../shared/first-run";
 import { useQuotaPools } from "./useQuotaPools";
 import type { AntigravityAgentsViewRequest, AntigravityAgentsManagedView } from "../shared/antigravity-agent-management";
 import type { AntigravityRosterAction } from "./AntigravityAgentsRosterCardBody";
 import { ComposerAntigravityAgents } from "./ComposerAntigravityAgents";
 import { FileShareHost, ThreadShares, showShares } from "./FileSharePanel";
+import { ProjectTopicGoal } from "./ProjectTopicGoal";
 import { ConversationWorkspaceLayout } from "./ConversationWorkspaceLayout";
 import type { ConversationFeedWindowRequest } from "../shared/conversation-feed-window";
 import { boundConversationFeedState } from "./conversation-v2-feed-window-state";
@@ -24,7 +31,7 @@ import {
   isRetiredGatewayProxyHash,
   type AboutMoriLocation,
 } from "./settings-about-mori";
-import { MoriAssistantPanel, MoriAssistantSettingsPanel, type MoriAssistantSettingsTab, MoriAssistantSurface } from "./MoriAssistant";
+import { MoriAssistantPanel, MoriAssistantSurface } from "./MoriAssistant";
 import { MoriTrayChat } from "./MoriTrayChat";
 import {
   loadSidebarTools,
@@ -249,6 +256,7 @@ import {
   type ResolvedOrchestrationSnapshot,
   type RouteCapabilityHint,
   type RoutePricingHint,
+  type LandingComposerDraftSummary,
   resolveMainAgentModelOverrideForProvider,
   resolveThreadOrchestrationSnapshot,
   runtimeRoleRoutesFromOrchestrationSnapshot,
@@ -384,6 +392,7 @@ import {
   useBrowserStateSelector,
   useBrowserTaskInstances,
 } from "./browser-state-store";
+import { moriSidebarBrowserTabs } from "./mori-browser-sidebar";
 import { ClarificationPanel } from "./ClarificationPanel";
 import { ComposerClarification } from "./ComposerClarification";
 import { useClarificationComposer } from "./use-clarification-composer";
@@ -659,7 +668,7 @@ import {
   setTerminalSessionId,
   type TerminalSessionCacheEntry,
 } from "./terminal-session-cache";
-import { type AppTheme, persistAppTheme, readStoredAppTheme, subscribeToSystemTheme } from "./theme";
+import { type AppTheme, persistAppTheme, readStoredAppTheme, resolveAppTheme, subscribeToSystemTheme } from "./theme";
 import {
   persistThinkingDisplayPreferences,
   readStoredThinkingDisplayPreferences,
@@ -840,7 +849,6 @@ function readStoredProjectSearchTerms(): ProjectSearchTermIndex {
 }
 
 type SettingsSectionId =
-  | "moriAssistant"
   | "aboutMori"
   | "preferences"
   | "general"
@@ -1066,6 +1074,10 @@ function measureTopbarFeedOverlap(scrollBody: HTMLElement, topbar: HTMLElement):
 
 function threadIdFromComposerContextKey(key: string): string | undefined {
   return key.startsWith("thread:") ? key.slice("thread:".length) : undefined;
+}
+
+function landingProjectPathFromComposerContextKey(key: string): string | undefined {
+  return key.startsWith("landing:") ? key.slice("landing:".length) || undefined : undefined;
 }
 
 function persistComposerDraftSnapshot(
@@ -1414,19 +1426,32 @@ function ActivityUserMessageNavigator({
 function App() {
   const quotaPools = useQuotaPools(true);
   const [moriOpen, setMoriOpen] = useState(false);
-  const [moriChatRequest, setMoriChatRequest] = useState<{ assistantId: string; nonce: number } | null>(null);
+  const [moriChatRequest, setMoriChatRequest] = useState<{ assistantId: string; nonce: number;historyThreadId?:string } | null>(null);
   // Monotonic nonce: never reset by clearing the request, so a second open
   // for the same assistant always carries a fresh nonce.
   const moriChatRequestNonceRef = useRef(0);
-  const [activeMoriAssistantId, setActiveMoriAssistantId] = useState<string>("personal");
+  // Do not treat the personal fallback used for workspace layout as a
+  // verified active assistant. A late registry read cannot overwrite a
+  // newer manual or tray selection.
+  const [activeMoriAssistantChoice,setActiveMoriAssistantChoice]=useState<string>();
+  const activeMoriAssistantId=activeMoriAssistantChoice??"personal";
+  const [moriActiveLoading,setMoriActiveLoading]=useState(true);
+  const moriSelectionEpoch=useRef(0);
+  const setActiveMoriAssistantId=useCallback((id:string)=>{
+    ++moriSelectionEpoch.current;setActiveMoriAssistantChoice(id);setMoriActiveLoading(false);
+  },[]);
+  const refreshMoriActive=useCallback(async()=>{
+    const seq=++moriSelectionEpoch.current;setMoriActiveLoading(true);
+    try{
+      const id=await window.eco?.moriAssistantsActiveGet?.();
+      if(seq===moriSelectionEpoch.current&&typeof id==="string"&&id.trim())setActiveMoriAssistantChoice(id);
+    }catch{/* The assistant panel presents the real retryable registry load state. */}
+    finally{if(seq===moriSelectionEpoch.current)setMoriActiveLoading(false);}
+  },[]);
   const [moriCardsTarget, setMoriCardsTarget] = useState<HTMLDivElement | null>(null);
   const [moriWorkspace, setMoriWorkspace] = useState<{ id: string; path: string }>();
   const [moriBrowserEnabled, setMoriBrowserEnabled] = useState(false);
-  useEffect(() => {
-    void window.eco?.moriAssistantsActiveGet?.().then((id) => {
-      if (typeof id === "string" && id.trim()) setActiveMoriAssistantId(id);
-    }).catch(() => {});
-  }, []);
+  useEffect(()=>{void refreshMoriActive();},[refreshMoriActive]);
   const moriOpenRef = useRef(false);
   useLayoutEffect(() => { moriOpenRef.current = moriOpen; }, [moriOpen]);
   const moriProjectOpenRef = useRef<(projectPath: string) => void>(() => {});
@@ -1440,16 +1465,14 @@ function App() {
       setMoriOpen(true);
       setSettingsOpen(false);
       setSchedulingOpen(false);
-      void window.eco?.moriAssistantsActiveGet?.().then((id) => {
-        if (id) setActiveMoriAssistantId(id);
-      }).catch((error) => setError(errorMessage(error)));
+      void refreshMoriActive();
     });
     const offTask = window.eco?.onThreadOpenRequested?.(() => setMoriOpen(false));
     const offProject = window.eco?.onMoriAssistantProjectOpenRequested?.(path => moriProjectOpenRef.current(path));
     // Menu-bar tray: open the main window straight on that assistant's chat page.
-    const offTrayChat = window.eco?.onMoriTrayOpenChat?.((assistantId) => {
+    const offTrayChat = window.eco?.onMoriTrayOpenChat?.((assistantId,historyThreadId) => {
       setActiveMoriAssistantId(assistantId);
-      setMoriChatRequest({ assistantId, nonce: ++moriChatRequestNonceRef.current });
+      setMoriChatRequest({ assistantId, nonce: ++moriChatRequestNonceRef.current,...(historyThreadId?{historyThreadId}:{}) });
       setMoriOpen(true);
       setSettingsOpen(false);
       setSchedulingOpen(false);
@@ -1458,11 +1481,17 @@ function App() {
   }, []);
   const { t, i18n: uiI18n } = useTranslation();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [moriSettingsTabRequest, setMoriSettingsTabRequest] = useState<{
-    tab?: MoriAssistantSettingsTab;
-    wizardOpen?: boolean;
-    nonce: number;
-  } | null>(null);
+  const [firstRunState,setFirstRunState]=useState<FirstRunState>();
+  const [firstRunGuide,setFirstRunGuide]=useState(false);
+  const [quickConnectionProtocol,setQuickConnectionProtocol] = useState<ChatApiCompat>();
+  const [firstRunReadError,setFirstRunReadError]=useState(false);
+  const readFirstRun=useCallback(async()=>{
+    try{
+      if(!window.eco?.getFirstRunState)return;
+      const value=await window.eco.getFirstRunState();setFirstRunState(value);setFirstRunReadError(false);
+      if(value.software==="pending")setFirstRunGuide(true);
+    }catch{setFirstRunReadError(true);}
+  },[]);
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState(0);
   const [schedulingOpen, setSchedulingOpen] = useState(false);
   const [imageLibraryOpen, setImageLibraryOpen] = useState(false);
@@ -1663,13 +1692,13 @@ function App() {
       {
         label: t("settings.group.general"),
         sections: [
-          { id: "moriAssistant", label: "Mori", icon: MessageCirclePlus, keywords: ["微信", "悬浮球", "助手"] },
           {
             id: "preferences",
             label: t("settings.preferences"),
             icon: Settings,
             keywords: [
               t("settings.preferences.general"),
+              t("firstRun.reopen"),
               t("settings.language"),
               ...(window.eco?.platform === "darwin" ? ["菜单栏聊天", "状态栏", "Menu bar chat", "Mori"] : []),
               t("settings.cacheBreakTips"),
@@ -1742,7 +1771,7 @@ function App() {
             ],
           },
           { id: "centerServer", label: t("settings.connection"), icon: Cloud },
-          { id: "keyboardShortcuts", label: "键盘快捷键", icon: Keyboard, keywords: ["快捷键", "键盘", "keyboard", "shortcuts", "hotkeys"] },
+          { id: "keyboardShortcuts", label: t("moriUi.keyboardShortcutsSettings.title"), icon: Keyboard, keywords: ["快捷键", "键盘", "keyboard", "shortcuts", "hotkeys"] },
         ],
       },
       {
@@ -1822,7 +1851,7 @@ function App() {
             id: "videoGeneration",
             label: t("settings.video.title"),
             icon: Video,
-            keywords: ["Seedance", "火山方舟", "视频生成", "video generation"],
+            keywords: ["Gemini", "Omni", "Seedance", "火山方舟", "视频生成", "video generation"],
           },
           {
             id: "voice",
@@ -2749,6 +2778,7 @@ function App() {
   const [imageDisplayArtifactsByThread, setImageDisplayArtifactsByThread] = useState<
     Record<string, ImageDisplayArtifact[]>
   >({});
+  const [imageDisplayArtifactFocusNonce, setImageDisplayArtifactFocusNonce] = useState(0);
   const imageArtifactsByThreadRef = useRef(imageArtifactsByThread);
   imageArtifactsByThreadRef.current = imageArtifactsByThread;
   const imageDisplayArtifactsByThreadRef = useRef(imageDisplayArtifactsByThread);
@@ -3098,6 +3128,7 @@ function App() {
       eco.getWorkflowSettings(),
       eco.getCenterServerSettings(),
       eco.getIntegratedWebSearchSettings(),
+      readFirstRun(),
     ]).then(
       ([
         currentWorkspace,
@@ -5190,6 +5221,12 @@ function App() {
   const [composerDraftPresenceByThread, setComposerDraftPresenceByThread] = useState<Record<string, boolean>>(
     {},
   );
+  const [persistedLandingComposerDrafts, setPersistedLandingComposerDrafts] = useState<
+    readonly LandingComposerDraftSummary[]
+  >([]);
+  const [landingComposerDraftOverrides, setLandingComposerDraftOverrides] = useState<
+    Record<string, LandingComposerDraftSummary | null>
+  >({});
   const draftThreadIds = useMemo(
     () =>
       new Set(
@@ -5199,6 +5236,19 @@ function App() {
       ),
     [threads, composerDraftPresenceByThread],
   );
+  const landingComposerDrafts = useMemo<LandingComposerDraftSummary[]>(() => {
+    const byProject = new Map(
+      persistedLandingComposerDrafts.map((draft) => [draft.projectPath, draft]),
+    );
+    for (const [projectPath, override] of Object.entries(landingComposerDraftOverrides)) {
+      if (override === null) {
+        byProject.delete(projectPath);
+      } else {
+        byProject.set(projectPath, override);
+      }
+    }
+    return [...byProject.values()];
+  }, [persistedLandingComposerDrafts, landingComposerDraftOverrides]);
   const prevComposerContextKeyRef = useRef<string | undefined>(undefined);
   const composerContextKeyRef = useRef(composerContextKey);
   const [pendingImageDrop, setPendingImageDrop] = useState<{
@@ -5227,11 +5277,11 @@ function App() {
     }
   }, [composerEditorKey, setAnswerText]);
   useEffect(() => {
-    if (projectTodosOpen || settingsOpen || !projectTodoComposerFocusRef.current) return;
+    if (projectTodosOpen || settingsOpen || sidebarSearchOpen || !projectTodoComposerFocusRef.current) return;
     projectTodoComposerFocusRef.current = false;
     // Run after the closing panel restores its trigger focus.
     window.requestAnimationFrame(() => composerRef.current?.focus());
-  }, [projectTodosOpen, settingsOpen, composerContextKey]);
+  }, [projectTodosOpen, settingsOpen, sidebarSearchOpen, composerContextKey]);
   useEffect(() => {
     saveTerminalWorkspaceState(terminalByProject);
   }, [terminalByProject]);
@@ -6375,7 +6425,7 @@ function App() {
     : undefined, [configuredGrokModelId, grokModels]);
   const grokModelHintIssue = composerUsesGrok && grokCatalog && configuredGrokModelId && !composerAcpSelectedModelId && !grokModelsLoading
     ? grokModelsError
-      ? t("settings.acpModel.loadError", { error: grokModelsError })
+      ? t("settings.acpModel.loadError", { error: formatUserFacingError(grokModelsError, { translate: t }) })
       : t("settings.acpModel.unavailableSelection", {
           model: formatAcpModelLabel(
             configuredGrokModelId,
@@ -7059,18 +7109,78 @@ function App() {
     ? resolveLatestThreadActivityAt(runProjection.timeline)
     : undefined;
 
-  function updateComposerDraftPresence(contextKey: string, hasDraft: boolean): void {
+  const hasLoadedLandingComposerDraftsRef = useRef(false);
+  useEffect(() => {
+    if (!sidebarSearchOpen && hasLoadedLandingComposerDraftsRef.current) return undefined;
+    const api = window.eco;
+    if (typeof api?.listLandingComposerDrafts !== "function") return undefined;
+    hasLoadedLandingComposerDraftsRef.current = true;
+    let cancelled = false;
+    void api
+      .listLandingComposerDrafts()
+      .then((drafts) => {
+        if (!cancelled) {
+          setPersistedLandingComposerDrafts(drafts);
+        }
+      })
+      .catch((caught) => {
+        console.error("[eco] landing composer drafts load failed", caught);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sidebarSearchOpen]);
+
+  function updateComposerDraftPresence(
+    contextKey: string,
+    snapshot?: { prompt: string; hasAttachments: boolean; updatedAt?: string },
+  ): void {
+    const hasDraft = Boolean(snapshot && (snapshot.prompt.trim() || snapshot.hasAttachments));
     const threadId = threadIdFromComposerContextKey(contextKey);
-    if (!threadId) return;
-    setComposerDraftPresenceByThread((current) =>
-      current[threadId] === hasDraft ? current : { ...current, [threadId]: hasDraft },
-    );
+    if (threadId) {
+      setComposerDraftPresenceByThread((current) =>
+        current[threadId] === hasDraft ? current : { ...current, [threadId]: hasDraft },
+      );
+      return;
+    }
+    const projectPath = landingProjectPathFromComposerContextKey(contextKey);
+    if (!projectPath) return;
+    setLandingComposerDraftOverrides((current) => {
+      const existing = current[projectPath];
+      if (!hasDraft) {
+        return existing === null ? current : { ...current, [projectPath]: null };
+      }
+      if (
+        existing &&
+        existing.prompt === snapshot!.prompt &&
+        existing.hasAttachments === snapshot!.hasAttachments
+      ) {
+        return current;
+      }
+      return {
+        ...current,
+        [projectPath]: {
+          projectPath,
+          prompt: snapshot!.prompt,
+          hasAttachments: snapshot!.hasAttachments,
+          updatedAt: snapshot!.updatedAt ?? new Date().toISOString(),
+        },
+      };
+    });
   }
 
-  function updateComposerDraftSnapshot(contextKey: string, snapshot: ComposerDraft): void {
+  function updateComposerDraftSnapshot(
+    contextKey: string,
+    snapshot: ComposerDraft,
+    updatedAt?: string,
+  ): void {
     knownComposerDraftKeysRef.current.add(contextKey);
     persistComposerDraftSnapshot(composerDraftsByKeyRef.current, contextKey, snapshot);
-    updateComposerDraftPresence(contextKey, Boolean(snapshot.prompt.trim() || snapshot.attachments.length));
+    updateComposerDraftPresence(contextKey, {
+      prompt: snapshot.prompt,
+      hasAttachments: snapshot.attachments.length > 0,
+      ...(updatedAt ? { updatedAt } : {}),
+    });
   }
 
   function saveComposerDraftInBackground(
@@ -7133,7 +7243,7 @@ function App() {
     if (!contextKey) {
       return;
     }
-    updateComposerDraftPresence(contextKey, false);
+    updateComposerDraftPresence(contextKey);
     if (prevComposerContextKeyRef.current === contextKey) {
       composerPromptRef.current = "";
       if (options?.releaseAttachments !== false) {
@@ -7244,7 +7354,7 @@ function App() {
     setDraftWorktreeReadyKey((current) => (current === undefined ? current : undefined));
     async function restoreWorktreeBinding() {
       const api = window.eco;
-      if (!api) throw new Error("无法恢复草稿工作位置：桌面 API 不可用。");
+      if (!api) throw new Error(t("desktopGlobal.app.draftLocationApi"));
       if (!(key in draftWorktreeBindingsRef.current)) {
         const draft = await fetchComposerDraftDeduped(key);
         if (cancelled) return;
@@ -7258,7 +7368,7 @@ function App() {
         if (cancelled || draftWorktreeBindingsRef.current[key] !== id) return;
         if (!item || !item.exists || item.error || item.record.state !== "active" ||
           item.record.workspacePath !== key.slice("landing:".length))
-          throw new Error("草稿选中的工作树已失效，请在本地环境中重新选择工作位置。");
+          throw new Error(t("desktopGlobal.app.draftWorktreeInvalid"));
         setNewThreadWorktree(item.record);
       }
       if (!cancelled) setDraftWorktreeReadyKey(key);
@@ -7356,7 +7466,7 @@ function App() {
               prompt: persisted.prompt,
               attachments: fromPromptImageAttachments(persisted.attachments ?? []),
             };
-            updateComposerDraftSnapshot(composerContextKey, restored);
+            updateComposerDraftSnapshot(composerContextKey, restored, persisted.updatedAt);
             composerPromptRef.current = persisted.prompt;
             setPrompt(persisted.prompt);
             setComposerAttachments(restored.attachments);
@@ -8514,6 +8624,37 @@ function App() {
     [browserThreadId, currentProjectPath, revealTaskPanel, selectBrowserTaskTab, showAppMessageError],
   );
 
+  // The sidebar is a read projection of the selected assistant only. Recheck
+  // scope and live tab membership at the explicit click (including after a
+  // close or assistant switch). A stale row never creates or navigates a page.
+  const openAssistantBrowser = useCallback((assistantId:string,browserId?:string) => {
+    const scope=moriBrowserScopeId(assistantId);
+    if(!moriOpen||activeMoriAssistantId!==assistantId||!moriBrowserEnabled||
+      browserScopeIdRef.current!==scope||taskPanelUiThreadIdRef.current!==scope)return;
+    const state=browserStateStore.getState();
+    const pages=moriSidebarBrowserTabs(state,assistantId);
+    if(!pages)return;
+    const target=browserId?pages.find(page=>page.id===browserId):pages.find(page=>page.focused)??pages.at(-1);
+    if(browserId&&!target)return;
+    if(target?.windowed){
+      void window.eco?.browserFocus?.({browserId:target.id,reveal:true})
+        .catch(error=>showAppMessageError(errorMessage(error)));
+      return;
+    }
+    if(target){openBrowserTaskPanel({browserId:target.id});return;}
+    // Reuse the current scope's already-open blank start tab, not an external
+    // host page or a new instance. An explicit open may create one start tab
+    // if none exists; navigation still requires the normal user action.
+    const closing=pendingTaskPanelTabsCloseRef.current??[];
+    const existing=openTaskPanelTabIds.find(id=>isNewTaskPanelTabId(id)&&!closing.includes(id));
+    if(existing){
+      setTaskPanelFullscreen(false);
+      setSelectedSubagentAgentId(undefined);
+      setTaskPanelActiveTab(existing);
+      if(!taskDrawerOpenRef.current||taskPanelClosingRef.current)revealTaskPanel();
+    }else openBrowserTaskPanel();
+  },[moriOpen,activeMoriAssistantId,moriBrowserEnabled,openBrowserTaskPanel,openTaskPanelTabIds,revealTaskPanel,showAppMessageError]);
+
   const navigateNewTaskPanelTab = useCallback(
     async (sourceTabId: string, url: string) => {
       const eco = window.eco;
@@ -8529,7 +8670,7 @@ function App() {
         });
         if (next.uiScopeId !== requestedScopeId || requestedScopeId !== browserScopeIdRef.current) return;
         const browserId = next.focusedBrowserId;
-        if (!browserId) throw new Error("浏览器未返回新页面实例");
+        if (!browserId) throw new Error(t("desktopGlobal.app.browserNoPage"));
         const tabId = browserTaskTabId(browserId);
         setOpenTaskPanelTabIds((current) => replaceOpenTaskPanelTab(current, sourceTabId, tabId));
         if (taskPanelActiveTabRef.current === sourceTabId) {
@@ -8813,6 +8954,7 @@ function App() {
       setTaskPanelActiveTab(tabId);
       setSelectedSubagentAgentId(undefined);
       setTaskPanelFullscreen(false);
+      setImageDisplayArtifactFocusNonce((current) => current + 1);
       revealTaskPanel();
     },
     [revealTaskPanel],
@@ -10415,7 +10557,7 @@ function App() {
       showAppMessageError(
         error instanceof Error
           ? error.message
-          : t("thread.openProjectFolderFailed", { detail: String(error) }),
+          : t("thread.openProjectFolderFailed", { detail: formatUserFacingError(error, { translate: t }) }),
       );
     }
   }
@@ -10605,7 +10747,7 @@ function App() {
       expectedHistoryRevision: number;
       runtimeConfig?: ThreadRuntimeConfig;
     }) => {
-      if (!activeThread || !window.eco) throw new Error("当前会话不可用。");
+      if (!activeThread || !window.eco) throw new Error(t("desktopGlobal.app.threadUnavailable"));
       const result = await window.eco.forkThreadFromMessage({
         principalId: "desktop-local",
         clientCommandId: `history_fork_${crypto.randomUUID()}`,
@@ -10741,7 +10883,7 @@ function App() {
   const autoSteerCodexCapacityRetry = useStableCallback(async () => {
     const accepted = await sendCodexCapacityRetry("继续");
     if (!accepted) {
-      setError("Codex 容量重试未能注入当前回合，请使用 Feed 中的“立即重试”。");
+      setError(t("desktopGlobal.app.capacityRetryFailed"));
     }
   });
   useEffect(() => {
@@ -11013,7 +11155,7 @@ function App() {
     if (composerNeedsProjectSubagentState) {
       if (projectSubagents.hasPendingMutation() || !projectSubagents.view || projectSubagents.error) {
         setError(projectSubagents.error ?? (zhProjectSubagents
-          ? "SubAgents 选择还没准备好，草稿已保留。"
+          ? t("desktopGlobal.app.subagentsLoading")
           : "SubAgents selections are not ready. Your draft is still here."));
         return false;
       }
@@ -11024,7 +11166,7 @@ function App() {
         const role = projectSubagents.labels.find(label => label.role === projectSubagents.view?.issues[0]?.roleId);
         const label = role ? `「${role.displayName}」` : "";
         setError(zhProjectSubagents
-          ? `SubAgents${label}不可用。请重新选择模型或取消勾选，草稿已保留。`
+          ? t("desktopGlobal.app.subagentsUnavailable",{label})
           : `SubAgents ${label} is unavailable. Choose a model or disable the role. Your draft is still here.`);
         return false;
       }
@@ -11050,11 +11192,11 @@ function App() {
             threadAcceptsInput,
         );
     if (activeThread?.workLocation?.mode === "needs_choice") {
-      setError("请先选择后续工作位置，再发送消息。");
+      setError(t("desktopGlobal.app.chooseWorkLocation"));
       return false;
     }
     if (!activeThread && !draftWorkLocationReady) {
-      setError(draftWorktreeError || "正在恢复草稿工作位置，请稍后重试。");
+      setError(draftWorktreeError || t("desktopGlobal.app.restoringDraftLocation"));
       return false;
     }
     if (!composerFollowUpMode && grokModelSendIssue) {
@@ -11069,7 +11211,7 @@ function App() {
         const worktree = await window.eco.getWorktreeStatus(activeThread.id);
         if (worktree.location) updateThreadWorkLocation(activeThread.id, worktree.location);
         if (!worktree.exists || worktree.error || worktree.location?.mode !== "isolated") {
-          setError(worktree.error || "隔离工作树不可用，请先选择后续工作位置。");
+          setError(worktree.error || t("desktopGlobal.app.worktreeUnavailable"));
           return false;
         }
       } catch (caught) {
@@ -11364,7 +11506,7 @@ function App() {
         [threadId]: mergeThreadFollowUps(current[threadId] ?? [], result.followUps),
       }));
     } catch (refreshError) {
-      setError(`${errorMessage(caught)}；队列刷新失败：${errorMessage(refreshError)}`);
+      setError(t("desktopGlobal.app.queueRefreshFailed",{error:errorMessage(caught),detail:errorMessage(refreshError)}));
     }
   }
 
@@ -11602,7 +11744,7 @@ function App() {
       clearPendingPlanForThread(threadId);
       const updatedThread = result.thread;
       if (!updatedThread) {
-        throw new Error("计划待审批状态已结束，但未能获取当前会话，无法发送审查请求。");
+        throw new Error(t("desktopGlobal.app.planReviewUnavailable"));
       }
       setThreads((current) =>
         current.map((thread) => (thread.id === updatedThread.id ? updatedThread : thread)),
@@ -11708,16 +11850,16 @@ function App() {
       // so the answer can be sent again — everything else is done with it.
       if (result.delivery?.state === "unknown") {
         setError(
-          `回答已记录，但未能确认送达 Codex：${result.delivery.message ?? "原因未知"}。可重新提交或忽略。`,
+          t("desktopGlobal.app.answerUnconfirmed",{detail:result.delivery.message??t("desktopGlobal.app.unknownReason")}),
         );
         return;
       }
       if (result.delivery?.state === "queued") {
         showAppMessageSuccessRef.current(
-          result.delivery.message ?? "回答已排队，将在当前步骤结束后作为普通消息发送。",
+          result.delivery.message ?? t("desktopGlobal.app.answerQueued"),
         );
       } else if (result.delivery) {
-        showAppMessageSuccessRef.current("回答已送达 Codex。");
+        showAppMessageSuccessRef.current(t("desktopGlobal.app.answerDelivered"));
       }
       await refreshPendingClarificationForThread(activeThread.id);
     } catch (caught) {
@@ -11978,6 +12120,25 @@ function App() {
     setSettingsOpen(true);
   }
 
+  function openQuickModelConnection() {
+    if (!window.eco) return;
+    setComposerRoutePopoverOpen(false);
+    setComposerPlusMenuOpen(false);
+    setQuickConnectionProtocol(composerCoreKind === "claude" ? "anthropic" :
+      composerCoreKind === "codex" ? "openai_responses" : "openai_chat_completions");
+  }
+
+  function finishQuickModelConnection() {
+    setQuickConnectionProtocol(undefined);
+    // The connection flow has already persisted and reverified the new
+    // account/candidate. Refresh the catalog only; do not select a model,
+    // change Harness, start a run, or write the current conversation's route.
+    showAppMessageSuccess(t("quickConnection.added"));
+    void window.eco?.getModelSettings().then(setSettings).catch((error: unknown) => {
+      showAppMessageError(formatUserFacingError(error, { translate: t }));
+    });
+  }
+
   useEffect(() => {
     const configure = () => {
       setModelsSettingsTab("providers");
@@ -12048,7 +12209,7 @@ function App() {
 
   async function runComputerUseDoctor(engine?: ComputerUseEngine) {
     if (!window.eco?.runComputerUseDoctor) {
-      return { ok: false, onboardingLaunched: false, reason: "电脑操控 doctor 不可用。" };
+      return { ok: false, onboardingLaunched: false, reason: t("desktopGlobal.app.doctorUnavailable") };
     }
     return window.eco.runComputerUseDoctor(engine);
   }
@@ -12627,7 +12788,7 @@ function App() {
       return true;
     }
     if (!window.eco) {
-      const message = "当前会话配置保存不可用。";
+      const message = t("desktopGlobal.app.configSaveUnavailable");
       if (options?.throwOnError) throw new Error(message);
       setError(message);
       return false;
@@ -12876,7 +13037,7 @@ function App() {
 
   async function selectComposerMainModel(model: ModelRef) {
     if (!supportsComposerModel(composerCoreKind, model.providerId)) {
-      throw new Error("当前 Harness 无法使用 Codex Login 模型，请重新选择主模型。");
+      throw new Error(t("desktopGlobal.app.codexLoginIncompatible"));
     }
     await applyComposerOrchestrationSelection({ mainModel: model });
   }
@@ -13076,7 +13237,7 @@ function App() {
     if (!persisted || !window.eco || !currentProjectPath) return;
     try {
       const enabledByServer = typeof persisted === "object" ? persisted.runtimeConfig?.mcpServersEnabled : nextMcpServersEnabled;
-      if (!enabledByServer) throw new Error("会话未返回保存后的 MCP 开关。");
+      if (!enabledByServer) throw new Error(t("desktopGlobal.app.mcpSwitchMissing"));
       const saved = await window.eco.saveProjectMcpSettings({
         workspacePath: currentProjectPath,
         enabledByServer,
@@ -13097,7 +13258,7 @@ function App() {
     if (!persisted || !currentProjectPath) return;
     try {
       const savedSettings = typeof persisted === "object" ? persisted.runtimeConfig?.integrationsEnabled : nextEnabled;
-      if (!savedSettings) throw new Error("会话未返回保存后的集成工具开关。");
+      if (!savedSettings) throw new Error(t("desktopGlobal.app.integrationSwitchMissing"));
       const saved = await window.eco.saveProjectIntegrationsSettings({
         workspacePath: currentProjectPath,
         enabled: savedSettings,
@@ -14120,7 +14281,7 @@ function App() {
     );
     await api.saveComposerDraft({ contextKey, prompt: nextPrompt, attachments });
     await api.markProjectTodoComposed({ id: todo.id, revision: todo.revision, contextKey, ...(threadId ? { threadId } : {}) });
-    composerDraftsByKeyRef.current[contextKey] = { prompt: nextPrompt, attachments: nextAttachments };
+    updateComposerDraftSnapshot(contextKey, { prompt: nextPrompt, attachments: nextAttachments });
     ++composerDraftLoadRequestRef.current;
     const sameContext = composerContextKeyRef.current === contextKey;
     if (targetThread) {
@@ -14252,7 +14413,7 @@ function App() {
         fromPromptImageAttachments(attachments), contextKey, request => window.eco!.readPromptImageChunk(request),
       );
       await window.eco.saveComposerDraft({ contextKey, prompt: nextPrompt, attachments });
-      composerDraftsByKeyRef.current[contextKey] = { prompt: nextPrompt, attachments: nextAttachments };
+      updateComposerDraftSnapshot(contextKey, { prompt: nextPrompt, attachments: nextAttachments });
       window.localStorage.setItem(`plan-handoff:${contextKey}`, current.referenceId);
       ++composerDraftLoadRequestRef.current;
       switchProject(current.workspacePath);
@@ -15027,6 +15188,7 @@ function App() {
             imageDisplayArtifacts={activeThread ? (imageDisplayArtifactsByThread[activeThread.id] ?? []) : []}
             onSelectImageDisplayArtifact={openImageDisplayArtifact}
             onNavigateImageDisplayArtifact={navigateImageDisplayArtifact}
+            imageDisplayArtifactFocusNonce={imageDisplayArtifactFocusNonce}
             onDeleteImageDisplayArtifact={deleteImageDisplayArtifact}
             {...(reviewDiff && { reviewDiff })}
             reviewLoading={reviewDiffLoading}
@@ -15522,7 +15684,7 @@ function App() {
       onBack={() => { setComposerRoutePopoverOpen(false); setComposerPlusMenuOpen(true); }}
       runtimeConfig={composerRuntimeConfig ?? undefined}
       onClose={() => setComposerRoutePopoverOpen(false)}
-      onAddProvider={openProviderSettings}
+      onAddProvider={openQuickModelConnection}
       onEditProvider={(providerId) => { setComposerRoutePopoverOpen(false); openProviderSettings("providers", providerId); }}
       onSelectMainModel={selectComposerMainModel}
       onSelectMainPrompt={selectComposerMainPrompt}
@@ -15842,7 +16004,7 @@ function App() {
         disabled={disabled || isSavingSettings || (!canEditComposerModel && !composerModelReadOnly)}
         readOnly={isSavingSettings || !canEditComposerModel}
         loading={grokModelsLoading}
-        {...(grokModelsError ? { error: grokModelsError } : {})}
+        {...(grokModelsError ? { error: formatUserFacingError(grokModelsError, { translate: t }) } : {})}
         openRequest={modelPickerOpenRequest}
         accounts={grokApiKeys}
         accountReadOnly={Boolean(activeThread) ? !canSwitchActiveThreadHarness : isStarting}
@@ -15888,7 +16050,8 @@ function App() {
         disabled={disabled || isSavingSettings || (!canEditComposerModel && !composerModelReadOnly)}
         readOnly={isSavingSettings || !canEditComposerModel}
         onSelect={selectComposerMainModel}
-        onAddProvider={openProviderSettings}
+        onAddProvider={openQuickModelConnection}
+        quickConnectLabel={t("quickConnection.add")}
         onEditProvider={(providerId) => openProviderSettings("providers", providerId)}
       />
     );
@@ -16902,6 +17065,61 @@ function App() {
     );
   };
 
+  async function configureFirstRun(route:FirstRunRoute){
+    const api=window.eco!;
+    if(!await validateFirstRunRoute(route))throw new Error(t("firstRun.unavailable"));
+    if(route.harness==="recommended")throw Error(t("firstRun.unavailable"));
+    const latest=await api.getWorkflowSettings();
+    const coreKind=route.harness==="grok"||route.harness==="antigravity"?"acp":route.harness;
+    const next:WorkflowSettingsSnapshot={...latest,defaultCoreKind:coreKind};
+    if(route.harness==="grok"||route.harness==="antigravity"){
+      next.defaultAcpAgentId=route.harness;
+      if(route.harness==="grok"&&route.acpModelId)next.acpGrokModelId=route.acpModelId;
+      if(route.harness==="antigravity"&&route.accountId)next.defaultAntigravityAccountId=route.accountId;
+    }else if(route.model){
+      const previous=latest.harnessSelections?.[route.harness]??emptyOrchestrationSelection();
+      const {mainAgentConfigId:_old,...other}=previous;
+      next.harnessSelections={...latest.harnessSelections,[route.harness]:{...other,mainModel:route.model}};
+    }else throw Error(t("firstRun.unavailable"));
+    const saved=await api.saveWorkflowSettings(next);
+    if(saved.defaultCoreKind!==coreKind)throw Error(t("firstRun.saveError"));
+    if(route.harness==="grok"&&(saved.defaultAcpAgentId!=="grok"||saved.acpGrokModelId!==route.acpModelId))throw Error(t("firstRun.saveError"));
+    if(route.harness==="antigravity"&&(saved.defaultAcpAgentId!=="antigravity"||saved.defaultAntigravityAccountId!==route.accountId))throw Error(t("firstRun.saveError"));
+    if(route.harness!=="grok"&&route.harness!=="antigravity"){
+      const model=saved.harnessSelections?.[route.harness]?.mainModel;
+      if(!model||model.modelId!==route.model?.modelId||model.providerId!==route.model.providerId||model.candidateModelId!==route.model.candidateModelId||model.accountId!==route.model.accountId||model.thinkingEffort!==route.model.thinkingEffort)throw Error(t("firstRun.saveError"));
+    }
+    setWorkflowSettings(saved);applyDefaultHarnessToDraft(saved);
+  }
+  async function finishSoftwareFirstRun(outcome:FirstRunOutcome,picked?:WorkspaceInfo,prompt?:string,route?:FirstRunRoute){
+    const api=window.eco!;
+    // Opening/skipping the guide never sends a message, erases a draft or changes an
+    // existing user's selected session simply because the guide was reopened.
+    if(picked||prompt||route||firstRunState?.software==="pending"){
+      const workspaceToUse=picked??await api.openWorkspacePath(homeProjectPath??await api.getHomeProjectPath());
+      const key=composerContextKeyFromParts(undefined,workspaceToUse.path);
+      if(prompt&&key){
+        await composerDraftWritesRef.current.wait(key);
+        const existing=await api.getComposerDraft(key);
+        const memory=composerContextKeyRef.current===key?{prompt:composerPromptRef.current,attachments:composerAttachmentsRef.current}:composerDraftsByKeyRef.current[key];
+        if(!existing?.prompt&&!existing?.attachments?.length&&!memory?.prompt&&!memory?.attachments.length){
+          await api.saveComposerDraft({contextKey:key,prompt,attachments:[]});
+          updateComposerDraftSnapshot(key,{prompt,attachments:[]});
+          if(composerContextKeyRef.current===key){composerPromptRef.current=prompt;setPrompt(prompt);}
+        }
+      }
+      activateWorkspace(workspaceToUse);
+      const saved=await api.getWorkflowSettings();setWorkflowSettings(saved);applyDefaultHarnessToDraft(saved);
+      if(route?.harness==="antigravity"&&route.accountId&&route.acpModelId){
+        setDraftAntigravityAccountId(route.accountId);
+        setDraftAntigravityModels(current=>({...current,[route.accountId!]:{modelId:route.acpModelId!,...(route.thinkingLevel?{thinkingLevel:route.thinkingLevel}:{})}}));
+      }else if(route?.harness==="grok"&&route.accountId&&route.acpModelId){
+        setComposerRuntimeConfig({...buildAcpThreadRuntimeConfig({sessionMode:"agent",grokModelId:route.acpModelId}),grokAccountId:route.accountId});
+      }
+      projectTodoComposerFocusRef.current=true;
+    }
+    setFirstRunState(await api.finishFirstRun("software",outcome));setFirstRunGuide(false);
+  }
   const renderAppLayout = () => (
     <main className={shellClassName}>
       {renderWindowSidebarToolbar()}
@@ -17136,6 +17354,7 @@ function App() {
         open={sidebarSearchOpen}
         threads={sidebarSearchThreads}
         draftThreadIds={draftThreadIds}
+        newThreadDrafts={landingComposerDrafts}
         projects={projects}
         scheduledMessages={scheduledMessages}
         websites={webChatList.items.filter((item) => !item.builtin)}
@@ -17149,6 +17368,10 @@ function App() {
         schedulingError={scheduling.error}
         onClose={() => setSidebarSearchOpen(false)}
         onSelectThread={selectSearchThread}
+        onSelectNewThreadDraft={(projectPath) => {
+          projectTodoComposerFocusRef.current = true;
+          selectSearchProject(projectPath);
+        }}
         onSelectProject={selectSearchProject}
         onSelectScheduledMessage={(_message, thread) => {
           dismissTaskPanel();
@@ -17211,7 +17434,8 @@ function App() {
           >
             {moriOpen ? (
               <MoriAssistantPanel
-                assistantId={activeMoriAssistantId}
+                {...(activeMoriAssistantChoice?{assistantId:activeMoriAssistantChoice}:{})}
+                assistantSelectionPending={moriActiveLoading}
                 {...(moriChatRequest ? { chatRequest: moriChatRequest } : {})}
                 onChatRequestConsumed={(nonce) => setMoriChatRequest((curr) => (curr?.nonce === nonce ? null : curr))}
                 onActiveAssistantChange={setActiveMoriAssistantId}
@@ -17226,38 +17450,12 @@ function App() {
                 }
                 browserFullscreen={taskPanelFullscreenOpen}
                 onBrowserEnabledChange={setMoriBrowserEnabled}
+                onOpenAssistantBrowser={openAssistantBrowser}
                 onWorkspaceChange={setMoriWorkspace}
                 cardsControl={!settingsOpen ? renderWorkspaceCardsToggle() : null}
                 settingsOpen={settingsOpen}
-                onSettings={() => {
-                  setMoriSettingsTabRequest((curr) => ({ tab: "conversation", wizardOpen: false, nonce: (curr?.nonce ?? 0) + 1 }));
-                  setSettingsSection("moriAssistant");
-                  setSettingsOpen(true);
-                }}
-                onOpenSettingsTab={(targetTab) => {
-                  setMoriSettingsTabRequest((curr) => ({
-                    tab: targetTab ?? "conversation",
-                    wizardOpen: false,
-                    nonce: (curr?.nonce ?? 0) + 1,
-                  }));
-                  setSettingsSection("moriAssistant");
-                  setSettingsOpen(true);
-                }}
-                onOpenWizard={() => {
-                  setMoriSettingsTabRequest((curr) => ({
-                    wizardOpen: true,
-                    nonce: (curr?.nonce ?? 0) + 1,
-                  }));
-                  setSettingsSection("moriAssistant");
-                  setSettingsOpen(true);
-                }}
-                onOpenFeishuSettings={() => {
-                  setMoriSettingsTabRequest((curr) => ({ tab: "feishu", wizardOpen: false, nonce: (curr?.nonce ?? 0) + 1 }));
-                  setSettingsSection("moriAssistant");
-                  setSettingsOpen(true);
-                }}
-                onOpenModelProviders={() => {
-                  setSettingsSection("providers");
+                onOpenAppSettings={(section) => {
+                  setSettingsSection(section);
                   setSettingsOpen(true);
                 }}
               />
@@ -17466,6 +17664,7 @@ function App() {
                         onKeepMuted={() => void setActiveSessionMessageMuted(true, true)}
                       />
                     ) : null}
+                    {activeThread && <ProjectTopicGoal key={"goal:"+activeThread.id} threadId={activeThread.id}/>}
                     {activeThread && <ThreadShares key={activeThread.id} threadId={activeThread.id}/>}
                     {activeThread ? <PlanExecutionLinks threadId={activeThread.id} excludePlanId={showPlanApproval ? pendingPlan?.referenceId : undefined} onNavigate={threadId => void navigatePlanConversation(threadId)} /> : null}
                     <div
@@ -17610,11 +17809,7 @@ function App() {
                 }
               >
                 {moriOpen ? (
-                  <WorkspaceFloatingCards moriBrowser={{
-                    open: taskPanelOpen,
-                    ...(moriBrowserEnabled ? { onToggle: toggleTaskPanelForCurrentProject } : {}),
-                    sessionControlsRef: setMoriCardsTarget,
-                  }} />
+                  <WorkspaceFloatingCards moriSidebarTarget={setMoriCardsTarget} />
                 ) : <WorkspaceFloatingCards
                   {...(activeThread?.workLocation?.worktree && {
                     worktreeControl: (
@@ -17947,47 +18142,22 @@ function App() {
               else if (id === "aboutMori") openAboutMori(aboutMoriLocationForSearch(query));
               else setSettingsSection(id);
             }}
-            renderIcon={(section) => section.id === "moriAssistant" ? <MoriAssistantAvatar size={18} /> : null}
           />
 
-          <div className={settingsSection === "moriAssistant" ? "settings-main is-fixed-shell" : "settings-main"}>
-            <div
-              className={
-                settingsSection === "moriAssistant"
-                  ? "settings-content is-wide is-fixed-shell"
-                  : settingsSection === "mcp"
-                    ? "settings-content is-wide"
-                    : "settings-content"
-              }
-            >
+          <div className="settings-main">
+            <div className={settingsSection==="mcp"?"settings-content is-wide":"settings-content"}>
                 {settingsSection === "multiAgents" && <MultiAgentsSettingsPanel settings={settings}
                   baseConfig={effectiveComposerRuntimeConfig ?? composerRuntimeConfig}
                   nativeRoster={projectSubagents.error || projectSubagents.pending ? undefined : projectSubagents.view}
                   nativeRosterLoading={projectSubagents.recovering || projectSubagents.pending} />}
               <SuspensePanel>
-                {settingsSection === "moriAssistant" && (
-                  <MoriAssistantSettingsPanel
-                    assistantId={activeMoriAssistantId}
-                    onSelectAssistant={(nextId) => {
-                      setActiveMoriAssistantId(nextId);
-                      void window.eco?.moriAssistantsActiveSet?.(nextId).catch(() => {});
-                    }}
-                    initialTab={moriSettingsTabRequest?.tab}
-                    tabRequestNonce={moriSettingsTabRequest?.nonce}
-                    initialWizardOpen={moriSettingsTabRequest?.wizardOpen}
-                    wizardRequestNonce={moriSettingsTabRequest?.nonce}
-                    onDone={() => { setSettingsOpen(false); setMoriOpen(true); }}
-                    onOpenComputerUse={() => setSettingsSection("computerUse")}
-                    onOpenMcp={() => setSettingsSection("mcp")}
-                    onOpenModelProviders={() => setSettingsSection("providers")}
-                  />
-                )}
                 {settingsSection === "preferences" && (
                   <LazyNotificationPreferencesPanel
                     settings={notificationSettings}
                     onSave={saveNotificationSettingsSnapshot}
                     localePreference={localePreference}
                     onLocalePreferenceChange={setLocalePreference}
+                    onOpenSetup={()=>{setSettingsOpen(false);setFirstRunGuide(true);}}
                     cacheBreakTipsEnabled={promptCacheTipPreferences.enabled}
                     onCacheBreakTipsEnabledChange={(enabled) => setPromptCacheTipPreferences({ enabled })}
                     followUpDeliveryMode={workflowSettings.followUpDeliveryMode ?? "steer"}
@@ -18049,7 +18219,7 @@ function App() {
                 {settingsSection === "worktrees" && <LazyWorktreeSettingsPanel
                   onLocationChange={updateThreadWorkLocation}
                   onNewThread={async record => {
-                    if (!window.eco) throw new Error("桌面 API 不可用。");
+                    if (!window.eco) throw new Error(t("desktopGlobal.app.desktopApiUnavailable"));
                     await window.eco.inspectWorkspace(record.workspacePath);
                     registerImportedProject(record.workspacePath);
                     const key = composerContextKeyFromParts(undefined, record.workspacePath)!;
@@ -18070,7 +18240,7 @@ function App() {
                   }}
                   onOpenThread={threadId => {
                     const thread = threads.find(item => item.id === threadId);
-                    if (!thread) { setError("该对话已删除，请刷新工作树列表。"); return; }
+                    if (!thread) { setError(t("desktopGlobal.app.threadDeleted")); return; }
                     selectSearchThread(thread);
                     setSettingsOpen(false);
                   }}
@@ -18364,8 +18534,15 @@ function App() {
   );
   return (
     <>
-      <AppRenderContent render={renderAppLayout} />
-      <BrowserSelectionPreview />
+      {firstRunGuide?<MoriFirstRun theme={resolveAppTheme(appTheme)} onThemeChange={setAppTheme} onLocaleChange={setLocalePreference} onConfigure={configureFirstRun} onFinish={finishSoftwareFirstRun} onModelSettingsChange={setSettings}/>:window.eco?.getFirstRunState&&!firstRunState&&!firstRunReadError?<div className="first-run-neutral" role="status"><LoaderCircle className="spinning" size={18}/>{t("firstRun.loading")}</div>:<AppRenderContent render={renderAppLayout} />}
+      {firstRunReadError&&!firstRunGuide?<div className="first-run-state-error" role="alert">{t("firstRun.loadError")} <button type="button" onClick={()=>void readFirstRun()}>{t("firstRun.refresh")}</button></div>:null}
+      {!firstRunGuide&&<BrowserSelectionPreview />}
+      {!firstRunGuide&&quickConnectionProtocol?<QuickModelConnectionDialog
+        defaultProtocol={quickConnectionProtocol}
+        onClose={()=>setQuickConnectionProtocol(undefined)}
+        onConnected={finishQuickModelConnection}
+      />:null}
+
       {shareThreadId ? (
         <ConversationShareDialog
           key={shareThreadId}

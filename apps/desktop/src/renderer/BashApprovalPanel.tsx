@@ -12,13 +12,14 @@ import {
 import type { BashApprovalDecision, BashApprovalRequest } from "../shared/ipc";
 import { presentMcpApproval } from "../shared/mcp-approval-presentation";
 import { ExpandablePreBlock } from "./ExpandablePreBlock";
+import { VideoApprovalPanel } from "./VideoApprovalPanel";
 
 export interface BashApprovalResolutionInput {
   decision: BashApprovalDecision;
   feedback?: string;
 }
 
-interface BashApprovalPanelProps {
+export interface BashApprovalPanelProps {
   request: BashApprovalRequest;
   /** Total pending bash approvals queued for this thread (including the active card). */
   queueCount?: number;
@@ -51,7 +52,15 @@ function isReviewRequestError(rationale: string): boolean {
   return REVIEW_REQUEST_ERROR_MARKERS.some((marker) => rationale.includes(marker));
 }
 
-export function BashApprovalPanel({
+export function BashApprovalPanel(props: BashApprovalPanelProps) {
+  const { request } = props;
+  if (request.kind === "video_generation" && request.videoReview) {
+    return <VideoApprovalPanel key={request.toolUseId} {...props} review={request.videoReview} />;
+  }
+  return <CommandApprovalPanel {...props} />;
+}
+
+function CommandApprovalPanel({
   request,
   queueCount,
   busy,

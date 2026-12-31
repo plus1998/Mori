@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { Share2, ArrowDown, ArrowUp, ClipboardList, Clock3, FolderOpen, Gauge, Images, MessageCirclePlus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
@@ -67,7 +68,7 @@ export function SidebarToolsSettingsPanel({ items, error, onChange }: {
         <h1>{t("settings.sidebarTools")}</h1>
         <p>{t("settings.sidebarTools.description")}</p>
       </header>
-      {error && <p role="alert">{t("settings.sidebarTools.storageError", { message: error })}</p>}
+      {error && <p role="alert">{t("settings.sidebarTools.storageError", { message: formatUserFacingError(error, { translate: t }) })}</p>}
       <section className="settings-section">
         <SettingsGroup>
           {items.map((item, index) => {

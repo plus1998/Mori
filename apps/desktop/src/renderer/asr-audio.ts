@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import { ASR_WAV_DATA_URL_PREFIX, asrDataUrlByteLength, MAX_ASR_DATA_URL_BYTES } from "../shared/asr-limits";
 
 const MAX_ASR_SECONDS = 180;
@@ -22,7 +23,7 @@ export { encodePcm16Wav } from "../shared/asr-wav";
 
 export function wavToBase64(buffer: ArrayBuffer): string {
   if (buffer.byteLength > MAX_ASR_RAW_BYTES) {
-    throw new Error("录音超过 10 MB 限制。");
+    throw new Error(i18n.t("desktopGlobal.speech.tooLarge"));
   }
   const bytes = new Uint8Array(buffer);
   const parts: string[] = [];
@@ -31,7 +32,7 @@ export function wavToBase64(buffer: ArrayBuffer): string {
   }
   const base64 = btoa(parts.join(""));
   if (asrDataUrlByteLength(base64) > MAX_ASR_DATA_URL_BYTES) {
-    throw new Error("录音超过 10 MB 限制。");
+    throw new Error(i18n.t("desktopGlobal.speech.tooLarge"));
   }
   return base64;
 }

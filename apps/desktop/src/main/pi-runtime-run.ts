@@ -598,6 +598,9 @@ export async function startPiThreadRun(
   }
 }
 
+export function abortPiThreadWithReceipt(threadId:string):Promise<string[]|undefined> {
+  return globalPiSessionRegistry.abortWithNativeReceipt(threadId);
+}
 export async function abortPiThread(threadId: string): Promise<void> {
   await globalPiSessionRegistry.abort(threadId);
 }

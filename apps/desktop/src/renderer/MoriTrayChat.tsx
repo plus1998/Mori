@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import type { ConversationMessage } from "@eco/shared";
 import {
   AlertCircle,
@@ -25,7 +26,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import type { MoriAssistantSnapshot } from "../shared/mori-assistant";
-import { builtinMascotAvatar, petAvatar } from "../shared/mori-avatar";
+import { defaultBuiltinMascotForAssistant } from "../shared/mori-avatar";
 import type { MoriTrayState } from "../shared/mori-tray";
 import type { PromptImagePreview } from "../shared/prompt-image-metadata";
 import { ActivityFeedLayoutContext } from "./activity-feed-layout-context";
@@ -48,7 +49,6 @@ import {
   isTrayGlassSearch,
   mergeTrayMessages,
   readTrayDraft,
-  readTrayLastThread,
   readTraySelectedAssistant,
   resolveTrayFileReferencePath,
   selectTrayAssistant,
@@ -60,12 +60,11 @@ import {
   trayDragShouldExpand,
   trayMessageImages,
   trayRestoreScrollTop,
-  traySendTargetId,
+  trayViewTargetId,
   traySnapshotMatchesSelection,
   trayUnreadForAssistant,
   trayVisibleMessageKind,
   writeTrayDraft,
-  writeTrayLastThread,
   writeTraySelectedAssistant,
 } from "./mori-tray-api";
 import { type MoriTrayTextKey, moriTrayText } from "./mori-tray-i18n";
@@ -75,10 +74,12 @@ import { StreamingMarkdownContent } from "./StreamingMarkdownContent";
 import { APP_THEME_STORAGE_KEY, readStoredAppTheme, resolveAppTheme, subscribeToSystemTheme } from "./theme";
 import { WorkPortrait } from "./WorkPortrait";
 import { WORKSPACE_FILE_REFERENCE_EVENT, type WorkspaceFileReference } from "./workspace-file-reference";
+import { WorkAssistantGroupFeed,useWorkAssistantGroupFeed } from "./WorkAssistantGroupFeed";
+import { moriOperatorUiText } from "./mori-ui-copy";
 import "./mori-tray.css";
 
 function trayApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -157,18 +158,33 @@ export function MoriTrayMessage({
 
 export function MoriTrayChat() {
   const t = useTrayText();
+  const {i18n}=useTranslation();
   const [trayState, setTrayState] = useState<MoriTrayState>();
   const [trayError, setTrayError] = useState("");
-  // Resolved only after trayState arrives, so the remembered thread is
-  // restored before any snapshot request is issued.
-  const [selectedAssistantId, setSelectedAssistantId] = useState<string | undefined>(undefined);
-  // Explicit thread only. `undefined` = backend-resolved default (current/recent/blank).
-  const [selectedThreadId, setSelectedThreadId] = useState<string | undefined>(undefined);
-  const [loadedSnapshot, setSnapshot] = useState<MoriAssistantSnapshot>();
-  const snapshot = traySnapshotMatchesSelection(loadedSnapshot, selectedAssistantId, selectedThreadId)
-    ? loadedSnapshot
-    : undefined;
-  const [snapshotError, setSnapshotError] = useState("");
+  // One selection generation covers the assistant, explicit history and
+  // the window's lifecycle. A slow A → B → A read must not install the
+  // original A response into the new selection.
+  const [selection,setSelection]=useState<{assistantId:string|undefined;threadId:string|undefined;epoch:number}>({assistantId:undefined,threadId:undefined,epoch:0});
+  const selectionRef=useRef(selection);
+  const {assistantId:selectedAssistantId,threadId:selectedThreadId,epoch:selectionEpoch}=selection;
+  const updateSelection=useCallback((assistantId:string|undefined,threadId:string|undefined,force=false)=>{
+    const previous=selectionRef.current;
+    if(!force&&previous.assistantId===assistantId&&previous.threadId===threadId)return;
+    const next={assistantId,threadId,epoch:previous.epoch+1};
+    selectionRef.current=next;
+    setSelection(next);
+  },[]);
+  const setSelectedThreadId=useCallback((id:string|undefined)=>updateSelection(selectionRef.current.assistantId,id),[updateSelection]);
+  const [loadedSnapshot,setSnapshot]=useState<{value:MoriAssistantSnapshot;requestedThreadId:string|undefined;epoch:number}>();
+  const selectionAvailable=!!trayState?.assistants.some(a=>a.id===selectedAssistantId);
+  // Undefined is the live primary request, not a wildcard matching whichever
+  // read-only history happened to be rendered on the previous paint.
+  const snapshot=selectionAvailable&&loadedSnapshot?.epoch===selectionEpoch&&loadedSnapshot.requestedThreadId===selectedThreadId&&
+    traySnapshotMatchesSelection(loadedSnapshot?.value,selectedAssistantId,selectedThreadId)
+    ?loadedSnapshot.value:undefined;
+  const [errorState,setErrorState]=useState<{epoch:number;message:string}>();
+  const snapshotError=errorState?.epoch===selectionEpoch?errorState.message:"";
+  const setSnapshotError=useCallback((message:string)=>setErrorState({epoch:selectionRef.current.epoch,message}),[]);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [answering, setAnswering] = useState(false);
@@ -202,6 +218,7 @@ export function MoriTrayChat() {
   const [expandedSettled, setExpandedSettled] = useState(false);
 
   const seqRef = useRef(0);
+  const failedEpochRef=useRef<number|undefined>(undefined);
   const inFlightKeyRef = useRef<string | null>(null);
   const pendingRefreshRef = useRef<{ queued: boolean; resetOlder: boolean | undefined }>({
     queued: false,
@@ -216,8 +233,6 @@ export function MoriTrayChat() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
-  const selectionRef = useRef({ assistantId: selectedAssistantId, threadId: selectedThreadId });
-  selectionRef.current = { assistantId: selectedAssistantId, threadId: selectedThreadId };
   const draftImagesRef = useRef(draftImages);
   draftImagesRef.current = draftImages;
   const draftsRef = useRef(drafts);
@@ -237,11 +252,33 @@ export function MoriTrayChat() {
       : "";
   const images = draftKey ? (draftImages[draftKey] ?? []) : [];
   const effectiveThreadId = snapshot?.currentThreadId;
+  const readOnlyHistory=selectedThreadId!==undefined;
   const visibleMessages = useMemo(
     () => (snapshot ? mergeTrayMessages(olderMessages, snapshot.messages) : []),
     [olderMessages, snapshot],
   );
-  const sessions = useMemo(() => trayDesktopSessions(snapshot), [snapshot]);
+  const groupFeed=useWorkAssistantGroupFeed(activeAssistant?.kind==="work"&&!readOnlyHistory&&expanded&&snapshot?.settings.enabled?activeAssistant.id:undefined,"tray");
+  // On first load, never mount partial scoped content or show a fictional
+  // disabled assistant. A known good snapshot may remain during background
+  // refresh of the same selection; a new epoch always starts unready.
+  const ready=!!snapshot&&groupFeed.ready;
+  const initialError=(!snapshot?snapshotError:"")||(!groupFeed.ready?groupFeed.error:"")||(!trayState?trayError:"");
+  const noAvailableAssistants=!!trayState&&!trayState.assistants.length;
+  const trulyDisabled=snapshot?.settings.enabled===false;
+  const unavailable=ready&&trulyDisabled;
+  const retryInitial=()=>{
+    if(!trayState||!selectionAvailable)void refreshTrayState();
+    if(selectedAssistantId)void refreshSnapshot({resetOlder:true,retry:true});
+    if(!groupFeed.ready)groupFeed.reload();
+  };
+  const hasGroup=!!groupFeed.view?.messages.length;
+  const lastGroup=groupFeed.view?.messages.at(-1);
+  const groupAt=lastGroup?.replies.reduce((at,r)=>r.at>at?r.at:at,lastGroup.at)??"";
+  const desktopAt=visibleMessages.reduce((at,m)=>m.occurredAt&&m.occurredAt>at?m.occurredAt:at,"");
+  const groupAfter=hasGroup&&(!desktopAt||groupAt>=desktopAt);
+  const groupSignature=lastGroup&&JSON.stringify([lastGroup.key,lastGroup.status,lastGroup.text,lastGroup.replies.map(r=>[r.key,r.at,r.text,r.recalled])]);
+  const groupSection=hasGroup&&groupFeed.view?<WorkAssistantGroupFeed view={groupFeed.view} canShowMore={groupFeed.canShowMore} showMore={groupFeed.showMore}/>:null;
+  const sessions = useMemo(() => trayDesktopSessions(snapshot).filter(s=>s.threadId!==snapshot?.primaryDesktopThreadId), [snapshot]);
   const filteredSessions = useMemo(() => {
     const query = historyQuery.trim().toLowerCase();
     return query ? sessions.filter((item) => item.title.toLowerCase().includes(query)) : sessions;
@@ -266,23 +303,30 @@ export function MoriTrayChat() {
     };
   }, []);
 
+  const trayStateSeq=useRef(0);
   const refreshTrayState = useCallback(async () => {
+    const seq=++trayStateSeq.current;
     try {
-      setTrayState(await trayApi().moriTrayState());
+      const state=await trayApi().moriTrayState();
+      if(seq!==trayStateSeq.current)return;
+      setTrayState(state);
       setTrayError("");
     } catch (error) {
-      setTrayError(error instanceof Error ? error.message : String(error));
+      if(seq===trayStateSeq.current)setTrayError(error instanceof Error ? error.message : String(error));
     }
   }, []);
 
-  const refreshSnapshot = useCallback(async (options?: { resetOlder?: boolean }) => {
-    const { assistantId, threadId } = selectionRef.current;
+  const refreshSnapshot = useCallback(async (options?: { resetOlder?: boolean; retry?:boolean }) => {
+    const { assistantId, threadId, epoch } = selectionRef.current;
+    if(document.visibilityState!=="visible")return;
+    if(failedEpochRef.current===epoch&&!options?.retry)return;
+    if(options?.retry)failedEpochRef.current=undefined;
     if (!assistantId) {
       setSnapshot(undefined);
       setLoading(false);
       return;
     }
-    const key = `${assistantId}::${threadId ?? "default"}`;
+    const key = `${assistantId}::${threadId ?? "default"}::${epoch}`;
     if (inFlightKeyRef.current === key) {
       // Coalesce bursts (e.g. per-token change events) into one trailing fetch.
       // Keep the queued flag even when the new call carries no options.
@@ -295,38 +339,31 @@ export function MoriTrayChat() {
     pendingRefreshRef.current.resetOlder = undefined;
     const seq = ++seqRef.current;
     setLoading(true);
+    setSnapshotError("");
     try {
       const next = await trayApi().moriTraySnapshot(assistantId, threadId);
       if (
         seq !== seqRef.current ||
+        selectionRef.current.epoch !== epoch ||
         selectionRef.current.assistantId !== assistantId ||
         selectionRef.current.threadId !== threadId
       )
         return;
-      if (!traySnapshotMatchesSelection(next, assistantId, threadId)) return;
-      // Lock the backend-resolved default thread so sends, pagination and
-      // drafts target this exact thread even if the main window moves on.
-      if (
-        threadId === undefined &&
-        next.currentThreadId &&
-        next.currentThreadId !== selectionRef.current.threadId
-      ) {
-        const defaultKey = trayDraftKey(assistantId, undefined);
-        const lockedKey = trayDraftKey(assistantId, next.currentThreadId);
-        const defaultDraft = draftsRef.current[defaultKey];
-        if (defaultDraft && !draftsRef.current[lockedKey]) {
-          setDrafts((current) => ({ ...current, [lockedKey]: defaultDraft }));
-          writeTrayDraft(storage(), assistantId, next.currentThreadId, defaultDraft);
-          writeTrayDraft(storage(), assistantId, undefined, "");
+      if (!traySnapshotMatchesSelection(next, assistantId, threadId)) throw Error("The selected assistant response did not match the current selection.");
+      // Migration: only import the draft belonging to the real primary
+      // thread. A remembered historical thread is never opened or used as a
+      // delivery target. Keep any older draft under its original key.
+      if(threadId===undefined&&next.primaryDesktopThreadId){
+        const primary=next.primaryDesktopThreadId,defaultKey=trayDraftKey(assistantId,undefined);
+        const legacy=readTrayDraft(storage(),assistantId,primary);
+        if(legacy&&draftsRef.current[defaultKey]===undefined&&!readTrayDraft(storage(),assistantId,undefined)){
+          setDrafts(current=>current[defaultKey]!==undefined?current:{...current,[defaultKey]:legacy});
+          writeTrayDraft(storage(),assistantId,undefined,legacy);
+          if(readTrayDraft(storage(),assistantId,undefined)===legacy)writeTrayDraft(storage(),assistantId,primary,"");
         }
-        const defaultImages = draftImagesRef.current[defaultKey];
-        if (defaultImages?.length && !draftImagesRef.current[lockedKey]?.length) {
-          setDraftImages((current) => ({ ...current, [lockedKey]: defaultImages }));
-        }
-        writeTrayLastThread(storage(), assistantId, next.currentThreadId);
-        setSelectedThreadId(next.currentThreadId);
       }
-      setSnapshot(next);
+      failedEpochRef.current=undefined;
+      setSnapshot({value:next,requestedThreadId:threadId,epoch});
       setSnapshotError("");
       if (options?.resetOlder) {
         setOlderCursor(next.messageCursor);
@@ -335,10 +372,16 @@ export function MoriTrayChat() {
     } catch (error) {
       if (
         seq !== seqRef.current ||
+        selectionRef.current.epoch !== epoch ||
         selectionRef.current.assistantId !== assistantId ||
         selectionRef.current.threadId !== threadId
       )
         return;
+      // A failed read may be a revoked binding or a removed assistant.
+      // Do not keep its historical content or repeatedly flash an error into
+      // a loading state on unrelated tray/assistant notifications.
+      failedEpochRef.current=epoch;
+      setSnapshot(undefined);
       setSnapshotError(error instanceof Error ? error.message : String(error));
     } finally {
       if (seq === seqRef.current) {
@@ -346,7 +389,7 @@ export function MoriTrayChat() {
         setLoading(false);
         const { queued, resetOlder } = pendingRefreshRef.current;
         pendingRefreshRef.current = { queued: false, resetOlder: undefined };
-        if (queued) void refreshSnapshot(resetOlder ? { resetOlder: true } : undefined);
+        if (queued&&selectionRef.current.epoch===epoch) void refreshSnapshot(resetOlder ? { resetOlder: true } : undefined);
       }
     }
   }, []);
@@ -381,6 +424,8 @@ export function MoriTrayChat() {
     pendingSettleRef.current = false;
     restoredForRef.current = undefined;
     setHistoryOpen(false);
+    setSelectedThreadId(undefined);
+    setHistoryQuery("");
     setLightboxImage(undefined);
     dismissMarkdownLightbox();
     wheelGestureRef.current.reset();
@@ -425,6 +470,7 @@ export function MoriTrayChat() {
       setExpanded(false);
       setExpandedSettled(false);
       setHistoryOpen(false);
+      updateSelection(selectionRef.current.assistantId,undefined,true);
       setHistoryQuery("");
       setLightboxImage(undefined);
       dismissMarkdownLightbox();
@@ -440,7 +486,7 @@ export function MoriTrayChat() {
   // Never mark restored before a real node and a matching snapshot render.
   const restoredForRef = useRef<{ node: HTMLElement; key: string } | undefined>(undefined);
   useLayoutEffect(() => {
-    if (!expanded || historyOpen || !draftKey || loading || !snapshot) return;
+    if (!expanded || historyOpen || !draftKey || !ready || loading || !snapshot) return;
     if (!traySnapshotMatchesSelection(snapshot, selectedAssistantId, selectedThreadId)) return;
     const node = scrollRef.current;
     if (!node || (restoredForRef.current?.node === node && restoredForRef.current.key === draftKey)) return;
@@ -453,9 +499,9 @@ export function MoriTrayChat() {
       scrollHeight: node.scrollHeight,
     });
     restoredForRef.current = { node, key: draftKey };
-  }, [expanded, historyOpen, draftKey, loading, snapshot, selectedAssistantId, selectedThreadId]);
+  }, [expanded, historyOpen, draftKey, ready, loading, snapshot, selectedAssistantId, selectedThreadId]);
 
-  // Resolve the remembered assistant/thread once the tray state arrives.
+  // Resolve only the remembered assistant once the tray state arrives.
   // selectedAssistantId starts undefined, so this runs before any snapshot
   // request; later trayState refreshes are no-ops for the current assistant.
   useEffect(() => {
@@ -464,24 +510,21 @@ export function MoriTrayChat() {
     const nextId = selectTrayAssistant(trayState.assistants, rememberedId);
     if (!nextId) {
       if (selectedAssistantId !== undefined) {
-        setSelectedAssistantId(undefined);
-        setSelectedThreadId(undefined);
+        updateSelection(undefined,undefined);
         setSnapshot(undefined);
         setLoading(false);
       }
       return;
     }
     if (nextId === selectedAssistantId) return;
-    setSelectedAssistantId(nextId);
+    updateSelection(nextId,undefined);
     writeTraySelectedAssistant(storage(), nextId);
-    setSelectedThreadId(readTrayLastThread(storage(), nextId));
     setOlderMessages([]);
     setAnswer("");
-  }, [trayState, selectedAssistantId]);
+  }, [trayState, selectedAssistantId,updateSelection]);
 
   useEffect(() => {
     if (!selectedAssistantId) return;
-    setSnapshot(undefined);
     setOlderMessages([]);
     setOlderCursor(undefined);
     setOlderHasMore(false);
@@ -491,7 +534,7 @@ export function MoriTrayChat() {
     restoredForRef.current = undefined;
     followEndRef.current = !scrollPositionsRef.current.has(trayDraftKey(selectedAssistantId, selectedThreadId));
     void refreshSnapshot({ resetOlder: true });
-  }, [selectedAssistantId, selectedThreadId, refreshSnapshot]);
+  }, [selectedAssistantId, selectedThreadId, selectionEpoch, refreshSnapshot]);
 
   useEffect(() => {
     void refreshTrayState();
@@ -522,6 +565,10 @@ export function MoriTrayChat() {
       if (document.visibilityState === "visible") {
         void refreshTrayState();
         void refreshSnapshot();
+      }else {
+        setHistoryOpen(false);
+        setSelectedThreadId(undefined);
+        setHistoryQuery("");
       }
     };
     window.addEventListener("focus", onFocus);
@@ -547,11 +594,11 @@ export function MoriTrayChat() {
     if (!followEndRef.current) return;
     const node = scrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [visibleMessages, snapshot?.status, loading]);
+  }, [visibleMessages, snapshot?.status, loading, groupSignature, groupAfter]);
 
   const maybeMarkRead = useCallback(() => {
     const { assistantId, threadId } = selectionRef.current;
-    if (!assistantId || historyOpen || lightboxImage || document.querySelector(".markdown-lightbox")) return;
+    if (!ready || !assistantId || historyOpen || lightboxImage || document.querySelector(".markdown-lightbox")) return;
     // Compact never clears unread; expanded requires the animation to have
     // settled at the expanded size, with focus and the list at the bottom.
     if (!expandedRef.current || !observedExpanded || !expandedSettled) return;
@@ -560,7 +607,7 @@ export function MoriTrayChat() {
         restoredForRef.current?.key !== trayDraftKey(assistantId, threadId)) return;
     if (document.visibilityState !== "visible") return;
     if (!traySnapshotMatchesSelection(snapshot, assistantId, threadId)) return;
-    const targetThreadId = traySendTargetId(threadId, snapshot);
+    const targetThreadId = trayViewTargetId(threadId, snapshot);
     if (!targetThreadId || snapshot?.currentThreadId !== targetThreadId) return;
     const node = scrollRef.current;
     if (!node) return;
@@ -592,6 +639,7 @@ export function MoriTrayChat() {
       });
   }, [
     snapshot,
+    ready,
     visibleMessages,
     refreshTrayState,
     historyOpen,
@@ -672,30 +720,30 @@ export function MoriTrayChat() {
 
   const addImages = useCallback(
     async (files: File[]) => {
-      if (!selectedAssistantId || sending) return;
+      if (!ready || trulyDisabled || !selectedAssistantId || sending || selectionRef.current.epoch!==selectionEpoch) return;
       // Attaching an image needs the expanded composer (thumbnails + text).
       if (!expandedRef.current) requestExpand();
       const current = draftImages[draftKey] ?? [];
       const next = [...current];
       for (const file of files) {
         if (next.length >= COMPOSER_MAX_IMAGES) {
-          setSnapshotError(t("tooManyImages"));
+          if(selectionRef.current.epoch===selectionEpoch)setSnapshotError(t("tooManyImages"));
           break;
         }
         if (!file.type.startsWith("image/")) continue;
         const image = await readImageFileAsAttachment(file);
         if (!image) {
-          setSnapshotError(file.size > 5 * 1024 * 1024 ? t("imageTooLarge") : t("imageUnsupported"));
+          if(selectionRef.current.epoch===selectionEpoch)setSnapshotError(file.size > 5 * 1024 * 1024 ? t("imageTooLarge") : t("imageUnsupported"));
           continue;
         }
         next.push(image);
       }
       if (next.length !== current.length) {
         setDraftImages((state) => ({ ...state, [draftKey]: next }));
-        setSnapshotError("");
+        if(selectionRef.current.epoch===selectionEpoch)setSnapshotError("");
       }
     },
-    [selectedAssistantId, sending, draftKey, draftImages, t, requestExpand],
+    [ready,trulyDisabled,selectionEpoch,selectedAssistantId, sending, draftKey, draftImages, t, requestExpand],
   );
 
   const removeImage = useCallback(
@@ -711,10 +759,10 @@ export function MoriTrayChat() {
   );
 
   const send = useCallback(async () => {
-    if (!selectedAssistantId || sending || !draftKey) return;
+    if (!selectedAssistantId || sending || !draftKey || readOnlyHistory || !ready || selectionRef.current.epoch!==selectionEpoch) return;
     if (!traySnapshotMatchesSelection(snapshot, selectedAssistantId, selectedThreadId)) return;
     const assistantId = selectedAssistantId;
-    const targetThreadId = traySendTargetId(selectedThreadId, snapshot);
+    const targetThreadId = snapshot?.primaryDesktopThreadId??snapshot?.currentThreadId;
     const text = draft;
     const currentImages = draftImages[draftKey] ?? [];
     if ((!text.trim() && currentImages.length === 0) || !snapshot?.settings.enabled) return;
@@ -753,18 +801,18 @@ export function MoriTrayChat() {
         }
       }
       if (
+        selectionRef.current.epoch!==selectionEpoch||
         selectionRef.current.assistantId !== assistantId ||
         selectionRef.current.threadId !== selectedThreadId
       )
         return;
-      writeTrayLastThread(storage(), assistantId, result.threadId);
-      setSelectedThreadId(result.threadId);
       followEndRef.current = true;
       scrollPositionsRef.current.delete(draftKey);
-      if (selectedThreadId === result.threadId) await refreshSnapshot();
+      await refreshSnapshot();
       textareaRef.current?.focus();
     } catch (error) {
       if (
+        selectionRef.current.epoch===selectionEpoch&&
         selectionRef.current.assistantId === assistantId &&
         selectionRef.current.threadId === selectedThreadId
       ) {
@@ -773,7 +821,7 @@ export function MoriTrayChat() {
     } finally {
       setSending(false);
     }
-  }, [
+  }, [readOnlyHistory,ready,selectionEpoch,
     selectedAssistantId,
     selectedThreadId,
     draftKey,
@@ -785,9 +833,9 @@ export function MoriTrayChat() {
   ]);
 
   const loadOlder = useCallback(async () => {
-    if (!selectedAssistantId || olderLoading || !olderCursor) return;
+    if (!ready || !selectedAssistantId || olderLoading || !olderCursor) return;
     const assistantId = selectedAssistantId;
-    const targetThreadId = traySendTargetId(selectedThreadId, snapshot);
+    const targetThreadId = trayViewTargetId(selectedThreadId, snapshot);
     if (!targetThreadId) return;
     const node = scrollRef.current;
     const height = node?.scrollHeight ?? 0;
@@ -796,6 +844,7 @@ export function MoriTrayChat() {
     try {
       const page = await trayApi().moriTraySnapshot(assistantId, targetThreadId, olderCursor);
       const stillCurrent =
+        selectionRef.current.epoch===selectionEpoch&&
         selectionRef.current.assistantId === assistantId &&
         (selectionRef.current.threadId === undefined || selectionRef.current.threadId === targetThreadId) &&
         page.assistantId === assistantId &&
@@ -809,6 +858,7 @@ export function MoriTrayChat() {
       });
     } catch (error) {
       if (
+        selectionRef.current.epoch===selectionEpoch&&
         selectionRef.current.assistantId === assistantId &&
         selectionRef.current.threadId === selectedThreadId
       ) {
@@ -817,17 +867,17 @@ export function MoriTrayChat() {
     } finally {
       setOlderLoading(false);
     }
-  }, [selectedAssistantId, selectedThreadId, snapshot, olderCursor, olderLoading]);
+  }, [ready,selectedAssistantId, selectedThreadId, selectionEpoch, snapshot, olderCursor, olderLoading]);
 
   const selectAssistant = useCallback(
     (assistantId: string) => {
       if (assistantId === selectedAssistantId) return;
       setHistoryOpen(false);
-      setSelectedAssistantId(assistantId);
+      updateSelection(assistantId,undefined);
       writeTraySelectedAssistant(storage(), assistantId);
-      setSelectedThreadId(readTrayLastThread(storage(), assistantId));
+      setHistoryQuery("");
     },
-    [selectedAssistantId],
+    [selectedAssistantId,updateSelection],
   );
 
   const selectSession = useCallback(
@@ -835,7 +885,6 @@ export function MoriTrayChat() {
       if (!selectedAssistantId) return;
       setHistoryOpen(false);
       setHistoryQuery("");
-      writeTrayLastThread(storage(), selectedAssistantId, threadId);
       setSelectedThreadId(threadId);
       historyTriggerRef.current?.focus();
     },
@@ -846,7 +895,7 @@ export function MoriTrayChat() {
     if (!selectedAssistantId) return;
     const assistantId = selectedAssistantId;
     void trayApi()
-      .moriTrayOpenMain(assistantId, traySendTargetId(selectedThreadId, snapshot))
+      .moriTrayOpenMain(assistantId, selectedThreadId)
       .catch((error) => {
         if (
           selectionRef.current.assistantId === assistantId &&
@@ -863,6 +912,8 @@ export function MoriTrayChat() {
     restoredForRef.current = undefined;
     setExpanded(false);
     setHistoryOpen(false);
+    setSelectedThreadId(undefined);
+    setHistoryQuery("");
     setLightboxImage(undefined);
     dismissMarkdownLightbox();
     wheelGestureRef.current.reset();
@@ -1051,10 +1102,10 @@ export function MoriTrayChat() {
       window.removeEventListener("focus", focusComposer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [snapshot?.settings.enabled]);
+  }, [snapshot?.settings.enabled,ready]);
 
-  const pendingInput = snapshot?.pendingInput;
-  const disabled = !snapshot?.settings.enabled;
+  const pendingInput = !ready||readOnlyHistory?undefined:snapshot?.pendingInput;
+  const disabled = trulyDisabled || !ready;
 
   // Measure the floating composer / pending card and publish their heights
   // as CSS variables so message padding and card placement adapt instead of
@@ -1092,7 +1143,7 @@ export function MoriTrayChat() {
   return (
     <div
       ref={rootRef}
-      className={`mori-tray${glass ? " is-glass" : ""}${expanded ? " is-expanded" : " is-compact"}`}
+      className={`mori-tray${glass ? " is-glass" : ""}${expanded ? " is-expanded" : " is-compact"}${readOnlyHistory ? " is-history" : ""}`}
       role="dialog"
       aria-label={t("title")}
       data-expanded={expanded}
@@ -1126,7 +1177,7 @@ export function MoriTrayChat() {
               >
                 <span className="mori-tray-assistant-avatar">
                   {assistant.kind === "personal" ? (
-                    <MoriAvatar avatar={builtinMascotAvatar(assistant.avatar) ?? petAvatar(assistant.avatar)} size={36} />
+                    <MoriAvatar avatar={assistant.avatar ?? defaultBuiltinMascotForAssistant("personal")} size={36} />
                   ) : (
                     <WorkPortrait name={assistant.name} avatar={assistant.avatar} size={36} defaultToMascot />
                   )}
@@ -1169,7 +1220,7 @@ export function MoriTrayChat() {
             className="mori-tray-icon-button"
             aria-label={t("history")}
             aria-expanded={historyOpen}
-            disabled={!selectedAssistantId}
+            disabled={!ready}
             onClick={() => {
               restoredForRef.current = undefined; // list unmounts behind history
               if (!expanded) requestExpand();
@@ -1182,7 +1233,7 @@ export function MoriTrayChat() {
             type="button"
             className="mori-tray-icon-button"
             aria-label={t("openMain")}
-            disabled={!selectedAssistantId}
+            disabled={!snapshot}
             onClick={openMain}
           >
             <Maximize2 size={16} aria-hidden />
@@ -1193,13 +1244,9 @@ export function MoriTrayChat() {
         </div>
       </header>
 
-      {expanded && activeAssistant && !historyOpen ? (
+      {expanded && activeAssistant && readOnlyHistory && !historyOpen ? (
         <p className="mori-tray-current">
-          <strong>
-            {trayCurrentSessionTitle(snapshot, effectiveThreadId) ??
-              (effectiveThreadId ? activeAssistant.name : t("emptyTitle"))}
-          </strong>
-          {statusText ? <span role="status">{statusText}</span> : null}
+          <strong>{trayCurrentSessionTitle(snapshot,effectiveThreadId)??t("history")}</strong>
         </p>
       ) : null}
 
@@ -1268,6 +1315,12 @@ export function MoriTrayChat() {
                 if (followEndRef.current) maybeMarkRead();
               }}
             >
+              {!ready ? (readOnlyHistory&&(
+                <p className="mori-tray-loading" role={initialError?"alert":"status"}>
+                  {initialError?t("trayLoadFailed"):t("loadingAssistant")}
+                  {initialError?<button type="button" onClick={retryInitial}>{t("retry")}</button>:null}
+                </p>
+              )) : <>
               {olderHasMore ? (
                 <button
                   type="button"
@@ -1290,12 +1343,14 @@ export function MoriTrayChat() {
                   <p>{t("emptyHint")}</p>
                 </div>
               ) : null}
-              {snapshot && visibleMessages.length === 0 && !loading ? (
+              {snapshot && visibleMessages.length === 0&&!hasGroup && !loading ? (
                 <div className="mori-tray-empty">
                   <h2>{t("emptyTitle")}</h2>
                   <p>{t("emptyHint")}</p>
                 </div>
               ) : null}
+              {!groupAfter&&groupSection}
+              {hasGroup&&visibleMessages.length>0?<div className="work-group-feed-desktop-divider">{moriOperatorUiText("你与助理的桌面对话")}</div>:null}
               <ActivityFeedLayoutContext.Provider value={handleFeedLayoutChange}>
                 <PromptImageContext.Provider
                   value={effectiveThreadId ? `thread:${effectiveThreadId}` : undefined}
@@ -1310,24 +1365,26 @@ export function MoriTrayChat() {
                   ))}
                 </PromptImageContext.Provider>
               </ActivityFeedLayoutContext.Provider>
+              {groupAfter&&groupSection}
               {snapshot?.status === "running" || snapshot?.status === "waiting" ? (
-                <p className="mori-tray-typing" role="status">
+                <p className="mori-tray-typing" role="status" aria-label={statusText}>
                   <span className="mori-tray-typing-dot" />
                   <span className="mori-tray-typing-dot" />
                   <span className="mori-tray-typing-dot" />
                 </p>
               ) : null}
-              {trayError || snapshotError || snapshot?.error ? (
+              {trayError || snapshotError || snapshot?.error || groupFeed.error ? (
                 <p className="mori-tray-error" role="alert">
-                  {trayError || snapshotError || snapshot?.error}
+                  <UserFacingErrorText error={trayError || snapshotError || snapshot?.error || groupFeed.error} />
                 </p>
               ) : null}
+              </>}
             </section>
           ) : null}
 
-          {!expanded && (trayError || snapshotError || snapshot?.error) ? (
+          {!expanded && ready && (trayError || snapshotError || snapshot?.error) ? (
             <p className="mori-tray-compact-error" role="alert">
-              {trayError || snapshotError || snapshot?.error}
+              <UserFacingErrorText error={trayError || snapshotError || snapshot?.error} />
             </p>
           ) : null}
 
@@ -1473,6 +1530,22 @@ export function MoriTrayChat() {
           ) : null}
 
           <footer ref={composerRef} className="mori-tray-composer">
+            {readOnlyHistory ? (
+              <div className="mori-tray-history-notice" role="status">
+                <span>{i18n.t("moriSidebar.readOnlyHistory")}</span>
+                <button type="button" className="mori-tray-history-return"
+                  onClick={()=>{setSelectedThreadId(undefined);setHistoryOpen(false);setHistoryQuery("");}}>
+                  {i18n.t("moriSidebar.returnToAssistant")}
+                </button>
+              </div>
+            ) : <>
+            {!ready ? (
+              <div className="mori-tray-input-row mori-tray-input-state" role={initialError?"alert":"status"}>
+                {!noAvailableAssistants&&!initialError?<LoaderCircle size={16} className="spinning" aria-hidden />:null}
+                <span>{initialError?t("trayLoadFailed"):noAvailableAssistants?t("noAssistants"):t("loadingAssistant")}</span>
+                {initialError?<button type="button" onClick={retryInitial}>{t("retry")}</button>:null}
+              </div>
+            ) : <>
             {images.length > 0 ? (
               <div className="mori-tray-attachments">
                 {images.map((image) => (
@@ -1485,7 +1558,7 @@ export function MoriTrayChat() {
                 ))}
               </div>
             ) : null}
-            {disabled ? (
+            {unavailable ? (
               <p className="mori-tray-disabled" role="status">
                 {t("assistantDisabled")} · {t("assistantDisabledHint")}
               </p>
@@ -1552,6 +1625,8 @@ export function MoriTrayChat() {
                 if (files.length) void addImages(files);
               }}
             />
+            </>}
+            </>}
           </footer>
         </>
       )}

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Check, Copy, KeyRound, Lock, Pencil, Plus, Server, Trash2, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -331,7 +332,7 @@ function SshBookmarkEditorDialog({
               />
             </label>
 
-            {formError ? <p className="ssh-bookmarks-form-error">{formError}</p> : null}
+            {formError ? <p className="ssh-bookmarks-form-error"><UserFacingErrorText error={formError} /></p> : null}
           </div>
 
           <footer className="settings-modal-footer ssh-bookmarks-dialog-footer">
@@ -556,7 +557,7 @@ export function SshBookmarksPanel({
         <p className="ssh-bookmarks-subtitle">{selection?.description ?? t("app.sshBookmarks.subtitle")}</p>
       </header>
 
-      {panelError ? <p className="ssh-bookmarks-panel-error">{panelError}</p> : null}
+      {panelError ? <p className="ssh-bookmarks-panel-error"><UserFacingErrorText error={panelError} /></p> : null}
 
       <div className="ssh-bookmarks-list" role="list">
         {bookmarks.length === 0 ? (

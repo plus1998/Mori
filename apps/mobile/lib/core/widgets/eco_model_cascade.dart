@@ -36,6 +36,9 @@ enum EcoModelCascadeLayout {
 
   /// Left provider column + right model list (settings, composer).
   split,
+
+  /// Single-column, inset model groups for narrow composer sheets.
+  grouped,
 }
 
 class _ModelCascadeGroup {
@@ -67,17 +70,18 @@ List<_ModelCascadeGroup> _groupModelCascadeEntries(
   }
   final visible = <_ModelCascadeGroup>[];
   for (final group in groups) {
-    final providerMatches = group.providerName
-            .toLowerCase()
-            .contains(needle) ||
+    final providerMatches =
+        group.providerName.toLowerCase().contains(needle) ||
         group.providerKey.toLowerCase().contains(needle);
     final matched = providerMatches
         ? group.entries
         : group.entries
-            .where((entry) =>
-                entry.title.toLowerCase().contains(needle) ||
-                entry.modelId.toLowerCase().contains(needle))
-            .toList();
+              .where(
+                (entry) =>
+                    entry.title.toLowerCase().contains(needle) ||
+                    entry.modelId.toLowerCase().contains(needle),
+              )
+              .toList();
     if (matched.isNotEmpty) {
       visible.add(
         _ModelCascadeGroup(group.providerKey, group.providerName, matched),
@@ -114,6 +118,9 @@ class EcoModelCascadeList extends StatefulWidget {
     this.layout = EcoModelCascadeLayout.accordion,
     this.height,
     this.flexibleBody = false,
+    this.groupedHeader = const [],
+    this.groupedFooter,
+    this.groupedEmptyState,
   });
 
   final List<ModelCascadeEntry> options;
@@ -123,6 +130,12 @@ class EcoModelCascadeList extends StatefulWidget {
   final bool showSearch;
   final List<Widget>? leading;
   final EcoModelCascadeLayout layout;
+
+  /// Composer-only chrome, kept in the same vertical scroll as its catalogue
+  /// so a short keyboard-adjusted sheet never overflows.
+  final List<Widget> groupedHeader;
+  final Widget? groupedFooter;
+  final Widget? groupedEmptyState;
 
   /// Fixed height for the scrollable catalogue body (required for [split] in overlays).
   final double? height;
@@ -208,9 +221,9 @@ class _EcoModelCascadeListState extends State<EcoModelCascadeList> {
       child: TextField(
         controller: _searchController,
         textInputAction: TextInputAction.search,
-        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-          letterSpacing: -0.15,
-        ),
+        style: Theme.of(
+          context,
+        ).textTheme.bodyMedium?.copyWith(letterSpacing: -0.15),
         decoration: InputDecoration(
           isDense: true,
           filled: true,
@@ -225,8 +238,10 @@ class _EcoModelCascadeListState extends State<EcoModelCascadeList> {
             vertical: 10,
           ),
           prefixIcon: Icon(EcoIcons.search, size: 17, color: eco.textMuted),
-          prefixIconConstraints:
-              const BoxConstraints(minWidth: 40, minHeight: 36),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 40,
+            minHeight: 36,
+          ),
           suffixIcon: _searchController.text.isEmpty
               ? null
               : IconButton(
@@ -259,10 +274,9 @@ class _EcoModelCascadeListState extends State<EcoModelCascadeList> {
       child: Text(
         text,
         textAlign: TextAlign.center,
-        style: Theme.of(context)
-            .textTheme
-            .bodyMedium
-            ?.copyWith(color: eco.textMuted),
+        style: Theme.of(
+          context,
+        ).textTheme.bodyMedium?.copyWith(color: eco.textMuted),
       ),
     );
   }
@@ -276,16 +290,23 @@ class _EcoModelCascadeListState extends State<EcoModelCascadeList> {
 
     if (_activeProviderKey == null ||
         !groups.any((group) => group.providerKey == _activeProviderKey)) {
-      _activeProviderKey = _resolveActiveProviderKey(groups, widget.selectedKey);
+      _activeProviderKey = _resolveActiveProviderKey(
+        groups,
+        widget.selectedKey,
+      );
+    }
+
+    if (widget.layout == EcoModelCascadeLayout.grouped) {
+      return _buildGroupedCatalogue(groups, l10n, eco);
     }
 
     final catalogue = widget.options.isEmpty
         ? _buildStatusText(l10n.modelCascadeEmpty, eco)
         : groups.isEmpty && needle.isNotEmpty
-            ? _buildStatusText(l10n.modelCascadeNoMatch, eco)
-            : widget.layout == EcoModelCascadeLayout.split
-                ? _buildSplitCatalogue(groups, eco)
-                : _buildAccordionCatalogue(groups);
+        ? _buildStatusText(l10n.modelCascadeNoMatch, eco)
+        : widget.layout == EcoModelCascadeLayout.split
+        ? _buildSplitCatalogue(groups, eco)
+        : _buildAccordionCatalogue(groups);
 
     final insetCatalogue = widget.layout == EcoModelCascadeLayout.split;
     final flexible = widget.flexibleBody && widget.height != null;
@@ -325,6 +346,108 @@ class _EcoModelCascadeListState extends State<EcoModelCascadeList> {
     );
   }
 
+  Widget _buildGroupedCatalogue(
+    List<_ModelCascadeGroup> groups,
+    AppLocalizations l10n,
+    EcoColors eco,
+  ) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final footer = widget.groupedFooter;
+        final footerInScroll =
+            footer != null &&
+            (constraints.maxHeight < 270 ||
+                MediaQuery.viewInsetsOf(context).bottom > 0);
+        final items = <Widget>[
+          ...widget.groupedHeader,
+          if (widget.showSearch) _buildSearchField(l10n),
+          const SizedBox(height: 12),
+          if (widget.leading?.isNotEmpty == true)
+            EcoGroupedSurface(child: Column(children: widget.leading!)),
+          if (widget.leading?.isNotEmpty == true) const SizedBox(height: 12),
+          if (groups.isEmpty)
+            widget.groupedEmptyState ??
+                _buildStatusText(
+                  widget.options.isEmpty
+                      ? l10n.modelCascadeEmpty
+                      : l10n.modelCascadeNoMatch,
+                  eco,
+                ),
+          for (final group in groups) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 5),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      group.providerName,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: eco.textSecondary,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${group.entries.length}',
+                    style: Theme.of(
+                      context,
+                    ).textTheme.labelSmall?.copyWith(color: eco.textMuted),
+                  ),
+                ],
+              ),
+            ),
+            EcoGroupedSurface(
+              child: Column(
+                children: [
+                  for (var i = 0; i < group.entries.length; i++) ...[
+                    if (i > 0) const EcoGroupedDivider(soft: true),
+                    Semantics(
+                      button: true,
+                      enabled: widget.enabled,
+                      selected: group.entries[i].key == widget.selectedKey,
+                      child: EcoSheetModelTile(
+                        key: ValueKey('composer-model:${group.entries[i].key}'),
+                        title: group.entries[i].title,
+                        subtitle: group.entries[i].subtitle,
+                        badge: group.entries[i].key == widget.selectedKey
+                            ? null
+                            : group.entries[i].badge,
+                        trailing: group.entries[i].trailing,
+                        selected: group.entries[i].key == widget.selectedKey,
+                        enabled: widget.enabled,
+                        onTap: widget.enabled
+                            ? () =>
+                                  widget.onSelected?.call(group.entries[i].key)
+                            : null,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
+          if (footerInScroll) footer,
+        ];
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: ListView(
+                key: const ValueKey('composer-model-catalogue'),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.only(bottom: 6),
+                children: items,
+              ),
+            ),
+            if (footer != null && !footerInScroll) footer,
+          ],
+        );
+      },
+    );
+  }
+
   Widget _buildAccordionCatalogue(List<_ModelCascadeGroup> groups) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -333,7 +456,8 @@ class _EcoModelCascadeListState extends State<EcoModelCascadeList> {
         for (final group in groups)
           ..._buildAccordionGroup(
             group,
-            expanded: needleExpanded(group) ||
+            expanded:
+                needleExpanded(group) ||
                 _expandedProviderKeys.contains(group.providerKey),
           ),
       ],
@@ -347,9 +471,9 @@ class _EcoModelCascadeListState extends State<EcoModelCascadeList> {
   Widget _buildSplitCatalogue(List<_ModelCascadeGroup> groups, EcoColors eco) {
     final activeKey = _activeProviderKey;
     final activeGroup = groups.cast<_ModelCascadeGroup?>().firstWhere(
-          (group) => group!.providerKey == activeKey,
-          orElse: () => groups.isEmpty ? null : groups.first,
-        );
+      (group) => group!.providerKey == activeKey,
+      orElse: () => groups.isEmpty ? null : groups.first,
+    );
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -382,20 +506,17 @@ class _EcoModelCascadeListState extends State<EcoModelCascadeList> {
                           ? () => _selectProvider(group.providerKey)
                           : null,
                       child: Container(
-                        color: active
-                            ? eco.navActive
-                            : null,
+                        color: active ? eco.navActive : null,
                         padding: const EdgeInsets.fromLTRB(12, 11, 10, 11),
                         child: Text(
                           group.providerName,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelLarge
+                          style: Theme.of(context).textTheme.labelLarge
                               ?.copyWith(
-                                fontWeight:
-                                    active ? FontWeight.w600 : FontWeight.w500,
+                                fontWeight: active
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
                                 color: widget.enabled
                                     ? eco.textPrimary
                                     : eco.textMuted,
@@ -420,10 +541,8 @@ class _EcoModelCascadeListState extends State<EcoModelCascadeList> {
                   : ListView.separated(
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       itemCount: activeGroup.entries.length,
-                      separatorBuilder: (_, _) => EcoGroupedDivider(
-                        indent: 12,
-                        soft: true,
-                      ),
+                      separatorBuilder: (_, _) =>
+                          EcoGroupedDivider(indent: 12, soft: true),
                       itemBuilder: (context, index) {
                         final entry = activeGroup.entries[index];
                         return EcoSheetModelTile(
@@ -478,21 +597,25 @@ class _EcoModelCascadeListState extends State<EcoModelCascadeList> {
     for (var i = 0; i < group.entries.length; i++) {
       final entry = group.entries[i];
       final selected = entry.key == widget.selectedKey;
-      result.add(EcoSheetModelTile(
-        title: entry.title,
-        subtitle: entry.subtitle,
-        badge: entry.badge,
-        trailing: entry.trailing,
-        selected: selected,
-        enabled: widget.enabled,
-        onTap: widget.enabled
-            ? () => widget.onSelected?.call(entry.key)
-            : null,
-      ));
-      result.add(EcoGroupedDivider(
-        indent: 16,
-        soft: i < group.entries.length - 1 || group.entries.length > 1,
-      ));
+      result.add(
+        EcoSheetModelTile(
+          title: entry.title,
+          subtitle: entry.subtitle,
+          badge: entry.badge,
+          trailing: entry.trailing,
+          selected: selected,
+          enabled: widget.enabled,
+          onTap: widget.enabled
+              ? () => widget.onSelected?.call(entry.key)
+              : null,
+        ),
+      );
+      result.add(
+        EcoGroupedDivider(
+          indent: 16,
+          soft: i < group.entries.length - 1 || group.entries.length > 1,
+        ),
+      );
     }
     return result;
   }
@@ -527,7 +650,12 @@ class EcoSheetModelTile extends StatelessWidget {
     return EcoGroupedTile(
       onTap: enabled ? onTap : null,
       highlighted: selected,
-      padding: EdgeInsets.fromLTRB(compact ? 12 : 16, verticalPad, 12, verticalPad),
+      padding: EdgeInsets.fromLTRB(
+        compact ? 12 : 16,
+        verticalPad,
+        12,
+        verticalPad,
+      ),
       minHeight: compact ? 36 : 40,
       child: Row(
         children: [
@@ -545,8 +673,9 @@ class EcoSheetModelTile extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           fontSize: compact ? 14 : null,
-                          fontWeight:
-                              selected ? FontWeight.w600 : FontWeight.w400,
+                          fontWeight: selected
+                              ? FontWeight.w600
+                              : FontWeight.w400,
                           letterSpacing: -0.2,
                           color: enabled ? eco.textPrimary : eco.textMuted,
                         ),
@@ -565,9 +694,8 @@ class EcoSheetModelTile extends StatelessWidget {
                         ),
                         child: Text(
                           badge!,
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: eco.textSecondary,
-                          ),
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(color: eco.textSecondary),
                         ),
                       ),
                     ],
@@ -577,25 +705,17 @@ class EcoSheetModelTile extends StatelessWidget {
                   Text(
                     subtitle!,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context)
-                        .textTheme
-                        .labelSmall
-                        ?.copyWith(color: eco.textMuted),
+                    style: Theme.of(
+                      context,
+                    ).textTheme.labelSmall?.copyWith(color: eco.textMuted),
                   ),
               ],
             ),
           ),
-          if (trailing != null) ...[
-            const SizedBox(width: 8),
-            trailing!,
-          ],
+          if (trailing != null) ...[const SizedBox(width: 8), trailing!],
           if (selected) ...[
             const SizedBox(width: 8),
-            Icon(
-              EcoIcons.check,
-              size: compact ? 18 : 20,
-              color: eco.accent,
-            ),
+            Icon(EcoIcons.check, size: compact ? 18 : 20, color: eco.accent),
           ],
         ],
       ),

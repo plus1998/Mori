@@ -4460,4 +4460,112 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get updateErrorGeneric => '更新失败，请稍后重试。';
+
+  @override
+  String get quotaPoolTitle => '额度池';
+
+  @override
+  String get quotaPoolDescription => '推荐来自额度池，切换由你决定。';
+
+  @override
+  String get quotaPoolOutsideTitle => '未加入额度池';
+
+  @override
+  String get quotaPoolEmptyMembers => '暂无池内账号，可从下方加入。';
+
+  @override
+  String quotaPoolMemberCount(String count) {
+    return '池内 $count 个账号';
+  }
+
+  @override
+  String get quotaPoolNoAccounts => '暂无订阅账号，请先在桌面端添加。';
+
+  @override
+  String get quotaPoolReadFailed => '无法读取额度池，请检查桌面端连接后重试。';
+
+  @override
+  String get quotaPoolActionFailed => '暂时无法确认此次更改，请先核对最新账号状态再重试。';
+
+  @override
+  String get quotaPoolSelectionChanged => '账号或会话已变化，请重新核对推荐。';
+
+  @override
+  String get quotaPoolCurrent => '当前账号';
+
+  @override
+  String get quotaPoolRecommended => '推荐';
+
+  @override
+  String get quotaPoolIneligible => '不可用';
+
+  @override
+  String get quotaPoolCachedUnknown => '缓存额度，当前是否可用尚未确认。';
+
+  @override
+  String get quotaPoolQuotaBlocked => '额度不可用或已耗尽。';
+
+  @override
+  String get quotaPoolAdd => '加入额度池';
+
+  @override
+  String get quotaPoolRemove => '移出额度池';
+
+  @override
+  String get quotaPoolUseAccount => '使用此账号';
+
+  @override
+  String get quotaPoolWeekly => '每周';
+
+  @override
+  String get quotaPoolFiveHour => '5 小时';
+
+  @override
+  String get quotaPoolMonthly => '每月';
+
+  @override
+  String get quotaPoolOtherWindow => '其他额度';
+
+  @override
+  String quotaPoolWindowMinutes(String minutes) {
+    return '$minutes 分钟窗口';
+  }
+
+  @override
+  String quotaPoolRemainingCount(String count) {
+    return '剩余 $count';
+  }
+
+  @override
+  String get quotaPoolWindowUnknown => '未知';
+
+  @override
+  String quotaPoolSuggested(String name) {
+    return '推荐账号：$name';
+  }
+
+  @override
+  String quotaPoolSuggestedSwitch(String current, String target) {
+    return '额度池建议从 $current 切换到 $target。';
+  }
+
+  @override
+  String get quotaPoolBlockAssistant => '助理会话暂不支持切换账号，仍可管理额度池。';
+
+  @override
+  String get quotaPoolBlockBusy => '请等待当前会话结束后再切换。';
+
+  @override
+  String get quotaPoolBlockCodexApi => '当前 Codex 会话使用非登录路由，无法切换账号。';
+
+  @override
+  String get quotaPoolBlockAntigravity => '当前 Antigravity 会话暂不支持切换账号。';
+
+  @override
+  String quotaPoolBlockOtherHarness(String harness) {
+    return '当前会话使用 $harness，可管理此额度池但不能切换。';
+  }
+
+  @override
+  String get quotaPoolBlockUnavailable => '当前状态无法切换账号。';
 }

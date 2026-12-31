@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Check, ChevronDown, LoaderCircle } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -124,7 +126,7 @@ function ComposerHarnessTopbar({
               ? t("composer.harness.prepareAntigravityModel")
               : detail === PREPARED_HARNESS_ERROR.grokNotReady
                 ? t("composer.harness.prepareGrokAccount")
-                : detail;
+                : formatUserFacingError(cause, { translate: t });
       setError(`${t("composer.harness.switchFailed", { harness: choice.label })}${hint ? ` ${hint}` : ""}`);
     } finally {
       request.current = false;
@@ -213,7 +215,7 @@ function ComposerHarnessTopbar({
       </div>
       {error && (
         <p className="composer-harness-error" role="alert">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       )}
     </div>

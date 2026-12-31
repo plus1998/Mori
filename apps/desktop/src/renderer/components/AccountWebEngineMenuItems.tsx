@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "../user-facing-error";
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import { useState } from "react";
 import { ArrowLeftRight, Globe2, Settings2, Shield } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -50,7 +52,7 @@ export function AccountWebEngineMenuItems({
   if (allowBuiltin && !sessionEngine && !loaded) {
     return (
       <button type="button" role="menuitem" className="codex-account-status-item" disabled={!loadError}
-        title={loadError} onClick={event => {
+        title={loadError ? formatUserFacingError(loadError) : undefined} onClick={event => {
           event.stopPropagation();
           void refreshCloakBrowserState();
         }}>
@@ -85,7 +87,7 @@ export function AccountWebEngineMenuItems({
             ? (zh ? "请先配置 CloakBrowser，完成后再切换。" : "Set up CloakBrowser before switching.")
             : (zh ? "切换会清空此账号原浏览器的会话，需要重新登录。" : "Switching clears this account’s previous browser session. Sign in again afterwards.")}
         </div>
-        {error && <div className="account-web-engine-notice" role="alert">{error}</div>}
+        {error && <div className="account-web-engine-notice" role="alert"><UserFacingErrorText error={error} /></div>}
         <button type="button" role="menuitem" className="codex-account-status-item is-primary" disabled={busy}
           onClick={event => {
             if (setup) return onConfigureCloak(false);

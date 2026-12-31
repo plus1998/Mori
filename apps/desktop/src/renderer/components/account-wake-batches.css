@@ -15,8 +15,7 @@
   flex-direction: column;
 }
 .account-wake-dialog::backdrop {
-  background: #0006;
-  backdrop-filter: blur(4px);
+  background: var(--bg-overlay);
 }
 .account-wake-dialog button,
 .account-wake-dialog input,

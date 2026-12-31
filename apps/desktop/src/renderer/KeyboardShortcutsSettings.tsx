@@ -1,4 +1,7 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useTranslation } from "react-i18next";
+import { shortcutDisplayText } from "../shared/keyboard-shortcuts-i18n";
+import { localizedShortcutError } from "./keyboard-shortcuts";
 import { Keyboard, Pencil, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -14,7 +17,8 @@ import { saveKeyboardShortcuts, useKeyboardShortcuts } from "./keyboard-shortcut
 import "./keyboard-shortcuts.css";
 
 export function KeyboardShortcutsSettings() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const display=(definition:ShortcutDefinition)=>shortcutDisplayText(definition.id,i18n.language);
   const { bindings, conflicts, loaded, error: loadError } = useKeyboardShortcuts();
   const platform = window.eco?.platform ?? "darwin";
   const [query, setQuery] = useState("");
@@ -29,7 +33,7 @@ export function KeyboardShortcutsSettings() {
   const definitions = SHORTCUT_DEFINITIONS.filter(
     (d) =>
       (!d.platforms || d.platforms.includes(platform)) &&
-      `${d.label} ${d.description} ${(bindings[d.id] ?? []).map((k) => formatAccelerator(k, platform)).join(" ")}`
+      `${display(d).label} ${display(d).description} ${d.label} ${d.description} ${(bindings[d.id] ?? []).map((k) => formatAccelerator(k, platform)).join(" ")}`
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
@@ -61,7 +65,7 @@ export function KeyboardShortcutsSettings() {
           }
         })
         .catch((e) => {
-          if (active) setEditError(e instanceof Error ? e.message : String(e));
+          if (active) setEditError(localizedShortcutError(e));
         });
     } else {
       dialog.current?.focus();
@@ -107,7 +111,7 @@ export function KeyboardShortcutsSettings() {
           setEditError("");
         }
       } catch (e) {
-        setEditError(e instanceof Error ? e.message : String(e));
+        setEditError(localizedShortcutError(e));
       }
     };
     // The input owns every keystroke while recording; other chat shortcuts cannot run.
@@ -135,7 +139,7 @@ export function KeyboardShortcutsSettings() {
       await saveKeyboardShortcuts(next);
       return true;
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(localizedShortcutError(e));
       return false;
     } finally {
       setBusy(false);
@@ -149,7 +153,7 @@ export function KeyboardShortcutsSettings() {
     try {
       validateShortcutBindings(next, platform);
     } catch (e) {
-      setEditError(e instanceof Error ? e.message : String(e));
+      setEditError(localizedShortcutError(e));
       return;
     }
     setBusy(true);
@@ -161,7 +165,7 @@ export function KeyboardShortcutsSettings() {
       }
       setEditing(undefined);
     } catch (e) {
-      setEditError(e instanceof Error ? e.message : String(e));
+      setEditError(localizedShortcutError(e));
     } finally {
       setBusy(false);
     }
@@ -195,7 +199,7 @@ export function KeyboardShortcutsSettings() {
       </p>
       {error || loadError ? (
         <p role="alert" className="keyboard-error">
-          {error || loadError}
+          <UserFacingErrorText error={error || (loadError ? t("moriUi.keyboardShortcutsSettings.loadFailed",{detail:localizedShortcutError(loadError)}) : "")} />
         </p>
       ) : !loaded ? (
         <p role="status" className="keyboard-settings-note">
@@ -213,10 +217,10 @@ export function KeyboardShortcutsSettings() {
                   <div className="keyboard-row" key={definition.id}>
                     <div className="keyboard-row-copy">
                       <strong>
-                        {definition.label}
+                        {display(definition).label}
                         {definition.scope === "global" ? <span>{t("moriUi.keyboardShortcutsSettings.global")}</span> : null}
                       </strong>
-                      <small>{definition.description}</small>
+                      <small>{display(definition).description}</small>
                     </div>
                     <div className="keyboard-row-bindings">
                       {keys.length ? (
@@ -225,7 +229,7 @@ export function KeyboardShortcutsSettings() {
                             <button
                               type="button"
                               className="keyboard-edit"
-                              aria-label={`修改${definition.label}快捷键 ${formatAccelerator(key, platform)}`}
+                              aria-label={t("moriUi.keyboardShortcutsSettings.editShortcut",{label:display(definition).label,key:formatAccelerator(key,platform)})}
                               disabled={busy || !loaded}
                               onClick={() => {
                                 setEditError("");
@@ -239,7 +243,7 @@ export function KeyboardShortcutsSettings() {
                               type="button"
                               className="keyboard-icon"
                               title={t("moriUi.keyboardShortcutsSettings.clear")}
-                              aria-label={`清除${definition.label}快捷键 ${formatAccelerator(key, platform)}`}
+                              aria-label={t("moriUi.keyboardShortcutsSettings.clearShortcut",{label:display(definition).label,key:formatAccelerator(key,platform)})}
                               disabled={busy || !loaded}
                               onClick={() =>
                                 void persist({ ...bindings, [definition.id]: keys.filter((_, i) => i !== index) })
@@ -255,7 +259,7 @@ export function KeyboardShortcutsSettings() {
                           className={`keyboard-edit is-unassigned${conflicts?.[definition.id] ? " is-conflict" : ""}`}
                           title={conflicts?.[definition.id] ? t("moriUi.keyboardShortcutsSettings.conflictHint") : undefined}
                           disabled={busy || !loaded}
-                          aria-label={`设置${definition.label}快捷键`}
+                          aria-label={t("moriUi.keyboardShortcutsSettings.assignShortcut",{label:display(definition).label})}
                           onClick={() => {
                             setEditError("");
                             setEditing({ definition, index: 0, value: "" });
@@ -269,7 +273,7 @@ export function KeyboardShortcutsSettings() {
                     <button
                       type="button"
                       className="keyboard-icon keyboard-add"
-                      aria-label={`添加${definition.label}快捷键`}
+                      aria-label={t("moriUi.keyboardShortcutsSettings.addShortcut",{label:display(definition).label})}
                       title={t("moriUi.keyboardShortcutsSettings.add")}
                       disabled={busy || !loaded || keys.length >= (definition.scope === "global" ? 1 : 4)}
                       onClick={() => {
@@ -322,7 +326,7 @@ export function KeyboardShortcutsSettings() {
                   <X size={17} />
                 </button>
                 <Keyboard size={24} className="keyboard-modal-symbol" />
-                <h3 id="keyboard-modal-title">{editing ? editing.definition.label : "重置所有快捷键？"}</h3>
+                <h3 id="keyboard-modal-title">{editing ? display(editing.definition).label : t("moriUi.keyboardShortcutsSettings.resetTitle")}</h3>
                 {editing ? (
                   <>
                     <p>{t("moriUi.keyboardShortcutsSettings.recordHint")}</p>
@@ -330,14 +334,14 @@ export function KeyboardShortcutsSettings() {
                       {editing.value ? (
                         <kbd>{formatAccelerator(editing.value, platform)}</kbd>
                       ) : ready ? (
-                        "等待按键…"
+                        t("moriUi.keyboardShortcutsSettings.waitingKey")
                       ) : (
-                        "正在准备…"
+                        t("moriUi.keyboardShortcutsSettings.preparing")
                       )}
                     </div>
                     {editError ? (
                       <p role="alert" className="keyboard-error">
-                        {editError}
+                        <UserFacingErrorText error={editError} />
                       </p>
                     ) : null}
                   </>
@@ -367,7 +371,7 @@ export function KeyboardShortcutsSettings() {
                           })
                     }
                   >
-                    {busy ? "保存中…" : editing ? "保存快捷键" : "重置"}
+                    {busy ? t("moriUi.keyboardShortcutsSettings.saving") : editing ? t("moriUi.keyboardShortcutsSettings.saveShortcut") : t("moriUi.keyboardShortcutsSettings.reset")}
                   </button>
                 </div>
               </div>

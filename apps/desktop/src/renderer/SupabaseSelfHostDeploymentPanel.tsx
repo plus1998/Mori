@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ArrowRight, Bot, Loader2, Server, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -153,7 +154,7 @@ function SelfHostBookmarkPicker({
           )}
           {error ? (
             <div className="cs-selfhost-error" role="alert">
-              <p>{error}</p>
+              <p><UserFacingErrorText error={error} /></p>
               {!bookmarks.length && !preparing ? (
                 <button className="cs-text-action" type="button" onClick={() => void load()}>
                   {t("settings.center.selfHost.retry")}

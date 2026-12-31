@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -78,7 +79,7 @@ export function GrokQuotaPopoverBody({
           />
         ))}
         {error ? (
-          <p className="codex-quota-reminder-error" role="alert">{error}</p>
+          <p className="codex-quota-reminder-error" role="alert"><UserFacingErrorText error={error} /></p>
         ) : !quota?.buckets.length ? (
           <p>{emptyStatus}</p>
         ) : null}

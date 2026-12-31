@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useTranslation } from "react-i18next";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
@@ -13,8 +14,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  OWNER_PRINCIPAL_ID,
   MEMORY_TYPES,
   MEMORY_VISIBILITY_SCOPES,
   type EmbeddingModelOption,
@@ -33,7 +35,7 @@ import {
 import { Switch } from "./components/Switch";
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -67,11 +69,13 @@ export function MoriOperatorMemoryTab({
   assistantKind,
   snapshot,
   onReload,
+  onModalStateChange,
 }: {
   assistantId?: string | undefined;
   assistantKind?: "personal" | "work" | undefined;
   snapshot: OperatorSnapshot;
   onReload: () => Promise<void>;
+  onModalStateChange?: ((state: { dirty: boolean; saving: boolean }) => void) | undefined;
 }) {
   const { t } = useTranslation();
   const isPersonal = assistantKind === "personal" || assistantId === "personal";
@@ -106,6 +110,12 @@ export function MoriOperatorMemoryTab({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const modalDirty = editorOpen;
+  const modalSaving = saving || !!pinningId || !!deletingId || !!resolvingProposalId;
+  useEffect(() => {
+    onModalStateChange?.({ dirty: modalDirty, saving: modalSaving });
+  }, [modalDirty, modalSaving, onModalStateChange]);
+
 
   const projectNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -225,7 +235,7 @@ export function MoriOperatorMemoryTab({
     setPinned(picked.some((m) => m.pinned));
     setImportance(Math.max(...picked.map((m) => m.importance)));
     setError("");
-    setNotice(`已载入 ${picked.length} 条记忆，精炼正文后点击「合并保存」。`);
+    setNotice(moriOperatorUiText("已载入 {{v0}} 条记忆，精炼正文后点击「合并保存」。", {v0: picked.length}));
     setEditorOpen(true);
   };
 
@@ -252,7 +262,7 @@ export function MoriOperatorMemoryTab({
           importance,
         }, assistantId);
         setNotice(
-          `已将 ${mergeSourceIds.length} 条记忆合并为 1 条（移除 ${res.removedIds.length} 条重复记忆）。`,
+          moriOperatorUiText("已将 {{v0}} 条记忆合并为 1 条（移除 {{v1}} 条重复记忆）。", {v0: mergeSourceIds.length, v1: res.removedIds.length}),
         );
         setSelectedIds([]);
         setMergeMode(false);
@@ -267,7 +277,7 @@ export function MoriOperatorMemoryTab({
           pinned,
           importance,
         }, assistantId);
-        setNotice(editingId ? "记忆已更新。" : "记忆已保存。");
+        setNotice(editingId ? moriOperatorUiText("记忆已更新。") : moriOperatorUiText("记忆已保存。"));
       }
       closeEditor();
       setSearchResults(null);
@@ -300,7 +310,7 @@ export function MoriOperatorMemoryTab({
       setSearchResults((prev) =>
         prev ? prev.map((item) => (item.id === mem.id ? { ...item, pinned: !mem.pinned } : item)) : null,
       );
-      setNotice(!mem.pinned ? `已置顶「${mem.title}」。` : `已取消置顶「${mem.title}」。`);
+      setNotice(!mem.pinned ? moriOperatorUiText("已置顶「{{v0}}」。", {v0: mem.title}) : moriOperatorUiText("已取消置顶「{{v0}}」。", {v0: mem.title}));
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -318,7 +328,7 @@ export function MoriOperatorMemoryTab({
       if (editingId === id) closeEditor();
       setSelectedIds((prev) => prev.filter((item) => item !== id));
       setSearchResults((prev) => (prev ? prev.filter((item) => item.id !== id) : null));
-      setNotice("已删除记忆条目。");
+      setNotice(moriOperatorUiText("已删除记忆条目。"));
       await onReload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -335,8 +345,8 @@ export function MoriOperatorMemoryTab({
       const res = await desktopApi().moriOperatorResolveMemoryProposal({ proposalId, action }, assistantId);
       setNotice(
         action === "approve"
-          ? `已同意并写入记忆库：${res.savedMemory?.title ?? res.proposal.title}`
-          : `已忽略记忆提议「${res.proposal.title}」。`,
+          ? moriOperatorUiText("已同意并写入记忆库：{{v0}}", {v0: res.savedMemory?.title ?? res.proposal.title})
+          : moriOperatorUiText("已忽略记忆提议「{{v0}}」。", {v0: res.proposal.title}),
       );
       await onReload();
     } catch (err) {
@@ -381,13 +391,13 @@ export function MoriOperatorMemoryTab({
         <div className="mori-mem-title-group">
           <div className="mori-mem-title-row">
             <Brain size={15} />
-            <span>{isPersonal ? "个人记忆库" : "工作记忆库"}</span>
+            <span>{isPersonal ? moriOperatorUiText("个人记忆库") : moriOperatorUiText("工作记忆库")}</span>
             <span className="mori-mem-count">{moriOperatorUiText("· 共")} {snapshot.memories.length} {moriOperatorUiText("条")}</span>
           </div>
           <span className="mori-mem-desc">
             {isPersonal
-              ? "助理会判断哪些内容值得记住，你也可以手动管理。"
-              : "当前工作伙伴的长期记忆，按可见范围隔离不同成员与群聊的检索边界。"}
+              ? moriOperatorUiText("助理会判断哪些内容值得记住，你也可以手动管理。")
+              : moriOperatorUiText("当前工作伙伴的长期记忆，按可见范围隔离不同成员与群聊的检索边界。")}
           </span>
         </div>
         <div className="mori-mem-header-actions">
@@ -398,7 +408,7 @@ export function MoriOperatorMemoryTab({
               onClick={toggleMergeMode}
             >
               <GitMerge size={13} />
-              <span>{mergeMode ? "退出合并" : "合并重复"}</span>
+              <span>{mergeMode ? moriOperatorUiText("退出合并") : moriOperatorUiText("合并重复")}</span>
             </SettingsButton>
           ) : null}
           <SettingsButton
@@ -424,8 +434,8 @@ export function MoriOperatorMemoryTab({
             <ShieldAlert size={14} color="#d97706" />
             <span>
               {isPersonal
-                ? `待确认的记忆提议（${pendingProposals.length}）`
-                : `待主人审批的记忆提议（${pendingProposals.length}）`}
+                ? moriOperatorUiText("待确认的记忆提议（{{v0}}）", {v0: pendingProposals.length})
+                : moriOperatorUiText("待主人审批的记忆提议（{{v0}}）", {v0: pendingProposals.length})}
             </span>
           </div>
           {pendingProposals.map((proposal) => {
@@ -436,13 +446,13 @@ export function MoriOperatorMemoryTab({
                 <div className="mori-mem-proposal-top">
                   <div className="mori-mem-proposal-meta">
                     <strong>{proposal.title}</strong>
-                    <span className="mori-mem-pill">{typeLabels[proposal.type]}</span>
+                    <span className="mori-mem-pill">{moriOperatorUiText(typeLabels[proposal.type])}</span>
                     {!isPersonal ? (
                       <span
                         className="mori-mem-pill"
                         style={{ color: vis.color, background: vis.bg }}
                       >
-                        {vis.label}
+                        {moriOperatorUiText(vis.label)}
                       </span>
                     ) : null}
                   </div>
@@ -454,7 +464,7 @@ export function MoriOperatorMemoryTab({
                       onClick={() => void handleResolveProposal(proposal.id, "approve")}
                     >
                       {busy ? <LoaderCircle size={12} className="spinning" /> : <Check size={12} />}
-                      <span>{isPersonal ? "记住" : "批准入库"}</span>
+                      <span>{isPersonal ? moriOperatorUiText("记住") : moriOperatorUiText("批准入库")}</span>
                     </SettingsButton>
                     <SettingsButton
                       variant="ghost"
@@ -463,14 +473,14 @@ export function MoriOperatorMemoryTab({
                       onClick={() => void handleResolveProposal(proposal.id, "reject")}
                     >
                       <X size={12} />
-                      <span>{isPersonal ? "忽略" : "拒绝"}</span>
+                      <span>{isPersonal ? moriOperatorUiText("忽略") : moriOperatorUiText("拒绝")}</span>
                     </SettingsButton>
                   </div>
                 </div>
                 <div className="mori-mem-proposal-body">{proposal.content}</div>
                 <small className="mori-muted">
                   {moriOperatorUiText("需确认原因：")}{proposal.sensitivityReason || proposal.reason}
-                  {proposal.projectPath ? ` · 项目：${formatProjectLabel(proposal.projectPath)}` : ""}
+                  {proposal.projectPath ? " " + moriOperatorUiText("· 项目：{{v0}}", {v0: formatProjectLabel(proposal.projectPath)}) : ""}
                 </small>
               </div>
             );
@@ -479,7 +489,7 @@ export function MoriOperatorMemoryTab({
       ) : null}
 
       {error ? (
-        <p role="alert" className="mori-error" style={{ margin: 0 }}>{error}</p>
+        <p role="alert" className="mori-error" style={{ margin: 0 }}><UserFacingErrorText error={error} /></p>
       ) : null}
       {notice ? (
         <p role="status" style={{ margin: 0, color: "#16a34a", fontSize: 12 }}>{notice}</p>
@@ -491,10 +501,10 @@ export function MoriOperatorMemoryTab({
           <div className="mori-mem-editor-head">
             <strong>
               {mergeSourceIds
-                ? `合并 ${mergeSourceIds.length} 条记忆`
+                ? moriOperatorUiText("合并 {{v0}} 条记忆", {v0: mergeSourceIds.length})
                 : editingId
-                  ? "编辑记忆"
-                  : "新建记忆"}
+                  ? moriOperatorUiText("编辑记忆")
+                  : moriOperatorUiText("新建记忆")}
             </strong>
             <SettingsButton variant="ghost" type="button" onClick={closeEditor}>
               <X size={13} />
@@ -506,7 +516,7 @@ export function MoriOperatorMemoryTab({
             <span className="mori-mem-field-label">{moriOperatorUiText("标题")}</span>
             <SettingsInput
               value={title}
-              placeholder={isPersonal ? "例如：回复风格偏好 / 常住城市 / 写作习惯" : "例如：支付回调发布窗口规则"}
+              placeholder={isPersonal ? moriOperatorUiText("例如：回复风格偏好 / 常住城市 / 写作习惯") : moriOperatorUiText("例如：支付回调发布窗口规则")}
               onChange={(e) => setTitle(e.target.value)}
               autoFocus
             />
@@ -517,7 +527,7 @@ export function MoriOperatorMemoryTab({
               <span className="mori-mem-field-label">{t("moriUi.assistant.memoryType")}</span>
               <SettingsSelect value={memoryType} onChange={(e) => setMemoryType(e.target.value as MemoryType)}>
                 {MEMORY_TYPES.map((l) => (
-                  <option key={l} value={l}>{typeLabels[l]}</option>
+                  <option key={l} value={l}>{moriOperatorUiText(typeLabels[l])}</option>
                 ))}
               </SettingsSelect>
             </div>
@@ -530,7 +540,7 @@ export function MoriOperatorMemoryTab({
                   onChange={(e) => setVisibilityScope(e.target.value as MemoryVisibilityScope)}
                 >
                   {MEMORY_VISIBILITY_SCOPES.map((s) => (
-                    <option key={s} value={s}>{VISIBILITY_META[s].label}</option>
+                    <option key={s} value={s}>{moriOperatorUiText(VISIBILITY_META[s].label)}</option>
                   ))}
                 </SettingsSelect>
               </div>
@@ -539,7 +549,7 @@ export function MoriOperatorMemoryTab({
             {showProjectSelect ? (
               <div className="mori-mem-field">
                 <span className="mori-mem-field-label">
-                  {isPersonal ? "关联项目（可选）" : "关联项目"}
+                  {isPersonal ? moriOperatorUiText("关联项目（可选）") : moriOperatorUiText("关联项目")}
                 </span>
                 <SettingsSelect value={projectPath} onChange={(e) => setProjectPath(e.target.value)}>
                   <option value="">{moriOperatorUiText("不限定项目（全局）")}</option>
@@ -560,8 +570,8 @@ export function MoriOperatorMemoryTab({
               value={content}
               placeholder={
                 isPersonal
-                  ? "例如：写方案先给结论再展开细节；平时偏好简洁的中文回答。"
-                  : "例如：每周五 18:00 后禁止向生产分支发版，紧急修复需先在 staging 回归。"
+                  ? moriOperatorUiText("例如：写方案先给结论再展开细节；平时偏好简洁的中文回答。")
+                  : moriOperatorUiText("例如：每周五 18:00 后禁止向生产分支发版，紧急修复需先在 staging 回归。")
               }
               onChange={(e) => setContent(e.target.value)}
             />
@@ -582,7 +592,7 @@ export function MoriOperatorMemoryTab({
                       className={`mori-mem-priority-pill ${activePriority === opt.value ? "is-active" : ""}`}
                       onClick={() => setImportance(opt.value)}
                     >
-                      {opt.label}
+                      {moriOperatorUiText(opt.label)}
                     </button>
                   ))}
                 </div>
@@ -605,7 +615,7 @@ export function MoriOperatorMemoryTab({
               >
                 {saving ? <LoaderCircle size={14} className="spinning" /> : null}
                 <span>
-                  {mergeSourceIds ? "合并保存" : editingId ? "保存修改" : "保存记忆"}
+                  {mergeSourceIds ? moriOperatorUiText("合并保存") : editingId ? moriOperatorUiText("保存修改") : moriOperatorUiText("保存记忆")}
                 </span>
               </SettingsButton>
             </div>
@@ -635,10 +645,10 @@ export function MoriOperatorMemoryTab({
                 role="tab"
                 aria-selected={typeFilter === l}
                 className={`mori-mem-tab ${typeFilter === l ? "is-active" : ""}`}
-                title={`${typeLabels[l]}：已存 ${count} 条`}
+                title={moriOperatorUiText("{{v0}}：已存 {{v1}} 条", {v0: moriOperatorUiText(typeLabels[l]), v1: count})}
                 onClick={() => setTypeFilter(l)}
               >
-                <span>{typeLabels[l]}</span>
+                <span>{moriOperatorUiText(typeLabels[l])}</span>
                 <span className="mori-mem-tab-num">
                   {count}
                 </span>
@@ -652,7 +662,7 @@ export function MoriOperatorMemoryTab({
             <Search size={13} className="mori-mem-search-icon" />
             <SettingsInput
               value={searchQuery}
-              placeholder={isPersonal ? "搜索个人记忆…" : "语义搜索工作记忆…"}
+              placeholder={isPersonal ? moriOperatorUiText("搜索个人记忆…") : moriOperatorUiText("语义搜索工作记忆…")}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") void handleSearch();
@@ -681,7 +691,7 @@ export function MoriOperatorMemoryTab({
             >
               {snapshot.members.map((m) => (
                 <option key={m.id} value={m.id}>
-                  {moriOperatorUiText("视角：")}{m.displayName || m.id} ({m.role})
+                  {moriOperatorUiText("视角：")}{m.id === OWNER_PRINCIPAL_ID && m.displayName === "主人" ? moriOperatorUiText("主人") : m.displayName || m.id} ({m.role})
                 </option>
               ))}
             </SettingsSelect>
@@ -742,16 +752,16 @@ export function MoriOperatorMemoryTab({
         <div className="mori-mem-empty">
           <Brain size={20} className="mori-muted" />
           <div className="mori-mem-empty-title">
-            {searchResults !== null ? "没有找到匹配的记忆" : "还没有记忆条目"}
+            {searchResults !== null ? moriOperatorUiText("没有找到匹配的记忆") : moriOperatorUiText("还没有记忆条目")}
           </div>
           <div className="mori-mem-empty-desc">
             {searchResults !== null
               ? isPersonal
-                ? "试试换一个关键词，或清空搜索查看全部记忆。"
-                : "在当前检索条件与成员权限范围内未命中记忆。"
+                ? moriOperatorUiText("试试换一个关键词，或清空搜索查看全部记忆。")
+                : moriOperatorUiText("在当前检索条件与成员权限范围内未命中记忆。")
               : isPersonal
-                ? "可以告诉助理你的偏好，或在这里新增记忆。"
-                : "可以录入工作规则、项目约定或对外安全口径，并指定可见范围。"}
+                ? moriOperatorUiText("可以告诉助理你的偏好，或在这里新增记忆。")
+                : moriOperatorUiText("可以录入工作规则、项目约定或对外安全口径，并指定可见范围。")}
           </div>
           {searchResults === null && !editorOpen ? (
             <SettingsButton variant="secondary" type="button" onClick={openCreateEditor}>
@@ -785,14 +795,14 @@ export function MoriOperatorMemoryTab({
                       <input
                         type="checkbox"
                         checked={isChecked}
-                        aria-label={`选择合并 ${mem.title}`}
+                        aria-label={moriOperatorUiText("选择合并 {{v0}}", {v0: mem.title})}
                         onClick={(e) => e.stopPropagation()}
                         onChange={() => toggleSelectForMerge(mem.id)}
                       />
                     ) : null}
                     {mem.pinned ? <Pin size={12} color="var(--accent, #2563eb)" /> : null}
                     <span className="mori-mem-card-title">{mem.title}</span>
-                    <span className="mori-mem-pill">{typeLabels[mem.type]}</span>
+                    <span className="mori-mem-pill">{moriOperatorUiText(typeLabels[mem.type])}</span>
                     {mem.importance >= 4 ? (
                       <span className="mori-mem-pill mori-mem-pill-important">{moriOperatorUiText("关键")}</span>
                     ) : null}
@@ -801,7 +811,7 @@ export function MoriOperatorMemoryTab({
                         className="mori-mem-pill"
                         style={{ color: vis.color, background: vis.bg }}
                       >
-                        {vis.label}
+                        {moriOperatorUiText(vis.label)}
                       </span>
                     ) : null}
                   </div>
@@ -810,8 +820,8 @@ export function MoriOperatorMemoryTab({
                       <button
                         type="button"
                         className={`mori-mem-icon-btn ${mem.pinned ? "is-pinned" : ""}`}
-                        title={mem.pinned ? "取消置顶" : "在列表中置顶"}
-                        aria-label={mem.pinned ? `取消置顶 ${mem.title}` : `置顶 ${mem.title}`}
+                        title={mem.pinned ? moriOperatorUiText("取消置顶") : moriOperatorUiText("在列表中置顶")}
+                        aria-label={mem.pinned ? moriOperatorUiText("取消置顶 {{v0}}", {v0: mem.title}) : moriOperatorUiText("置顶 {{v0}}", {v0: mem.title})}
                         disabled={isPinBusy}
                         onClick={() => void handleTogglePin(mem)}
                       >
@@ -821,7 +831,7 @@ export function MoriOperatorMemoryTab({
                         type="button"
                         className="mori-mem-icon-btn"
                         title={moriOperatorUiText("编辑")}
-                        aria-label={`编辑 ${mem.title}`}
+                        aria-label={moriOperatorUiText("编辑 {{v0}}", {v0: mem.title})}
                         onClick={() => loadIntoEditor(mem)}
                       >
                         <Pencil size={13} />
@@ -830,7 +840,7 @@ export function MoriOperatorMemoryTab({
                         type="button"
                         className="mori-mem-icon-btn is-danger"
                         title={moriOperatorUiText("删除")}
-                        aria-label={`删除 ${mem.title}`}
+                        aria-label={moriOperatorUiText("删除 {{v0}}", {v0: mem.title})}
                         disabled={deletingId === mem.id}
                         onClick={() => void handleDelete(mem.id)}
                       >
@@ -898,12 +908,12 @@ function Mem0Panel({ assistantId, snapshot, onReload }: {
   return (
     <div className="mori-mem-editor">
       <div className="mori-mem-editor-head">
-        <strong>Mem0 · {mem0.model ? `${label} · ${mem0.model} · 已索引 ${mem0.indexed}/${snapshot.memories.length} 条` : "未配置，当前仅保存本地记录"}</strong>
+        <strong>Mem0 · {mem0.model ? moriOperatorUiText("{{v0}} · {{v1}} · 已索引 {{v2}}/{{v3}} 条", {v0: moriOperatorUiText(label), v1: mem0.model, v2: mem0.indexed, v3: snapshot.memories.length}) : moriOperatorUiText("未配置，当前仅保存本地记录")}</strong>
         <SettingsButton type="button" variant="ghost" disabled={saving} onClick={() => {
           setSelection(current ? embeddingOptionKey(current) : "");
           setError("");
           setEditing(!editing);
-        }}>{editing ? "取消" : "配置 Embedding"}</SettingsButton>
+        }}>{editing ? moriOperatorUiText("取消") : moriOperatorUiText("配置 Embedding")}</SettingsButton>
       </div>
       {mem0.candidateModelId && !current && <span role="alert" className="mori-error">
         {t("moriUi.assistant.embeddingChanged")}
@@ -941,11 +951,11 @@ function Mem0Panel({ assistantId, snapshot, onReload }: {
           <SettingsButton type="button" variant="primary" disabled={saving || !selected} onClick={() => {
             if (selected) void save({ candidateModelId: selected.candidateModelId, model: selected.model, baseURL: selected.baseURL });
           }}>
-            {saving ? "正在验证并建立索引…" : "验证并保存"}
+            {saving ? moriOperatorUiText("正在验证并建立索引…") : moriOperatorUiText("验证并保存")}
           </SettingsButton>
         </div>
       </>}
-      {(error || mem0.error) && <span role="alert" className="mori-error">{error || mem0.error}</span>}
+      {(error || mem0.error) && <span role="alert" className="mori-error"><UserFacingErrorText error={error || mem0.error} /></span>}
     </div>
   );
 }

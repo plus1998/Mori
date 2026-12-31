@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { CustomSelect } from "./components/CustomSelect";
 import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
 import type { ModelRef } from "../shared/ipc";
@@ -196,7 +197,7 @@ function CodexLoginSubagentModelChoice({ role, name, controls, disabled }: {
         {labelEffort(value)}{value === active.defaultReasoningEffort ? (zh ? "（模型默认）" : " (model default)") : ""}
       </option>)}
     </CustomSelect>}
-    {error && <small role="status">{error}</small>}
+    {error && <small role="status"><UserFacingErrorText error={error} /></small>}
   </div>;
 }
 
@@ -258,7 +259,7 @@ function CodexGatewaySubagentModelChoice({ role, name, controls, disabled }: {
       {invalidEffort && <option value="unavailable" disabled>{t("gatewayReasoning.unavailable")}</option>}
       {efforts.map(level => <option key={level} value={level}>{t("gatewayReasoning.effort." + level)}</option>)}
     </CustomSelect> : <small className="composer-agent-row-hint">{t("gatewayReasoning.unknown")}</small>)}
-    {error && <small role="status">{error}</small>}
+    {error && <small role="status"><UserFacingErrorText error={error} /></small>}
   </div>;
 }
 
@@ -562,7 +563,7 @@ export function SubagentRosterFeedback({ loading, error, empty, onReload }: {
 }) {
   const { i18n } = useTranslation();
   const zh = i18n.language === "zh-CN";
-  if (error) return <div className="composer-role-empty" role="alert">{error}{" "}
+  if (error) return <div className="composer-role-empty" role="alert"><UserFacingErrorText error={error} />{" "}
     {onReload && <button type="button" className="composer-role-retry" onClick={onReload}>{zh ? "重新读取" : "Reload"}</button>}
   </div>;
   if (loading) return <p className="composer-role-empty" role="status">{zh ? "正在读取 SubAgents…" : "Loading SubAgents…"}</p>;

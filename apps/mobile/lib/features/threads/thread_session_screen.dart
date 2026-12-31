@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,6 +24,8 @@ import '../../core/models/thread_models.dart';
 import '../../core/models/thread_subagent_settings.dart';
 import '../../core/models/acp_host_ui_features.dart';
 import '../../core/models/acp_models.dart';
+import '../../core/models/account_quota_pool_models.dart';
+import '../../core/models/account_quota_pool_switch.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/providers/image_display_thumbnail_provider.dart';
 import '../../core/providers/thinking_display_provider.dart';
@@ -51,6 +54,9 @@ import '../composer/composer_stack_card.dart';
 import '../composer/composer_runtime_config_provider.dart';
 import '../composer/follow_up_queue_bar.dart';
 import '../composer/session_composer.dart';
+import '../composer/account_quota_pool_suggestion.dart';
+import 'account_quota_pool_page.dart';
+import 'account_quota_pool_provider.dart';
 import '../composer/workspace_changes_pill.dart';
 import '../projects/project_providers.dart';
 import '../scheduling/schedule_editor.dart';
@@ -110,6 +116,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
   bool _sendBusy = false;
   bool _stopBusy = false;
   bool _starting = false;
+  bool _accountSwitchBusy = false;
   var _coreKind = 'claude';
   String? _acpAgentId;
   String? _runtimeConfigScope;
@@ -347,9 +354,25 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
       (previous, next) {
         if (next != null && next != previous) {
           ref.read(runtimeConfigProvider.notifier).state = next;
+          if (previous == null || quotaPoolRouteIdentity(previous) != quotaPoolRouteIdentity(next)) {
+            ref.invalidate(accountQuotaPoolSnapshotProvider(AccountQuotaPoolRequest(threadId: widget.threadId)));
+          }
         }
       },
     );
+    // Session policy and the selected Harness are authoritative on the paired
+    // desktop. A stream token is not a policy change; invalidate only on real
+    // route/lifecycle changes or an actual switch receipt.
+    ref.listen(threadSessionProvider(widget.threadId).select((state) => (
+      coreKind: state.thread?.coreKind,
+      acpAgentId: state.thread?.acpAgentId,
+      status: state.thread?.status,
+      cancelling: state.thread?.cancelling,
+    )), (previous, next) {
+      if (previous != next) {
+        ref.invalidate(accountQuotaPoolSnapshotProvider(AccountQuotaPoolRequest(threadId: widget.threadId)));
+      }
+    });
     final session = ref.watch(
       threadSessionProvider(widget.threadId).select(
         (state) => (
@@ -662,6 +685,9 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
           projectName: projectName,
           runtimeConfig: runtimeConfig,
           isRunning: isRunning,
+          onOpenAccountQuotaPool: () => _openAccountQuotaPool(
+            AccountQuotaPoolRequest(threadId: widget.threadId),
+          ),
           titleGenerating: session.titleGenerating,
           gitStatus: gitStatus,
           onRevealImageDisplay: imageDisplayArtifacts.isEmpty
@@ -1017,6 +1043,12 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                           )
                         : SessionComposer(
                             key: const ValueKey('session-composer'),
+                            quotaSuggestion: thread == null || sessionContentBooting
+                                ? null
+                                : _quotaSuggestion(
+                                    AccountQuotaPoolRequest(threadId: widget.threadId),
+                                    busy: isRunning || _sendBusy || _followUpBusy,
+                                  ),
                             controller: _promptController,
                             attachments: _attachments,
                             runtimeConfig: runtimeConfig,
@@ -1024,7 +1056,8 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                             isRunning: isRunning,
                             canStopThread: canStopThread,
                             followUpMode: followUpMode,
-                            sendBusy: _followUpBusy || _sendBusy,
+                            sendBusy: _followUpBusy || _sendBusy || _accountSwitchBusy,
+                            routeMutationBusy: _accountSwitchBusy,
                             stopBusy: stopping,
                             hasActivity:
                                 session.projectionReady ||
@@ -1232,6 +1265,10 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
         projectName: project?.name,
         runtimeConfig: runtimeConfig,
         isRunning: _starting,
+        onOpenAccountQuotaPool: () => _openAccountQuotaPool(
+          AccountQuotaPoolRequest(coreKind: _coreKind, acpAgentId: _acpAgentId,
+              runtimeConfig: runtimeConfig),
+        ),
         gitStatus: gitStatus,
         showNewThreadAction: false,
       ),
@@ -1265,13 +1302,19 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
                     ),
                     ComposerDockShell(
                       child: SessionComposer(
+                        quotaSuggestion: _quotaSuggestion(
+                          AccountQuotaPoolRequest(coreKind: _coreKind,
+                              acpAgentId: _acpAgentId, runtimeConfig: runtimeConfig),
+                          busy: _starting,
+                        ),
                         controller: _promptController,
                         attachments: _attachments,
                         runtimeConfig: runtimeConfig,
                         threadId: '',
                         subagentDraft: subagentDraft,
                         isRunning: false,
-                        sendBusy: _starting,
+                        sendBusy: _starting || _accountSwitchBusy,
+                        routeMutationBusy: _accountSwitchBusy,
                         hasActivity: false,
                         inputHint: composerLandingPlaceholder(context.l10n),
                         workspacePath: workspacePath,
@@ -1321,6 +1364,289 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
               ),
             ),
     );
+  }
+
+  Widget _quotaSuggestion(
+    AccountQuotaPoolRequest request, {
+    required bool busy,
+  }) {
+    return AccountQuotaPoolSuggestion(
+      request: request,
+      busy: busy || _accountSwitchBusy,
+      onSwitch: (target) =>
+          _switchQuotaPoolAccount(request, target, recommendation: true),
+    );
+  }
+
+  Future<void> _openAccountQuotaPool(AccountQuotaPoolRequest request) =>
+      showAccountQuotaPool(
+        context: context,
+        request: request,
+        onSwitch: (target) => _switchQuotaPoolAccount(request, target),
+      );
+
+  /// Re-read the paired desktop's actual pool, permission and selected route
+  /// at the user action. Only display success after the existing native
+  /// mutation acknowledges this exact thread and account. Drafts remain drafts.
+  Future<bool> _switchQuotaPoolAccount(
+    AccountQuotaPoolRequest request,
+    AccountQuotaPoolSwitchTarget target, {
+    bool recommendation = false,
+  }) async {
+    final rpc = ref.read(desktopRpcProvider);
+    if (rpc == null ||
+        _accountSwitchBusy ||
+        _starting ||
+        _sendBusy ||
+        _followUpBusy ||
+        _stopBusy ||
+        _planActionBusy ||
+        _clarificationBusy ||
+        _bashApprovalBusy) {
+      return false;
+    }
+    final id = widget.threadId;
+    final draft = _isLanding;
+    final epoch = _landingConfigEpoch;
+    final workspace = draft
+        ? ref.read(selectedProjectPathProvider).valueOrNull ?? ''
+        : '';
+    final originalDraft = ref.read(runtimeConfigProvider);
+    if (draft &&
+        (request.coreKind != _coreKind ||
+            request.acpAgentId != _acpAgentId ||
+            originalDraft == null ||
+            request.runtimeConfig == null ||
+            quotaPoolRouteIdentity(request.runtimeConfig!) !=
+                quotaPoolRouteIdentity(originalDraft))) {
+      return false;
+    }
+    bool current() =>
+        mounted &&
+        widget.threadId == id &&
+        ref.read(desktopRpcProvider)?.desktopDeviceId == rpc.desktopDeviceId &&
+        (!draft ||
+            (_landingConfigEpoch == epoch &&
+                identical(ref.read(runtimeConfigProvider), originalDraft) &&
+                (ref.read(selectedProjectPathProvider).valueOrNull ?? '') ==
+                    workspace));
+    if (!draft && _isSessionRunning(ref.read(threadSessionProvider(id)).thread)) {
+      return false;
+    }
+    setState(() => _accountSwitchBusy = true);
+    try {
+      final snapshot = await rpc.mobileQuotaPoolSnapshot(request);
+      if (!current() ||
+          !snapshot.allows(target, recommendation: recommendation)) {
+        return false;
+      }
+      final live = draft ? null : await rpc.getThread(id);
+      if (!current() ||
+          (!draft &&
+              (live == null ||
+                  live.id != id ||
+                  live.cancelling ||
+                  const {'running', 'queued'}.contains(live.status) ||
+                  (live.status == 'awaiting_plan' && !(target.provider == 'codex' &&
+                    live.runtimeConfig != null && quotaPoolIsCodexLogin(live.runtimeConfig!,live.coreKind)))))) {
+        return false;
+      }
+      final source = draft ? originalDraft : live!.runtimeConfig;
+      if (source == null) return false;
+      final sourceCore = draft ? _coreKind : live!.coreKind;
+      final sourceAcp = draft ? _acpAgentId : live!.acpAgentId;
+      final route = quotaPoolTargetHarness(target.provider);
+      final sameCodexLogin =
+          target.provider == 'codex' &&
+          quotaPoolIsCodexLogin(source, sourceCore);
+      final settings = await ref.read(modelSettingsProvider.future);
+      final workflow = await ref.read(workflowSettingsProvider.future);
+      if (!current()) return false;
+      ThreadRuntimeConfig? next;
+      if (target.provider == 'codex') {
+        final savedSelection =
+            source.orchestrationSelection ??
+            source.resolvedOrchestrationSnapshot?.selection;
+        final projectPath = draft ? workspace : live!.workspacePath;
+        final project = projectPath.isEmpty
+            ? null
+            : await ref.read(
+                projectOrchestrationSettingsProvider(projectPath).future,
+              );
+        final selection = sameCodexLogin
+            ? savedSelection
+            : project?.orchestrationSelection ??
+                  workflow?.defaultOrchestrationSelection;
+        OrchestrationModelRef? base =
+            selection?.mainModel ??
+            (sameCodexLogin
+                ? source.resolvedOrchestrationSnapshot?.mainAgent.modelRef
+                : null) ??
+            settings?.mainAgentConfigs
+                .where((agent) => agent.id == selection?.mainAgentConfigId)
+                .firstOrNull
+                ?.modelRef;
+        if (base?.providerId != 'openai') base = null;
+        var loginModel = base == null
+            ? null
+            : codexModelForQuotaPoolAccount(base, target.accountId);
+        if (loginModel == null) {
+          var catalog = await rpc.listCodexAccountModels();
+          if (catalog.isEmpty) catalog = await rpc.refreshCodexAccountModels();
+          loginModel = chooseActualCodexPoolModel(catalog, target.accountId);
+        }
+        if (loginModel == null) return false;
+        final selectionWithModel =
+            (selection ??
+                    const OrchestrationSelection(
+                      mainAgentConfigId: '',
+                      mainPrompt: BuiltinMainAgentPromptSelection(),
+                      subagents: NoneSubagentSelection(),
+                    ))
+                .copyWith(mainModel: loginModel);
+        // Preserve the existing login model/config for same-Harness switching.
+        // A different Harness uses its normal project/global selection builder.
+        final baseConfig = sameCodexLogin
+            ? source
+            : buildDefaultRuntimeConfig(
+                modelSettings: settings,
+                workflow: workflow,
+                mcpServers: ref.read(mcpSettingsProvider).valueOrNull?.servers,
+                orchestrationSelection: selectionWithModel,
+                coreKind: 'codex',
+              ).copyWith(
+                sessionMode: source.sessionMode,
+                bashReviewMode: source.bashReviewMode,
+                mcpServersEnabled: source.mcpServersEnabled,
+                integrationsEnabled: source.integrationsEnabled,
+                skillsEnabled: source.skillsEnabled,
+                auxiliaryModel: source.auxiliaryModel,
+                approvalModel: source.approvalModel,
+                visionModel: source.visionModel,
+              );
+        next = quotaPoolCodexRuntimeConfig(
+          config: baseConfig,
+          selection: selectionWithModel,
+          model: loginModel,
+          preserveCodexOverride: sameCodexLogin,
+        );
+      } else if (target.provider == 'antigravity') {
+        final preferred = sourceCore == 'acp' && sourceAcp == 'antigravity'
+            ? source.antigravityModelId
+            : null;
+        final catalog = await rpc.listAntigravityAccountCatalog(
+          target.accountId,
+          modelId: preferred,
+        );
+        final modelId = verifiedPoolAcpModel(catalog.models, preferred);
+        if (modelId == null) return false;
+        final level =
+            preferred == modelId &&
+                catalog.thinkingLevels.containsKey(
+                  source.antigravityThinkingLevel,
+                )
+            ? source.antigravityThinkingLevel
+            : catalog.currentThinkingLevel;
+        next =
+            buildAcpRuntimeConfig(
+              workflow: workflow,
+              acpAgentId: 'antigravity',
+              antigravityAccountId: target.accountId,
+              antigravityModelId: modelId,
+              antigravityThinkingLevel: level,
+              sessionMode: source.sessionMode,
+              bashReviewMode: source.bashReviewMode,
+              subagentEnabled: source.subagentEnabled,
+              auxiliaryModel: source.auxiliaryModel,
+              approvalModel: source.approvalModel,
+              visionModel: source.visionModel,
+              mcpServersEnabled: source.mcpServersEnabled,
+              integrationsEnabled: source.integrationsEnabled,
+            ).copyWith(
+              skillsEnabled: source.skillsEnabled,
+              antigravityLoginGeneration: target.version,
+            );
+      } else if (target.provider == 'grok') {
+        final catalog = await rpc.listGrokAccountModels(target.accountId);
+        final preferred = sourceCore == 'acp' && sourceAcp != 'antigravity'
+            ? source.grokModelId
+            : null;
+        final modelId = verifiedPoolAcpModel(catalog, preferred);
+        if (modelId == null) return false;
+        next = buildAcpRuntimeConfig(
+          workflow: workflow,
+          acpAgentId: 'grok',
+          grokAccountId: target.accountId,
+          grokModelId: modelId,
+          sessionMode: source.sessionMode,
+          bashReviewMode: source.bashReviewMode,
+          subagentEnabled: source.subagentEnabled,
+          auxiliaryModel: source.auxiliaryModel,
+          approvalModel: source.approvalModel,
+          visionModel: source.visionModel,
+          mcpServersEnabled: source.mcpServersEnabled,
+          integrationsEnabled: source.integrationsEnabled,
+        ).copyWith(skillsEnabled: source.skillsEnabled);
+      }
+      if (!current() || next == null) return false;
+      // Revalidate after catalog loading: revocation, changed pool/current
+      // account and a new active run must not be overwritten by stale UI.
+      final checked = await rpc.mobileQuotaPoolSnapshot(request);
+      if (!current() || !checked.allows(target, recommendation: recommendation)) {
+        return false;
+      }
+      if (draft) {
+        // This is just an unsent conversation. Never start a task or update
+        // another conversation/default implicitly from a recommendation.
+        ++_landingConfigEpoch;
+        ref.read(runtimeConfigProvider.notifier).state = next;
+        setState(() {
+          _coreKind = route.coreKind;
+          _acpAgentId = route.acpAgentId;
+        });
+        return true;
+      }
+      final latestThread = await rpc.getThread(id);
+      if (!current() ||
+          latestThread == null ||
+          latestThread.id != id ||
+          latestThread.coreKind != live!.coreKind ||
+          latestThread.acpAgentId != live.acpAgentId ||
+          latestThread.cancelling ||
+          const {'running','queued'}.contains(latestThread.status) ||
+          (latestThread.status=='awaiting_plan' && !sameCodexLogin) ||
+          jsonEncode(latestThread.runtimeConfig?.toJson()) !=
+              jsonEncode(source.toJson())) {
+        return false;
+      }
+      final saved = sameCodexLogin
+          ? await rpc.updateRuntimeConfig(threadId: id, runtimeConfig: next)
+          : await rpc.switchThreadHarness(
+              threadId: id,
+              coreKind: route.coreKind,
+              acpAgentId: route.acpAgentId,
+              runtimeConfig: next,
+            );
+      if (!current() ||
+          !quotaPoolSwitchReceiptMatches(
+            saved,
+            id,
+            target.provider,
+            target.accountId,
+          )) {
+        return false;
+      }
+      ref.read(threadSessionProvider(id).notifier).applyThreadSummary(saved);
+      ref.read(runtimeConfigProvider.notifier).state = saved.runtimeConfig;
+      ref.invalidate(accountQuotaPoolSnapshotProvider(request));
+      return true;
+    } catch (_) {
+      // The sheet/prompt presents translated retry guidance. A failed or
+      // uncertain reply never mutates the local route as if it succeeded.
+      return false;
+    } finally {
+      if (mounted) setState(() => _accountSwitchBusy = false);
+    }
   }
 
   Future<void> _initLandingRuntimeConfig() async {
@@ -1451,6 +1777,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
             workflow: workflow,
             acpAgentId: normalizedAcpAgentId,
             grokModelId: current?.grokModelId,
+            grokAccountId: normalizedAcpAgentId == 'grok' ? current?.grokAccountId : null,
             antigravityAccountId: antigravityAccountId,
             antigravityModelId: keepAntigravitySelection
                 ? current?.antigravityModelId
@@ -1569,7 +1896,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     final submittedPrompt = _promptController.prompt;
     final prompt = submittedPrompt.trim();
     if (prompt.isEmpty && _attachments.isEmpty) return;
-    if (_starting) return;
+    if (_starting || _accountSwitchBusy) return;
 
     final rpc = ref.read(desktopRpcProvider);
     final workspacePath = ref.read(selectedProjectPathProvider).valueOrNull;
@@ -2134,6 +2461,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     ThreadRuntimeConfigInput runtimeConfig, {
     FollowUpDeliveryMode? deliveryMode,
   }) async {
+    if (_accountSwitchBusy) return;
     final submittedPrompt = _promptController.prompt;
     final prompt = submittedPrompt.trim();
     if (prompt.isEmpty && _attachments.isEmpty) return;

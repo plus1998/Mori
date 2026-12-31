@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { Check, ChevronDown, LoaderCircle, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
@@ -37,6 +38,7 @@ export interface ComposerAcpModelTriggerProps {
   onOpen?: () => void;
   onRefreshModels?: () => void;
   openRequest?: number;
+  initialOpen?: boolean;
   accounts?: readonly { id: string; name: string; enabled: boolean; oauthExpiresAt?: number; antigravityQuota?: AntigravityAccountQuota | undefined; antigravityLoginGeneration?: string | undefined }[];
   antigravity?: boolean;
   thinking?: {
@@ -82,6 +84,7 @@ export function ComposerAcpModelTrigger({
   onOpen,
   onRefreshModels,
   openRequest = 0,
+  initialOpen = false,
   accounts,
   antigravity = false,
   thinking,
@@ -99,7 +102,7 @@ export function ComposerAcpModelTrigger({
   const accountListRef = useRef<HTMLDivElement>(null);
   const modelListRef = useRef<HTMLDivElement>(null);
   const [quotaByAccount, setQuotaByAccount] = useState<Record<string, { quota?: AntigravityAccountQuota; error?: string }>>({});
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initialOpen && !disabled);
   const [query, setQuery] = useState("");
   const [activeVendor, setActiveVendor] = useState<AcpModelVendor>(() =>
     resolveAcpModelVendor(selectedModelId, models),
@@ -513,7 +516,7 @@ export function ComposerAcpModelTrigger({
           )}
           {error ? (
             <div className="composer-main-model-picker-error" role="alert">
-              {t("settings.acpModel.loadError", { error })}
+              {t("settings.acpModel.loadError", { error: formatUserFacingError(error, { translate: t }) })}
             </div>
           ) : null}
         </ComposerAbovePanel>

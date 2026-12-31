@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { Terminal } from "lucide-react";
 import {
   type CSSProperties,
@@ -42,6 +43,7 @@ export function ComposerSkillsSlashMenu({
   onSelectAcpCommand,
   onClose,
 }: ComposerSkillsSlashMenuProps) {
+  const { t }=useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const [panelStyle, setPanelStyle] = useState<CSSProperties>({ visibility: "hidden" });
@@ -106,17 +108,17 @@ export function ComposerSkillsSlashMenu({
 
   const emptyMessage =
     skills.length === 0 && acpCommands.length === 0
-      ? "没有可用的 Skill 或命令"
+      ? t("desktopGlobal.skills.empty")
       : query.trim()
-        ? "没有匹配的 Skill 或命令"
-        : "输入 Skill 或命令名称筛选";
+        ? t("desktopGlobal.skills.noMatches")
+        : t("desktopGlobal.skills.search");
 
   return createPortal(
     <div
       ref={panelRef}
       className="composer-skill-menu"
       role="listbox"
-      aria-label="选择 Skill 或命令"
+      aria-label={t("desktopGlobal.skills.select")}
       style={panelStyle}
       onMouseDown={(event) => event.preventDefault()}
     >

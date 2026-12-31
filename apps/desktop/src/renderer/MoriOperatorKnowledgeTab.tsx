@@ -1,3 +1,5 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
+import {i18n} from "./i18n";
 import {
   AlertTriangle,
   ArrowUp,
@@ -47,6 +49,7 @@ interface Props {
   onReload: () => Promise<void>;
   onOpenMemory: () => void;
   onOpenFeishuSettings?: (() => void) | undefined;
+  onModalStateChange?: ((state: { dirty: boolean; saving: boolean }) => void) | undefined;
 }
 
 function desktopApi() {
@@ -60,7 +63,7 @@ const icons = { owner_only: LockKeyhole, project_shared: Users, external_safe: G
 function documentDate(timestamp: string) {
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleDateString(i18n.language, {
     ...(date.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}),
     month: "short",
     day: "numeric",
@@ -157,6 +160,9 @@ function KnowledgeLibrary(props: Props) {
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef(0);
   const index = snapshot.knowledgeIndex;
+  const modalDirty = screen.kind === "add" || screen.kind === "edit";
+  useEffect(() => { props.onModalStateChange?.({ dirty: modalDirty, saving: busy }); },
+    [modalDirty, busy, props.onModalStateChange]);
   const requests = snapshot.pendingDocWriteRequests ?? [];
 
   useEffect(() => {
@@ -293,7 +299,7 @@ function KnowledgeLibrary(props: Props) {
 
       {error && (
         <div role="alert" className="mori-kb-error">
-          {error}
+          <UserFacingErrorText error={error} />
         </div>
       )}
       {notice && (
@@ -546,7 +552,7 @@ function DocumentList({
       </div>
       {error && (
         <div role="alert" className="mori-kb-error">
-          {error}
+          <UserFacingErrorText error={error} />
         </div>
       )}
       {library.partial && (
@@ -589,7 +595,7 @@ function DocumentList({
                   {t(visibilityNames[doc.visibilityScope])}
                 </span>
               )}
-              <time dateTime={doc.updatedAt} title={new Date(doc.updatedAt).toLocaleString()}>
+              <time dateTime={doc.updatedAt} title={new Date(doc.updatedAt).toLocaleString(i18n.language)}>
                 {documentDate(doc.updatedAt)}
               </time>
               <ChevronRight size={14} />
@@ -687,7 +693,7 @@ function RetrievalSettings({
       {(index.error || index.failed.length > 0) && (
         <div className="mori-kb-section">
           <div className="mori-kb-error" role="alert">
-            {index.error}
+            <UserFacingErrorText error={index.error} />
             {index.failed.length > 0 && (
               <div>
                 {t("全文索引失败，请检查原文")} · {index.failed.join("、")}
@@ -800,7 +806,7 @@ export function KnowledgeDocumentView({
           <div className="mori-kb-section">
             {feishu && (
               <div className="mori-kb-muted">
-                {doc.sourceUrl} · {new Date(doc.syncedAt).toLocaleString()}
+                {doc.sourceUrl} · {new Date(doc.syncedAt).toLocaleString(i18n.language)}
               </div>
             )}
             <div className="mori-kb-muted">{doc.localMarkdownPath}</div>

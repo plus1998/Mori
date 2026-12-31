@@ -548,7 +548,7 @@ describe("SessionMessageBus", () => {
       content: "should throw",
       delivery: "steer",
     });
-    expect(threw.status).toBe("failed");
+    expect(threw.status).toBe("unknown");
     expect(threw.error).toContain("socket closed");
 
     h.bus.dispose();

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { CustomCombobox } from "./components/CustomCombobox";
 import { Switch } from "./components/Switch";
 import { RotateCcw } from "lucide-react";
@@ -58,7 +59,7 @@ function TriStateField({
   return (
     <div className="model-spec-field model-spec-field-tristate">
       <span className="model-spec-field-label">{label}</span>
-      {hint ? <span className="model-spec-field-caption">catalog · {hint}</span> : null}
+      {hint ? <span className="model-spec-field-caption">{t("modelSpec.catalogHint",{hint})}</span> : null}
       <div className="model-spec-segmented" role="group" aria-label={label}>
         {options.map((option) => (
           <button
@@ -274,7 +275,7 @@ function EditorTokenField({
       {catalogHint || hint ? (
         <span className="candidate-editor-caption">{[catalogHint, hint].filter(Boolean).join(" · ")}</span>
       ) : null}
-      {invalid ? <span className="candidate-editor-error">{errorText}</span> : null}
+      {invalid ? <span className="candidate-editor-error"><UserFacingErrorText error={errorText} /></span> : null}
     </div>
   );
 }
@@ -322,7 +323,7 @@ function EditorPriceField({
           onChange={(event) => onChange(event.target.value)}
         />
       </div>
-      {invalid ? <span className="candidate-editor-error">{errorText}</span> : null}
+      {invalid ? <span className="candidate-editor-error"><UserFacingErrorText error={errorText} /></span> : null}
     </div>
   );
 }

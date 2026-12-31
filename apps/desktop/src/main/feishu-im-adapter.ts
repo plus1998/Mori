@@ -1,9 +1,10 @@
+import { feishuSendLimit } from "./feishu-send-limit";
 import * as Lark from "@larksuiteoapi/node-sdk";
 import MarkdownIt from "markdown-it";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID,createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { PROMPT_IMAGE_UPLOAD_MAX_BYTES } from "./prompt-image-file-store";
 import { markFeishuReplyNotDispatched } from "./mori-feishu-reply";
@@ -41,6 +42,8 @@ import type {
   ReactionEmoji,
   ReadInboundMessageOptions,
   SyncedChannelMember,
+  UrgentMessageResult,
+  UrgentMessageType,
 } from "../shared/im-channel";
 
 export const FEISHU_CAPABILITIES: IMChannelCapabilities = {
@@ -56,6 +59,7 @@ export const FEISHU_CAPABILITIES: IMChannelCapabilities = {
   sharedChatMembers: true,
   richAttachments: true,
   recallMessage: true,
+  urgentMessage: true,
 };
 
 export const FEISHU_DOCUMENT_CAPABILITIES: DocumentProviderCapabilities = {
@@ -1075,9 +1079,24 @@ function validateFeishuDisplayFileName(rawName: string): string {
   return trimmed;
 }
 
+/** Capture and authenticate exactly the bounded bytes that will be uploaded.
+ * Never validate one file handle and then reopen its mutable pathname. */
+async function snapshotUploadBytes(handle:fsp.FileHandle,size:number,label:string):Promise<Buffer>{
+  const bytes=Buffer.allocUnsafe(size+1);
+  let offset=0;
+  while(offset<bytes.length){
+    const {bytesRead}=await handle.read(bytes,offset,bytes.length-offset,offset);
+    if(!bytesRead)break;
+    offset+=bytesRead;
+  }
+  if(offset!==size)throw new Error(`发送飞书${label}失败：附件读取时内容已变化，需重新确认。`);
+  return bytes.subarray(0,size);
+}
+function snapshotDigest(bytes:Buffer):string{return createHash("sha256").update(bytes).digest("hex");}
+
 async function prepareFeishuOutboundFileStream(
   source: OutboundFileSource,
-): Promise<{ stream: Readable; fileName: string; fileType: FeishuUploadFileType; cleanup?: () => void }> {
+): Promise<{ stream: Readable; digest:string; fileName: string; fileType: FeishuUploadFileType; cleanup?: () => void }> {
   const localPath = source.path?.trim() || "";
   if (!localPath) {
     throw new Error("发送飞书文件失败：请提供本地文件绝对路径（filePath）。");
@@ -1116,7 +1135,7 @@ async function prepareFeishuOutboundFileStream(
     throw new Error(`发送飞书文件已拦截：出于安全考虑禁止外发密钥或敏感凭据文件（${canonicalBlock}）。`);
   }
 
-  let handle: fsp.FileHandle | undefined;
+  let handle: fsp.FileHandle | undefined,bytes:Buffer;
   try {
     handle = await fsp.open(canonicalPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     const stat = await handle.stat();
@@ -1129,10 +1148,8 @@ async function prepareFeishuOutboundFileStream(
     if (stat.size > FEISHU_FILE_UPLOAD_MAX_BYTES) {
       throw new Error("发送飞书文件失败：文件大小超过飞书 30 MB 限制。");
     }
-    const scanLen = Math.min(stat.size, 64 * 1024);
-    const headerBuf = Buffer.alloc(scanLen);
-    const { bytesRead } = await handle.read(headerBuf, 0, scanLen, 0);
-    const contentBlock = detectSensitiveCredentialContent(headerBuf.subarray(0, bytesRead));
+    bytes=await snapshotUploadBytes(handle,stat.size,"文件");
+    const contentBlock = detectSensitiveCredentialContent(bytes.subarray(0,64*1024));
     if (contentBlock) {
       throw new Error(`发送飞书文件已拦截：出于安全考虑禁止外发密钥或敏感凭据文件（${contentBlock}）。`);
     }
@@ -1146,9 +1163,10 @@ async function prepareFeishuOutboundFileStream(
   }
 
   const fileType = resolveFeishuFileType(fileName);
-  const stream = fs.createReadStream(canonicalPath);
+  const stream = Readable.from(bytes!);
   return {
     stream,
+    digest:snapshotDigest(bytes!),
     fileName,
     fileType,
     cleanup: () => {
@@ -1219,20 +1237,9 @@ function isSupportedFeishuImageContentType(contentType: string | undefined): boo
   );
 }
 
-async function readLocalFileHeaderBytes(filePath: string, maxBytes = 32): Promise<Buffer> {
-  const handle = await fsp.open(filePath, "r");
-  try {
-    const buf = Buffer.alloc(maxBytes);
-    const { bytesRead } = await handle.read(buf, 0, maxBytes, 0);
-    return buf.subarray(0, bytesRead);
-  } finally {
-    await handle.close();
-  }
-}
-
 async function prepareFeishuOutboundImageStream(
   source: OutboundImageSource,
-): Promise<{ stream: Readable; cleanup?: () => void }> {
+): Promise<{ stream: Readable; digest:string; cleanup?: () => void }> {
   const localPath = source.path?.trim() || "";
   const remoteUrl = source.url?.trim() || "";
   if ((localPath ? 1 : 0) + (remoteUrl ? 1 : 0) !== 1) {
@@ -1243,33 +1250,30 @@ async function prepareFeishuOutboundImageStream(
     if (!path.isAbsolute(localPath)) {
       throw new Error("发送飞书图片失败：imagePath 必须是绝对路径。");
     }
-    let stat: fs.Stats;
-    try {
-      stat = await fsp.stat(localPath);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      if (code === "ENOENT") {
-        throw new Error(`发送飞书图片失败：找不到图片文件（${localPath}）。`);
-      }
-      throw new Error(`发送飞书图片失败：无法读取图片文件（${error instanceof Error ? error.message : String(error)}）。`);
-    }
-    if (!stat.isFile()) {
-      throw new Error(`发送飞书图片失败：指定路径不是文件（${localPath}）。`);
-    }
-    if (stat.size <= 0) {
-      throw new Error("发送飞书图片失败：图片文件为空（0 字节）。");
-    }
-    if (stat.size > FEISHU_IMAGE_UPLOAD_MAX_BYTES) {
-      throw new Error("发送飞书图片失败：图片大小超过飞书 10 MB 限制。");
-    }
-    const ext = path.extname(localPath).toLowerCase();
-    const headerBytes = await readLocalFileHeaderBytes(localPath);
-    if (!isSupportedFeishuImageMagic(headerBytes) && !FEISHU_SUPPORTED_IMAGE_EXTENSIONS.has(ext)) {
-      throw new Error("发送飞书图片失败：仅支持 JPG、JPEG、PNG、WEBP、GIF、BMP、ICO、TIFF 或 HEIC 格式的图片。");
-    }
-    const stream = fs.createReadStream(localPath);
+    let handle:fsp.FileHandle|undefined,bytes:Buffer;
+    try{
+      const resolved=path.resolve(localPath),canonical=await fsp.realpath(resolved);
+      const block=checkSensitiveCredentialFilePath(resolved)||checkSensitiveCredentialFilePath(canonical);
+      if(block)throw Error("发送飞书图片失败：禁止外发敏感凭据路径。");
+      handle=await fsp.open(canonical,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+      const stat=await handle.stat();
+      if(!stat.isFile())throw Error("发送飞书图片失败：指定路径不是文件。");
+      if(stat.size<=0)throw Error("发送飞书图片失败：图片文件为空（0 字节）。");
+      if(stat.size>FEISHU_IMAGE_UPLOAD_MAX_BYTES)throw Error("发送飞书图片失败：图片大小超过飞书 10 MB 限制。");
+      bytes=await snapshotUploadBytes(handle,stat.size,"图片");
+      if(detectSensitiveCredentialContent(bytes.subarray(0,64*1024)))throw Error("发送飞书图片失败：禁止外发敏感凭据内容。");
+      const ext=path.extname(localPath).toLowerCase();
+      if(!isSupportedFeishuImageMagic(bytes)&&!FEISHU_SUPPORTED_IMAGE_EXTENSIONS.has(ext))
+        throw Error("发送飞书图片失败：仅支持 JPG、JPEG、PNG、WEBP、GIF、BMP、ICO、TIFF 或 HEIC 格式的图片。");
+    }catch(error){
+      if(error instanceof Error&&error.message.startsWith("发送飞书图片失败"))throw error;
+      if((error as NodeJS.ErrnoException)?.code==="ENOENT")throw Error("发送飞书图片失败：找不到图片文件。");
+      throw Error("发送飞书图片失败：无法读取图片文件。");
+    }finally{await handle?.close();}
+    const stream=Readable.from(bytes!);
     return {
       stream,
+      digest:snapshotDigest(bytes!),
       cleanup: () => {
         if (stream.listenerCount("error") === 0) {
           stream.on("error", () => {});
@@ -1341,7 +1345,7 @@ async function prepareFeishuOutboundImageStream(
     throw new Error("发送飞书图片失败：远程资源不是飞书支持的图片格式（仅支持 JPG、JPEG、PNG、WEBP、GIF、BMP、ICO、TIFF 或 HEIC）。");
   }
 
-  return { stream: Readable.from(bytes) };
+  return { stream: Readable.from(bytes),digest:snapshotDigest(bytes) };
 }
 
 export function buildFeishuCardJson(spec: OutboundCardSpec): Record<string, unknown> {
@@ -1545,7 +1549,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
         const senderTenantKey = typeof sender?.tenant_key === "string" ? sender.tenant_key : undefined;
         const rawSenderType = typeof sender?.sender_type === "string" ? sender.sender_type : "";
         const senderType: NormalizedInboundMessage["senderType"] =
-          rawSenderType === "user" ? "user" : rawSenderType === "app" ? "app" : "unknown";
+          rawSenderType === "user" ? "user" : rawSenderType === "app" || rawSenderType === "bot" ? "app" : "unknown";
 
         const normalized: NormalizedInboundMessage = {
           channelId: this.id,
@@ -1573,9 +1577,14 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           })),
           occurredAt,
           rawMeta: {
+            ...(typeof raw.tenant_key==="string" ? {eventTenantKey:raw.tenant_key}:{}),
             messageType,
             inThread,
+            // A structured @ to another recipient must not be mistaken for
+            // a natural continuation addressed to this bot. IDs stay here.
+            ...(!mentionedBot && mentions.length > 0 ? { mentionedOther: true } : {}),
             senderType,
+            senderTypeRaw: rawSenderType,
             ...(chatType === "group" && groupDisplayText !== cleanedText ? { groupDisplayText } : {}),
             ...(threadId ? { threadId } : {}),
             ...(rootId ? { rootId } : {}),
@@ -1584,10 +1593,22 @@ export class FeishuIMAdapter implements IMChannelAdapter {
           },
         };
 
-        // Fire-and-forget so Feishu WSClient ACKs immediately (< 3s limit).
-        void handlers.onMessage(normalized).catch((error) => {
-          this.config.onDiagLog?.("error", `onMessage handler failed: ${formatFeishuApiError(error, [this.config.appSecret])}`);
-        });
+        // The registry callback resolves after durable acceptance, not model work.
+        // Propagate storage failure to the SDK instead of ACKing a lost message.
+        await handlers.onMessage(normalized);
+      },
+
+      "im.message.recalled_v1": async (raw: Record<string, unknown>) => {
+        // SDK only supplies events for subscriptions actually granted by Feishu.
+        const messageId = typeof raw.message_id === "string" ? raw.message_id : "";
+        const chatId = typeof raw.chat_id === "string" ? raw.chat_id : "";
+        if (!messageId || !chatId || !handlers.onRecall) return;
+        const type = String(raw.recall_type ?? "");
+        const recallType = type === "message_owner" || type === "group_owner" ||
+          type === "group_manager" || type === "enterprise_manager" ? type : "unknown";
+        const ms = Number(raw.recall_time);
+        await handlers.onRecall({ channelId: this.id, platform: "feishu", platformMessageId: messageId,
+          chatId, occurredAt: Number.isFinite(ms) && ms>0 ? new Date(ms).toISOString() : new Date().toISOString(), recallType });
       },
 
       "card.action.trigger": async (raw: Record<string, unknown>) => {
@@ -1710,6 +1731,8 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string }> {
     const body = feishuMessageBody(text, opts?.mentions);
+    await feishuSendLimit.acquire(address.chatId);
+    opts?.assertBeforeSend?.();
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -1719,29 +1742,23 @@ export class FeishuIMAdapter implements IMChannelAdapter {
             data: {
               ...body,
               reply_in_thread: replyInThread,
+              ...(opts?.deliveryUuid ? {uuid:opts.deliveryUuid}:{}),
             },
           });
           return { messageId: res?.data?.message_id ?? "" };
         } catch (err) {
-          // Feishu 230072: aggregated messages do not support reply_in_thread. Retry plain reply explicitly.
-          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
-          if (replyInThread && code === 230072) {
-            const fallback = await this.client.im.v1.message.reply({
-              path: { message_id: address.replyToMessageId },
-              data: { ...body, reply_in_thread: false },
-            });
-            return { messageId: fallback?.data?.message_id ?? "" };
-          }
-          throw err;
+          throw err; // Never widen the original thread reply.
         }
       }
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "chat_id" },
-        data: { receive_id: address.chatId, ...body },
+        data: { receive_id: address.chatId, ...body, ...(opts?.deliveryUuid?{uuid:opts.deliveryUuid}:{}) },
       });
       return { messageId: res?.data?.message_id ?? "" };
     } catch (error) {
-      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+      const e = new Error(formatFeishuApiError(error,[this.config.appSecret]));
+      const code=(error as {response?: {data?:{code?:number}}})?.response?.data?.code;
+      throw typeof code==="number"&&code!==0 ? markFeishuReplyNotDispatched(e) : e;
     }
   }
 
@@ -1755,6 +1772,8 @@ export class FeishuIMAdapter implements IMChannelAdapter {
         ? { ...card, markdownBody: applyFeishuCardMentions(card.markdownBody, opts.mentions) }
         : card;
     const content = JSON.stringify(buildFeishuCardJson(effectiveCard));
+    await feishuSendLimit.acquire(address.chatId);
+    opts?.assertBeforeSend?.();
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -1765,33 +1784,28 @@ export class FeishuIMAdapter implements IMChannelAdapter {
               msg_type: "interactive",
               content,
               reply_in_thread: replyInThread,
+              ...(opts?.deliveryUuid ? {uuid:opts.deliveryUuid}:{}),
             },
           });
           return { messageId: res?.data?.message_id ?? "" };
         } catch (err) {
-          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
-          if (replyInThread && code === 230072) {
-            const fallback = await this.client.im.v1.message.reply({
-              path: { message_id: address.replyToMessageId },
-              data: { msg_type: "interactive", content, reply_in_thread: false },
-            });
-            return { messageId: fallback?.data?.message_id ?? "" };
-          }
-          throw err;
+          throw err; // Never widen the original thread reply.
         }
       }
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "chat_id" },
-        data: { receive_id: address.chatId, msg_type: "interactive", content },
+        data: { receive_id: address.chatId, msg_type: "interactive", content, ...(opts?.deliveryUuid?{uuid:opts.deliveryUuid}:{}) },
       });
       return { messageId: res?.data?.message_id ?? "" };
     } catch (error) {
-      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+      const e = new Error(formatFeishuApiError(error,[this.config.appSecret]));
+      const code=(error as {response?: {data?:{code?:number}}})?.response?.data?.code;
+      throw typeof code==="number"&&code!==0 ? markFeishuReplyNotDispatched(e) : e;
     }
   }
 
-  private async uploadOutboundImage(source: OutboundImageSource): Promise<string> {
-    let prepared: { stream: Readable; cleanup?: () => void };
+  private async uploadOutboundImage(source: OutboundImageSource,assertBeforeSend?:()=>void,approvedDigest?:string): Promise<string> {
+    let prepared: { stream: Readable; digest:string; cleanup?: () => void };
     try {
       prepared = await prepareFeishuOutboundImageStream(source);
     } catch (error) {
@@ -1800,6 +1814,8 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       );
     }
     try {
+      if(approvedDigest&&prepared.digest!==approvedDigest)throw Error("发送飞书图片失败：实际上传附件内容与授权摘要不同，需重新确认。");
+      assertBeforeSend?.();
       const res = (await this.client.im.v1.image.create({
         data: {
           image_type: "message",
@@ -1855,8 +1871,11 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     image: OutboundImageSource,
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string; imageKey: string }> {
-    const imageKey = await this.uploadOutboundImage(image);
+    opts?.assertBeforeSend?.();
+    const imageKey = await this.uploadOutboundImage(image,opts?.assertBeforeSend,opts?.approvedAttachmentSha256);
     const content = JSON.stringify({ image_key: imageKey });
+    await feishuSendLimit.acquire(address.chatId);
+    opts?.assertBeforeSend?.();
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -1867,35 +1886,32 @@ export class FeishuIMAdapter implements IMChannelAdapter {
               msg_type: "image",
               content,
               reply_in_thread: replyInThread,
+              ...(opts?.deliveryUuid ? {uuid:opts.deliveryUuid}:{}),
             },
           });
           return { messageId: res?.data?.message_id ?? "", imageKey };
         } catch (err) {
-          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
-          if (replyInThread && code === 230072) {
-            const fallback = await this.client.im.v1.message.reply({
-              path: { message_id: address.replyToMessageId },
-              data: { msg_type: "image", content, reply_in_thread: false },
-            });
-            return { messageId: fallback?.data?.message_id ?? "", imageKey };
-          }
-          throw err;
+          throw err; // Never widen the original thread reply.
         }
       }
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "chat_id" },
-        data: { receive_id: address.chatId, msg_type: "image", content },
+        data: { receive_id: address.chatId, msg_type: "image", content, ...(opts?.deliveryUuid?{uuid:opts.deliveryUuid}:{}) },
       });
       return { messageId: res?.data?.message_id ?? "", imageKey };
     } catch (error) {
-      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+      const e = new Error(formatFeishuApiError(error,[this.config.appSecret]));
+      const code=(error as {response?: {data?:{code?:number}}})?.response?.data?.code;
+      throw typeof code==="number"&&code!==0 ? markFeishuReplyNotDispatched(e) : e;
     }
   }
 
   private async uploadOutboundFile(
     source: OutboundFileSource,
+    assertBeforeSend?:()=>void,
+    approvedDigest?:string,
   ): Promise<{ fileKey: string; fileName: string; fileType: FeishuUploadFileType }> {
-    let prepared: { stream: Readable; fileName: string; fileType: FeishuUploadFileType; cleanup?: () => void };
+    let prepared: { stream: Readable; digest:string; fileName: string; fileType: FeishuUploadFileType; cleanup?: () => void };
     try {
       prepared = await prepareFeishuOutboundFileStream(source);
     } catch (error) {
@@ -1904,6 +1920,8 @@ export class FeishuIMAdapter implements IMChannelAdapter {
       );
     }
     try {
+      if(approvedDigest&&prepared.digest!==approvedDigest)throw Error("发送飞书文件失败：实际上传附件内容与授权摘要不同，需重新确认。");
+      assertBeforeSend?.();
       const res = (await this.client.im.v1.file.create({
         data: {
           file_type: prepared.fileType,
@@ -1968,8 +1986,11 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     file: OutboundFileSource,
     opts?: OutboundSendOptions,
   ): Promise<{ messageId: string; fileKey: string; fileName: string }> {
-    const uploaded = await this.uploadOutboundFile(file);
+    opts?.assertBeforeSend?.();
+    const uploaded = await this.uploadOutboundFile(file,opts?.assertBeforeSend,opts?.approvedAttachmentSha256);
     const content = JSON.stringify({ file_key: uploaded.fileKey });
+    await feishuSendLimit.acquire(address.chatId);
+    opts?.assertBeforeSend?.();
     try {
       if (address.replyToMessageId) {
         const replyInThread = opts?.replyInThread ?? address.inThread === true;
@@ -1980,24 +2001,17 @@ export class FeishuIMAdapter implements IMChannelAdapter {
               msg_type: "file",
               content,
               reply_in_thread: replyInThread,
+              ...(opts?.deliveryUuid ? {uuid:opts.deliveryUuid}:{}),
             },
           });
           return { messageId: res?.data?.message_id ?? "", fileKey: uploaded.fileKey, fileName: uploaded.fileName };
         } catch (err) {
-          const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code;
-          if (replyInThread && code === 230072) {
-            const fallback = await this.client.im.v1.message.reply({
-              path: { message_id: address.replyToMessageId },
-              data: { msg_type: "file", content, reply_in_thread: false },
-            });
-            return { messageId: fallback?.data?.message_id ?? "", fileKey: uploaded.fileKey, fileName: uploaded.fileName };
-          }
-          throw err;
+          throw err; // Never widen the original thread reply.
         }
       }
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "chat_id" },
-        data: { receive_id: address.chatId, msg_type: "file", content },
+        data: { receive_id: address.chatId, msg_type: "file", content, ...(opts?.deliveryUuid?{uuid:opts.deliveryUuid}:{}) },
       });
       return { messageId: res?.data?.message_id ?? "", fileKey: uploaded.fileKey, fileName: uploaded.fileName };
     } catch (error) {
@@ -2048,18 +2062,133 @@ export class FeishuIMAdapter implements IMChannelAdapter {
     }
   }
 
+  async urgentMessage(
+    messageId: string,
+    userIds: readonly string[],
+    urgentType: UrgentMessageType = "app",
+  ): Promise<UrgentMessageResult> {
+    const trimmedMessageId = messageId.trim();
+    if (!trimmedMessageId) {
+      throw new Error("发送加急消息失败：messageId 不能为空。");
+    }
+    if (urgentType !== "app" && urgentType !== "sms" && urgentType !== "phone") {
+      throw new Error("发送加急消息失败：urgentType 必须为 app、sms 或 phone。");
+    }
+    const dedupedUserIds: string[] = [];
+    const seen = new Set<string>();
+    for (const rawId of userIds) {
+      const uid = typeof rawId === "string" ? rawId.trim() : "";
+      if (!uid || seen.has(uid)) continue;
+      seen.add(uid);
+      dedupedUserIds.push(uid);
+    }
+    if (dedupedUserIds.length === 0) {
+      throw new Error("发送加急消息失败：至少需要指定 1 位目标用户（open_id）。");
+    }
+    if (dedupedUserIds.length > 200) {
+      throw new Error("发送加急消息失败：单次加急目标用户数不能超过 200 人。");
+    }
+
+    const metaByType: Record<UrgentMessageType, { label: string; scope: string }> = {
+      app: { label: "应用内加急", scope: "im:message.urgent" },
+      sms: { label: "短信加急", scope: "im:message.urgent:sms" },
+      phone: { label: "电话加急", scope: "im:message.urgent:phone" },
+    };
+    const { label, scope } = metaByType[urgentType];
+
+    try {
+      const payload = {
+        path: { message_id: trimmedMessageId },
+        params: { user_id_type: "open_id" as const },
+        data: { user_id_list: dedupedUserIds },
+      };
+      const res =
+        urgentType === "sms"
+          ? await this.client.im.v1.message.urgentSms(payload)
+          : urgentType === "phone"
+            ? await this.client.im.v1.message.urgentPhone(payload)
+            : await this.client.im.v1.message.urgentApp(payload);
+      if (res?.code !== undefined && res.code !== 0) {
+        throw { response: { data: { code: res.code, msg: res.msg } } };
+      }
+      const invalidUserIds = Array.isArray(res?.data?.invalid_user_id_list)
+        ? res.data.invalid_user_id_list
+            .map((id) => (typeof id === "string" ? id.trim() : ""))
+            .filter(Boolean)
+        : [];
+      const invalidSet = new Set(invalidUserIds);
+      const notifiedUserIds = dedupedUserIds.filter((id) => !invalidSet.has(id));
+      if (notifiedUserIds.length === 0) {
+        throw new Error(
+          `发送${label}失败：所有目标用户均无效或不在该消息所属会话中（invalid_user_id_list: ${invalidUserIds.join(", ") || dedupedUserIds.join(", ")}）。`,
+        );
+      }
+      return {
+        urgentType,
+        notifiedUserIds,
+        invalidUserIds,
+      };
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith(`发送${label}失败：`)) {
+        throw error;
+      }
+      const code = (error as { response?: { data?: { code?: number } } })?.response?.data?.code;
+      const detail = formatFeishuApiError(error, [this.config.appSecret]);
+      if (code === 230001) {
+        throw new Error(
+          `发送${label}失败：请求参数无效（请确认 messageId 有效、消息未被撤回，且目标用户 open_id 在该消息所属会话内）。原始错误：${detail}`,
+        );
+      }
+      if (code === 230002) {
+        throw new Error(`发送${label}失败：机器人不在该消息所属群聊中，无法加急。原始错误：${detail}`);
+      }
+      if (code === 230012) {
+        throw new Error(
+          `发送${label}失败：飞书仅允许加急当前机器人自己发出的消息，不能直接加急他人发出的消息。原始错误：${detail}`,
+        );
+      }
+      if (code === 230020) {
+        throw new Error(`发送${label}失败：触发飞书接口频率限制，请稍后重试。原始错误：${detail}`);
+      }
+      if (code === 230023) {
+        throw new Error(
+          `发送${label}失败：目标用户的未读加急消息总数已达飞书上限（200 条），需对方先阅读部分加急消息后再试。原始错误：${detail}`,
+        );
+      }
+      if (code === 230024) {
+        throw new Error(
+          `发送${label}失败：企业剩余的${label}额度不足（可在飞书管理后台「费用中心 > 权益数据」查看）。原始错误：${detail}`,
+        );
+      }
+      if (code === 230027 || code === 99991672) {
+        throw new Error(
+          `发送${label}失败：飞书应用缺少${label}权限（${scope}），或群管理设置未允许机器人加急；请在飞书开放平台开通权限并重新发布版本后重试。原始错误：${detail}`,
+        );
+      }
+      if (code === 230050) {
+        throw new Error(
+          `发送${label}失败：消息不存在、已被撤回或对当前机器人不可见（${trimmedMessageId}）。原始错误：${detail}`,
+        );
+      }
+      throw new Error(`发送${label}失败：${detail}`);
+    }
+  }
+
   async sendDirectToUser(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource },
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string; assertBeforeSend?:()=>void; approvedAttachmentSha256?:string },
   ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }> {
+    payload.assertBeforeSend?.();
     let uploadedImageKey: string | undefined;
     let uploadedFile: { fileKey: string; fileName: string } | undefined;
     if (payload.file) {
-      const res = await this.uploadOutboundFile(payload.file);
+      const res = await this.uploadOutboundFile(payload.file,payload.assertBeforeSend,payload.approvedAttachmentSha256);
       uploadedFile = { fileKey: res.fileKey, fileName: res.fileName };
     } else if (payload.image) {
-      uploadedImageKey = await this.uploadOutboundImage(payload.image);
+      uploadedImageKey = await this.uploadOutboundImage(payload.image,payload.assertBeforeSend,payload.approvedAttachmentSha256);
     }
+    await feishuSendLimit.acquire(platformUserId);
+    payload.assertBeforeSend?.();
     try {
       const body = payload.card
         ? { msg_type: "interactive", content: JSON.stringify(buildFeishuCardJson(payload.card)) }
@@ -2070,7 +2199,7 @@ export class FeishuIMAdapter implements IMChannelAdapter {
             : feishuMessageBody(payload.text ?? "");
       const res = await this.client.im.v1.message.create({
         params: { receive_id_type: "open_id" },
-        data: { receive_id: platformUserId, ...body },
+        data: { receive_id: platformUserId, ...body, ...(payload.deliveryUuid?{uuid:payload.deliveryUuid}:{}) },
       });
       return {
         messageId: res?.data?.message_id ?? "",
@@ -2078,7 +2207,9 @@ export class FeishuIMAdapter implements IMChannelAdapter {
         ...(uploadedFile ? { fileKey: uploadedFile.fileKey, fileName: uploadedFile.fileName } : {}),
       };
     } catch (error) {
-      throw new Error(formatFeishuApiError(error, [this.config.appSecret]));
+      const e=new Error(formatFeishuApiError(error,[this.config.appSecret]));
+      const code=(error as {response?:{data?:{code?:number}}})?.response?.data?.code;
+      throw typeof code==="number"&&code!==0?markFeishuReplyNotDispatched(e):e;
     }
   }
 

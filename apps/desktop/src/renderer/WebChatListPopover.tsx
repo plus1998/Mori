@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ArrowLeft, Check, Globe2, Plus, Trash2, X } from "lucide-react";
 import {
   type CSSProperties,
@@ -297,7 +298,7 @@ export function WebChatListPopover({
             ) : null}
             <p className="web-chat-settings-hint">{t(proxyMode === "custom" ? "app.webChat.proxyCustomHint" : proxyMode === "system" ? "app.webChat.proxySystemHint" : "app.webChat.proxyDirectHint")}</p>
           </fieldset>
-          {formError ? <p className="web-chat-list-form-error" role="alert">{formError}</p> : null}
+          {formError ? <p className="web-chat-list-form-error" role="alert"><UserFacingErrorText error={formError} /></p> : null}
           <div className="web-chat-settings-footer">
             <span className="web-chat-settings-status" role="status">
               {proxySaved ? <><Check size={13} aria-hidden />{t("app.webChat.proxySaved")}</> : null}
@@ -362,7 +363,7 @@ export function WebChatListPopover({
           ))
         )}
       </div>
-      {formError && !adding ? <p className="web-chat-list-form-error" role="alert">{formError}</p> : null}
+      {formError && !adding ? <p className="web-chat-list-form-error" role="alert"><UserFacingErrorText error={formError} /></p> : null}
       {adding ? (
         <form className="web-chat-list-add-form" onSubmit={(event) => void handleAdd(event)}>
           <label className="web-chat-list-field">
@@ -386,7 +387,7 @@ export function WebChatListPopover({
               maxLength={500}
             />
           </label>
-          {formError ? <p className="web-chat-list-form-error">{formError}</p> : null}
+          {formError ? <p className="web-chat-list-form-error"><UserFacingErrorText error={formError} /></p> : null}
           <div className="web-chat-list-add-actions">
             <button type="button" className="web-chat-list-secondary-btn" onClick={() => setAdding(false)}>
               {t("app.webChat.cancel")}

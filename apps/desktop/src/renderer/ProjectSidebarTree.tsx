@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import {
   Archive,
   ArchiveRestore,
@@ -661,7 +662,7 @@ function ProjectSidebarTreeView({
                   ...(execution?.status ? { planExecutionStatus: execution.status } : {}),
                 });
                 const executionError = execution?.error
-                  ? t("planExecution.loadFailed", { detail: execution.error }) : undefined;
+                  ? t("planExecution.loadFailed", { detail: formatUserFacingError(execution.error, { translate: t }) }) : undefined;
                 const isThreadUnread = !memberEntry && unreadThreadIds.has(thread.id);
                 const hasThreadStatusIndicator =
                   isThreadAwaitingApproval ||
@@ -687,7 +688,7 @@ function ProjectSidebarTreeView({
                     data-thread-id={thread.id}
                     onContextMenu={(event) => handleThreadContextMenu(event, thread)}
                   >
-                    {childCount > 0 ? <button type="button" className="multi-agents-group-toggle" aria-label={`${expandedGroups.has(thread.id) ? "收起" : "展开"}执行会话`} aria-expanded={expandedGroups.has(thread.id)} onClick={() => setExpandedGroups(current => { const next = new Set(current); if (next.has(thread.id)) next.delete(thread.id); else next.add(thread.id); return next; })}><ChevronRight size={13} style={{ transform: expandedGroups.has(thread.id) ? "rotate(90deg)" : undefined }} /></button> : null}
+                    {childCount > 0 ? <button type="button" className="multi-agents-group-toggle" aria-label={t(expandedGroups.has(thread.id) ? "desktopGlobal.project.collapseRuns" : "desktopGlobal.project.expandRuns")} aria-expanded={expandedGroups.has(thread.id)} onClick={() => setExpandedGroups(current => { const next = new Set(current); if (next.has(thread.id)) next.delete(thread.id); else next.add(thread.id); return next; })}><ChevronRight size={13} style={{ transform: expandedGroups.has(thread.id) ? "rotate(90deg)" : undefined }} /></button> : null}
                     <button
                       type="button"
                       className="chat-item nested"
@@ -710,11 +711,11 @@ function ProjectSidebarTreeView({
                           return (
                             <span
                               className="multi-agents-group-progress"
-                              title={multiRun ? t(`multiAgents.status.${multiRun.status}`) : "关联的计划执行会话"}
+                              title={multiRun ? t(`multiAgents.status.${multiRun.status}`) : t("desktopGlobal.project.relatedRuns")}
                             >
                               {multiRun && multiSummary
-                                ? `${multiSummary.completed}/${multiSummary.total} · ${t(`multiAgents.status.${multiRun.status}`)}${multiSummary.needsAttention ? " · 需处理" : ""}`
-                                : `${childCount} 个执行会话`}
+                                ? `${multiSummary.completed}/${multiSummary.total} · ${t(`multiAgents.status.${multiRun.status}`)}${multiSummary.needsAttention ? " · " + t("desktopGlobal.project.needsAttention") : ""}`
+                                : t("desktopGlobal.project.executionCount",{count:childCount})}
                             </span>
                           );
                         })() : memberTaskStatus ? <span className="multi-agents-group-progress">{t(`multiAgents.status.${memberTaskStatus}`)}</span> : null}
@@ -727,7 +728,7 @@ function ProjectSidebarTreeView({
                       {hasThreadStatusIndicator ? (
                         <span className="chat-item-meta">
                           {executionError && !pendingBashApprovalThreadIds?.has(thread.id) ? (
-                            <span className="status-dot failed" title={executionError} role="img" aria-label={executionError} />
+                            <span className="status-dot failed" title={executionError ? formatUserFacingError(executionError) : undefined} role="img" aria-label={executionError ? formatUserFacingError(executionError) : undefined} />
                           ) : isThreadAwaitingApproval ? (
                             <span
                               className="chat-item-approval"

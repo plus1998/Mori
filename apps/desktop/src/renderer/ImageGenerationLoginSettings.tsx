@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -175,7 +177,7 @@ export function ImageGenerationLoginSettings({
               )}
               {modelsError ? (
                 <span className="settings-form-error" role="alert">
-                  {web ? modelsError : t("codexModels.refreshFailed", { message: modelsError })}
+                  {web ? formatUserFacingError(modelsError, { translate: t }) : t("codexModels.refreshFailed", { message: formatUserFacingError(modelsError, { translate: t }) })}
                 </span>
               ) : !modelsLoading && !chatModels.length ? (
                 <span>{t(web ? "settings.imageGeneration.webModelsEmpty" : "codexModels.empty")}</span>
@@ -325,7 +327,7 @@ export function ImageGenerationLoginSettings({
                           </span>
                         ) : null}
                         {web && account.imageQuota?.status === "error" ? (
-                          <span>{account.imageQuota.error}</span>
+                          <span><UserFacingErrorText error={account.imageQuota.error} /></span>
                         ) : null}
                       </>
                     }
@@ -345,7 +347,7 @@ export function ImageGenerationLoginSettings({
         )}
         {loadError !== undefined ? (
           <div role="alert">
-            <p className="browser-settings-error">{loadError}</p>
+            <p className="browser-settings-error"><UserFacingErrorText error={loadError} /></p>
             <SettingsButton onClick={() => void reloadAccounts()}>
               {t("common.retry")}
             </SettingsButton>

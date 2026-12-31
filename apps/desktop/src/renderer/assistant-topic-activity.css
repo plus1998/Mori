@@ -1,0 +1,54 @@
+.ma-config,.ma-panel{min-width:0;color:var(--text-primary);font-size:13px;line-height:1.5;--ma-line:var(--border-subtle);container-type:inline-size}
+.ma-config{border:1px solid var(--ma-line);border-radius:12px;background:var(--card-surface-bg,var(--bg-elevated))}
+fieldset.mori-op-wizard-field:has(.ma-config){min-inline-size:0;border:0;margin:0;padding:0}
+.ma-config-section,.ma-fields,.ma-item-control{display:grid;gap:10px;min-width:0}
+.ma-config-section{padding:16px}.ma-config-heading,.ma-actions,.ma-overview,.ma-file{display:flex;align-items:center;gap:8px;min-width:0}
+.ma-config-heading h3{margin:0;flex:1;font-size:14px;font-weight:550}.ma-config-heading>.settings-ui-select{width:min(56%,220px)}
+.ma-hint,.ma-panel small,.ma-status,.ma-timeline time,.ma-empty,.ma-topic header p{color:var(--text-secondary);font-size:12px}
+.ma-config [role=alert],.ma-panel [role=alert]{color:var(--danger);overflow-wrap:anywhere;margin:0}
+.ma-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.ma-fields>:is(div,p){grid-column:1/-1}
+.ma-fields label,.ma-item-control label{display:grid;gap:5px;min-width:0}
+.mori-op-wizard-form-grid:has(.ma-config){grid-template-columns:repeat(auto-fit,minmax(min(100%,max(240px,40%)),1fr))}
+.mori-op-wizard-form-grid:has(.ma-config) .mori-model-field{align-content:start;max-width:none}
+/* Share the queue's absolute, measured composer overlay. Only the card
+ * paints its glass surface (defined alongside .follow-up-queue); the wrapper
+ * and gutter remain transparent and the feed keeps its original viewport. */
+.ma-panel{min-width:0;margin:0;background:transparent;box-shadow:none}
+.mori-input-overlays:empty{display:none}
+.mori-input-overlays>.ma-panel{padding:3px 6px 18px;flex:none}
+/* The last overlay tucks 16px behind the unchanged input surface. The queue
+ * lives above it and may expand upward. When both share this absolute stack,
+ * reserve the real expanded queue height in the existing measured clearance,
+ * rather than covering the latest message above a compact placeholder. Keep
+ * the generic project/floating queue behavior unchanged. */
+.codex-chat-shell:not(.is-floating-conversation) .mori-input-overlays:has(>.ma-panel)>.follow-up-queue-slot.is-elevated{height:auto!important}
+.codex-chat-shell:not(.is-floating-conversation) .mori-input-overlays:has(>.ma-panel)>.follow-up-queue-slot>.follow-up-queue.is-elevated{position:relative;inset:auto}
+/* Split the available reading-height budget between both expanded lists. */
+.mori-input-overlays:has(>.follow-up-queue-slot) .ma-list{max-height:min(34vh,280px,max(80px,calc(55vh - 192.5px)))}
+.mori-input-overlays:has(.ma-panel-toggle[aria-expanded=true]) .follow-up-queue.is-elevated .follow-up-queue-rows{max-height:min(30vh,240px,max(80px,calc(45vh - 157.5px)))}
+.codex-chat-shell:not(.is-floating-conversation) .mori-composer-wrap:has(.mori-input-overlays>.ma-panel) .composer-floating-loading{bottom:calc(100% + var(--composer-input-overlays-height,0px) - 10px)}
+/* A standalone floating chat keeps the existing in-card queue presentation. */
+.is-floating-conversation .mori-input-overlays>.ma-panel{padding:0 4px;border:0;border-radius:0;background:transparent;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
+.ma-overview{padding:2px 6px;background:transparent}
+.ma-list{max-height:min(40vh,350px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;border-top:1px solid var(--ma-line);background:transparent}
+.ma-panel-toggle,.ma-task-toggle{display:flex;gap:7px;align-items:center;width:100%;min-width:0;color:inherit;padding:6px;background:transparent;border:0;font:inherit;border-radius:8px;text-align:left;cursor:pointer}
+.ma-panel-toggle:hover strong,.ma-task-toggle:hover strong{text-decoration:underline;text-underline-offset:2px}.ma-panel-toggle:focus-visible,.ma-task-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ma-panel-toggle strong,.ma-task-toggle strong{font-weight:550}.ma-panel-toggle>span{font-size:12px;color:var(--text-secondary)}
+.ma-panel-toggle svg:last-child{margin-left:auto}.ma-panel svg{flex-shrink:0}.ma-task-toggle strong{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.ma-task-toggle[aria-expanded=true] strong{white-space:normal;overflow-wrap:anywhere}
+.ma-topic>header{padding:8px 12px 4px;background:transparent}.ma-topic+.ma-topic{border-top:1px solid var(--ma-line)}.ma-topic h4,.ma-topic header p,.ma-text,.ma-empty{margin:0}
+.ma-task{padding:3px 6px}.ma-task+.ma-task{border-top:1px solid var(--ma-line)}
+.ma-task[data-stage=decision] .ma-status,.ma-task[data-stage=reconcile] .ma-status,.ma-task[data-stage=blocked] .ma-status{color:color-mix(in srgb,#bd7400 70%,var(--text-primary))}
+.ma-task[data-stage=running] svg:first-child{color:var(--accent)}.ma-task-body{display:grid;gap:8px;margin:3px 6px 7px;user-select:text;overflow-wrap:anywhere}
+.ma-text,.ma-decision pre{white-space:pre-wrap;overflow-wrap:anywhere}.ma-decision,.ma-item-control,.ma-result{padding:8px 10px;background:transparent;border-top:1px solid var(--ma-line)}.ma-decision pre{font:inherit;max-height:120px;overflow:auto}
+.ma-actions{justify-content:flex-end;flex-wrap:wrap;gap:5px}.ma-timeline{margin:4px 0;padding-left:18px}.ma-empty{padding:8px 12px}.ma-panel summary{cursor:pointer}
+@container(max-width:460px){.ma-fields{grid-template-columns:minmax(0,1fr)}.ma-config-section{padding:12px}.ma-task{padding-inline:3px}.ma-task-body{margin-inline:3px}}
+.ma-project-goal{margin:4px 12px;min-width:0}.ma-project-goal>button{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.ma-project-goal form{display:grid;gap:6px;padding:6px 10px;border:1px solid var(--border);border-radius:8px}.ma-project-goal form div{display:flex;justify-content:flex-end;gap:5px}
+.ma-share-approvals{padding:12px;border:1px solid var(--border-subtle);border-radius:10px}.ma-share-approvals h4,.ma-share-approvals p{margin:0}.ma-share-approvals article{display:grid;gap:5px;padding-block:10px;color:var(--text-primary);overflow-wrap:anywhere}.ma-share-approvals article+article{border-top:1px solid var(--border-subtle)}.ma-share-approvals header{display:flex;align-items:center;justify-content:space-between;gap:8px}.ma-share-approvals blockquote{margin:4px 0;border-left:2px solid var(--border-subtle);padding:5px 10px;white-space:pre-wrap;user-select:text}.ma-share-confirm{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+
+.ma-topic header .ma-lease-recovery{margin-top:5px;line-height:1.4;color:var(--text-secondary)}
+.ma-branches{display:flex;flex-direction:column;gap:8px;min-width:0}
+.ma-branch{display:flex;flex-direction:column;gap:5px;min-width:0;border:1px solid var(--border-color,rgba(128,128,128,.22));border-radius:8px;padding:9px}
+.ma-branch-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:6px;overflow-wrap:anywhere}
+.ma-branch-heading small{flex-shrink:0}
+.ma-branch pre{white-space:pre-wrap;overflow-wrap:anywhere}

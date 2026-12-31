@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "../user-facing-error";
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { Copy, Eye, EyeOff, KeyRound, LogIn, Mail, Pin, PinOff, ShieldCheck, ArrowUpRight, Inbox, Check, Timer } from "lucide-react";
@@ -86,7 +88,7 @@ export function OpenAIAccountAssistantView({ state, busy, password, notice, erro
             {state.code ? <span className="assistant-countdown" style={{ "--remaining": `${((state.remainingSeconds ?? 0) / 30) * 100}%` } as CSSProperties}>{state.remainingSeconds}s</span> : null}
           </div>
           {state.code ? <div className="assistant-code" aria-label={t("assistant.currentCodeAria", { code: state.code })}><span>{state.code.slice(0, 3)}</span><span>{state.code.slice(3)}</span></div>
-            : <div className="assistant-code-empty">{state.codeError || t("assistant.twoFactorEmpty")}</div>}
+            : <div className="assistant-code-empty"><UserFacingErrorText error={state.codeError || t("assistant.twoFactorEmpty")} /></div>}
           <div className="assistant-otp-footer"><span>{state.code ? t("assistant.twoFactorRefresh") : t("assistant.twoFactorAddSecret")}</span>{fieldActions("code", Boolean(state.code))}</div>
         </section>}
         {!copyOnly && (
@@ -97,7 +99,7 @@ export function OpenAIAccountAssistantView({ state, busy, password, notice, erro
           </button>
         )}
         <div className={error ? "assistant-feedback is-error" : "assistant-feedback"} role={error ? "alert" : "status"}>
-          {error || (notice ? <><Check size={12} />{notice}</> : t(copyOnly ? "assistant.footerHintCopyOnly" : "assistant.footerHint"))}
+          {error ? formatUserFacingError(error, { translate: t }) : (notice ? <><Check size={12} />{notice}</> : t(copyOnly ? "assistant.footerHintCopyOnly" : "assistant.footerHint"))}
         </div>
         {!copyOnly && !state.hasLoginWindow ? <button className="assistant-login" type="button" disabled={busy} onClick={onLogin}><LogIn size={14} />{t("assistant.openLoginPage")}</button> : null}
       </main>

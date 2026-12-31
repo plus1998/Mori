@@ -10,25 +10,6 @@ function validAction(value: z.infer<typeof outcome>) {
   return value.status === "done" ? !value.nextAction : Boolean(value.nextAction);
 }
 
-const report = outcome
-  .extend({ text: z.string().trim().min(1) })
-  .strict()
-  .refine(validAction);
-
-export const workReportFormat = [
-  '只输出 JSON {"text":"给提问人的正文","status":"done|active|waiting_owner","nextAction":""}，仅 text 会发往飞书。',
-  "对照原任务逐项验收。仅目标已全部达成、有验证依据且无待办时为 done。部分完成、证据不全或仍需助理跟进用 active。",
-  "只有确实需要主人决策、授权或亲自测试时才用 waiting_owner。未结束必须在 nextAction 写清谁需要做什么，结束时留空。",
-].join("\n");
-
-export function parseWorkReport(raw: string) {
-  try {
-    return report.parse(JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")));
-  } catch {
-    throw new Error("任务验收结果格式错误，未确认验收或发送原始内容。");
-  }
-}
-
 const update = outcome
   .extend({
     code: z.string().regex(/^W-\d+$/),

@@ -40,7 +40,7 @@ test("builds File and View commands and dispatches their typed command ids", () 
     "CommandOrControl+Shift+Y",
   );
 
-  expect(fileMenu.filter((item) => item.label).map((item) => item.label)).toEqual([
+  expect(fileMenu.filter((item) => item.id && item.visible !== false).map((item) => item.label)).toEqual([
     "New Chat",
     "Open Folder...",
     "Mori",
@@ -51,7 +51,7 @@ test("builds File and View commands and dispatches their typed command ids", () 
     "Search",
     "Settings",
   ]);
-  expect(viewMenu.filter((item) => item.label && item.visible !== false).map((item) => item.label)).toEqual([
+  expect(viewMenu.filter((item) => item.id && item.visible !== false).map((item) => item.label)).toEqual([
     "Toggle Sidebar",
     "Toggle Bottom Panel",
     "Toggle Work Panel",
@@ -169,5 +169,24 @@ test("native menu roles retain Electron defaults across platforms", () => {
         expect(item?.registerAccelerator).toBeUndefined();
       }
     }
+  }
+});
+
+
+test("both locale choices localize native menus without altering commands or shortcuts", () => {
+  for (const platform of ["darwin", "win32", "linux"] as const) {
+    const bindings = { ...defaultShortcutBindings(platform), "new-chat": ["Alt+N", "Control+Shift+N"] };
+    const english = buildApplicationMenuTemplate("Mori Dev", platform, () => {}, bindings, undefined, "en-US");
+    const chinese = buildApplicationMenuTemplate("Mori Dev", platform, () => {}, bindings, undefined, "zh-CN");
+    const flatten = (menu: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] => menu.flatMap(item => [item, ...(Array.isArray(item.submenu) ? flatten(item.submenu) : [])]);
+    const shape = (menu: MenuItemConstructorOptions[]) => flatten(menu).map(({ id, role, accelerator, visible, acceleratorWorksWhenHidden, type }) => ({ id, role, accelerator, visible, acceleratorWorksWhenHidden, type }));
+    expect(shape(english)).toEqual(shape(chinese));
+    expect(english.map(item => item.label)).toContain("File");
+    expect(chinese.map(item => item.label)).toContain("文件");
+    expect(submenuFor(chinese, "文件").find(item => item.id === "new-chat")?.label).toBe("新建会话");
+    expect(submenuFor(chinese, "视图").find(item => item.role === "reload")?.label).toBe("重新加载");
+    expect(submenuFor(english, "View").find(item => item.role === "reload")?.label).toBe("Reload");
+    expect(flatten(english).every(item => !item.label || !/[\u3400-\u9fff]/.test(item.label))).toBe(true);
+    if (platform === "darwin") expect(submenuFor(chinese, "Mori Dev").find(item => item.role === "quit")?.label).toBe("退出 Mori Dev");
   }
 });

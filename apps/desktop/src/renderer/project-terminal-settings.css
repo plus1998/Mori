@@ -3,7 +3,7 @@
   padding: 0;
 }
 .project-terminal-settings-modal::backdrop {
-  background: rgba(0, 0, 0, 0.35);
+  background: var(--bg-overlay);
 }
 .project-terminal-settings-modal form {
   min-height: 0;

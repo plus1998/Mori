@@ -1,0 +1,24 @@
+.user-error-details {
+  margin-top: 4px;
+  min-width: 0;
+  color: var(--text-secondary, inherit);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.user-error-details > summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.user-error-details pre {
+  max-height: 110px;
+  max-width: 100%;
+  overflow: auto;
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--code-bg, transparent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 11px/1.5 var(--font-mono, monospace);
+  user-select: text;
+}

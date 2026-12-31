@@ -1,9 +1,11 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
+import { i18n } from "./i18n";
 import { useQuotaPools } from "./useQuotaPools";
 import { ACP_MODEL_VENDOR_ICONS, type AcpModelOption, type AcpModelVendor } from "../shared/acp-model-vendor";
 import { sortAntigravityQuotaBuckets } from "../shared/antigravity-quota-window";
-import { codexQuotaPredatesSubscriptionEnd, codexSubscriptionEndAt } from "../shared/codex-quota-refresh";
-import { agyDispatchQuota, antigravityPoolQuota, codexDispatchQuota, grokDispatchQuota } from "../shared/operator-dispatch-quota";
-import { rankPoolAccounts } from "./quota-recommendation";
+import { codexSubscriptionEndAt } from "../shared/codex-quota-refresh";
+import { rankPoolAccounts, canRefreshCodexQuota, codexQuotaResetIsDue, summarizeCodexPoolAccount, summarizeAntigravityPoolAccount, summarizeGrokPoolAccount } from "../shared/quota-pool-recommendation";
 import { AlertCircle, ArrowRight, Check, Info, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -46,9 +48,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function canRefreshCodexQuota(account: OpenAIAccount): boolean {
-  return canUseOpenAIAccountCredentials(account) && account.sharedSource?.online !== false;
-}
+
 
 function antigravityQuotaKey(account: Pick<AntigravityAccountView, "id" | "loginGeneration">): string {
   return JSON.stringify([account.id, account.loginGeneration]);
@@ -173,16 +173,7 @@ function nextCodexQuotaResetAt(account: OpenAIAccount, now: number): number | un
   return resetTimes.length ? Math.min(...resetTimes) : undefined;
 }
 
-function codexQuotaResetIsDue(account: OpenAIAccount, now: number): boolean {
-  const quota = account.quota;
-  if (!quota) return false;
-  if (codexQuotaPredatesSubscriptionEnd(quota, account.subscription, now)) return true;
-  return [quota.rateLimit.primaryWindow, quota.rateLimit.secondaryWindow].some((window) => {
-    if (!window) return false;
-    const resetAt = codexQuotaResetAt(window, quota.fetchedAt);
-    return resetAt !== undefined && resetAt <= now && quota.fetchedAt < resetAt;
-  });
-}
+
 
 function buildCodexMeterWindows(quota: OpenAIAccountQuota, t: ReturnType<typeof useTranslation>["t"]): MeterWindow[] {
   return [quota.rateLimit.primaryWindow, quota.rateLimit.secondaryWindow].flatMap((window, index) => {
@@ -523,25 +514,17 @@ function useQuotaPoolData(
   const codexById = new Map(codexAccounts?.map(account => [account.id, account]));
   const antigravityById = new Map(antigravityAccounts?.map(account => [account.id, account]));
   const grokById = new Map(grokAccounts?.map(account => [account.id, account]));
-  const { accounts: watchedCodex, recommended: codex } = rankPoolAccounts(pools.codex.ids, codexById, (account, purpose) => {
-    if (!canSwitchCodexAccount(account) || !canRefreshCodexQuota(account)) return { blocked: "账号不可用" };
-    if (!account.quota || account.quotaRefresh?.error || codexQuotaResetIsDue(account, now)) return;
-    return codexDispatchQuota(account.quota, account.subscription, purpose);
-  }, now, activeTab === "codex" ? continuingId : undefined);
+  const { accounts: watchedCodex, recommended: codex } = rankPoolAccounts(
+    pools.codex.ids, codexById, (account, purpose) => summarizeCodexPoolAccount(account, purpose, now),
+    now, activeTab === "codex" ? continuingId : undefined);
   const { accounts: watchedAntigravity, recommended: antigravity } = rankPoolAccounts(
-    pools.antigravity.ids, antigravityById, (account, purpose) => {
-      if (!canSwitchAntigravityAccount(account)) return { blocked: "账号不可用" };
-      const state = antigravityQuotas[antigravityQuotaKey(account)];
-      const quota = state?.quota ?? account.quota;
-      if (state?.error || !quota || antigravityQuotaResetIsDue(quota, now)) return;
-      return antigravityModel ? agyDispatchQuota(quota, antigravityModel, purpose) : antigravityPoolQuota(quota, undefined, now, purpose);
-    }, now, activeTab === "antigravity" ? continuingId : undefined);
-  const { accounts: watchedGrok, recommended: grok } = rankPoolAccounts(pools.grok.ids, grokById, account => {
-    if (!canSwitchGrokAccount(account)) return { blocked: "账号不可用" };
-    const result = resolveEffectiveGrokQuotaResult(grokQuotas[account.id]?.result ?? getCachedGrokQuota(account.id), account.quota);
-    if (!result?.ok || grokQuotaResetIsDue(result.quota, now)) return;
-    return grokDispatchQuota(result.quota);
-  }, now, activeTab === "grok" ? continuingId : undefined);
+    pools.antigravity.ids, antigravityById, (account, purpose) =>
+      summarizeAntigravityPoolAccount(account, purpose, now, antigravityModel, antigravityQuotas[antigravityQuotaKey(account)]),
+    now, activeTab === "antigravity" ? continuingId : undefined);
+  const { accounts: watchedGrok, recommended: grok } = rankPoolAccounts(
+    pools.grok.ids, grokById, account => summarizeGrokPoolAccount(account, now,
+      resolveEffectiveGrokQuotaResult(grokQuotas[account.id]?.result ?? getCachedGrokQuota(account.id), account.quota)),
+    now, activeTab === "grok" ? continuingId : undefined);
   return {
     now, codexAccounts, codexError, reloadCodexAccounts, codexRequests, refreshCodexQuota, codexById, watchedCodex,
     antigravityAccounts, antigravityError, reloadAntigravityAccounts, antigravityQuotas, refreshAntigravityQuota,
@@ -894,9 +877,9 @@ export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolMana
               </span>
             ) : null}
             {errorText ? (
-              <span className="codex-pool-error-callout" title={errorText}>
+              <span className="codex-pool-error-callout" title={errorText ? formatUserFacingError(errorText) : undefined}>
                 <AlertCircle size={13} aria-hidden />
-                <span>{errorText}</span>
+                <span><UserFacingErrorText error={errorText} /></span>
               </span>
             ) : null}
           </span>
@@ -1087,7 +1070,7 @@ export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolMana
                 </span>
               ),
               statusText: accountStatus,
-              errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: quotaError }) : undefined,
+              errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: formatUserFacingError(quotaError, { translate: t }) }) : undefined,
             });
           })}
         </div>
@@ -1128,7 +1111,7 @@ export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolMana
                 </span>
               ),
               statusText: accountStatus,
-              errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: quotaError }) : undefined,
+              errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: formatUserFacingError(quotaError, { translate: t }) }) : undefined,
             });
           })}
         </div>
@@ -1191,7 +1174,7 @@ export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolMana
               </span>
             ),
             statusText: accountStatus,
-            errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: quotaError }) : undefined,
+            errorText: quotaError ? t("settings.openaiAccounts.quotaError", { message: formatUserFacingError(quotaError, { translate: t }) }) : undefined,
           });
         })}
       </div>
@@ -1331,7 +1314,7 @@ export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolMana
           {preferenceError ? (
             <p className="codex-pool-error-callout" role="alert">
               <AlertCircle size={13} aria-hidden />
-              <span>{t("codexQuotaPool.storageError", { message: preferenceError })}</span>
+              <span>{t("codexQuotaPool.storageError", { message: formatUserFacingError(preferenceError, { translate: t }) })}</span>
             </p>
           ) : null}
           {activeAccountsError ? (
@@ -1363,7 +1346,7 @@ export function CodexQuotaPoolDialog(props: CodexQuotaPoolDialogProps | PoolMana
             {switchError ? (
               <p className="codex-pool-footer-message is-error" role="alert">
                 <AlertCircle size={13} aria-hidden />
-                <span>{switchError}</span>
+                <span><UserFacingErrorText error={switchError} /></span>
               </p>
             ) : activeTabBlocked ? (
               <p className="codex-pool-footer-message">

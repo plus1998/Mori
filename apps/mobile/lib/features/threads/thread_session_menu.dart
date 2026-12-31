@@ -71,6 +71,7 @@ List<ThreadSessionMenuEntry> buildThreadSessionMenuEntries(
   required bool isRunning,
   required bool autoReadEnabled,
   GitWorkingTreeStatus? gitStatus,
+  bool showAccountQuotaPool = false,
   ThreadSessionMenuVisibility visibility = ThreadSessionMenuVisibility.none,
 }) {
   final canPull =
@@ -80,6 +81,13 @@ List<ThreadSessionMenuEntry> buildThreadSessionMenuEntries(
       gitStatus.hasUpstream;
 
   return [
+    if (showAccountQuotaPool)
+      ThreadSessionMenuEntry(
+        value: 'account_quota_pool',
+        icon: EcoIcons.quotaPool,
+        label: l10n.quotaPoolTitle,
+        enabled: true,
+      ),
     ThreadSessionMenuEntry(
       value: 'share',
       icon: Icons.share_outlined,
@@ -189,6 +197,7 @@ class ThreadSessionMenuButton extends ConsumerWidget {
     required this.isRunning,
     this.gitStatus,
     this.onRevealImageDisplay,
+    this.onOpenAccountQuotaPool,
   });
 
   final String? threadId;
@@ -197,6 +206,7 @@ class ThreadSessionMenuButton extends ConsumerWidget {
   final bool isRunning;
   final GitWorkingTreeStatus? gitStatus;
   final VoidCallback? onRevealImageDisplay;
+  final VoidCallback? onOpenAccountQuotaPool;
 
   bool get _hasThread => threadId != null && threadId!.isNotEmpty;
 
@@ -239,6 +249,7 @@ class ThreadSessionMenuButton extends ConsumerWidget {
       isRunning: isRunning,
       autoReadEnabled: autoReadEnabled,
       gitStatus: gitStatus,
+      showAccountQuotaPool: onOpenAccountQuotaPool != null,
       visibility: visibility,
     );
     final currentActivity = _hasThread
@@ -246,7 +257,8 @@ class ThreadSessionMenuButton extends ConsumerWidget {
         : null;
     final canStop =
         currentActivity != null && currentActivity.threadId == threadId;
-    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     final menuItems = [
       if (canStop)
         AdaptivePopupMenuItem<String>(
@@ -280,6 +292,10 @@ class ThreadSessionMenuButton extends ConsumerWidget {
             if (!item.enabled) return;
             final value = item.value;
             if (value == null) return;
+            if (value == 'account_quota_pool') {
+              onOpenAccountQuotaPool?.call();
+              return;
+            }
             if (value == 'live_activity' && currentActivity != null) {
               unawaited(stopThreadLiveActivity(context, ref, currentActivity));
               return;

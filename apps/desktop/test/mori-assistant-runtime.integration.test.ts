@@ -1,3 +1,4 @@
+import { createMoriSdkTestBridge } from "./helpers/mori-sdk-test-bridge";
 import { expect, test } from "bun:test";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -550,6 +551,7 @@ for (const agent of ["pi", "claude"] as const) {
             });
           },
         });
+        const bridge=await createMoriSdkTestBridge(upstream.url.origin,"anthropic");
         try {
           const settings = {
             ...DEFAULT_MORI_ASSISTANT_SETTINGS,
@@ -575,6 +577,7 @@ for (const agent of ["pi", "claude"] as const) {
                       required: ["topic"],
                     },
                   },
+                  ...(!worker ? ["mori_start_subtask","mori_start_task"].map(name=>({name,description:"test dispatch",inputSchema:{type:"object",properties:{}}})) : []),
                 ],
                 callTool: async (name, args): Promise<string> => {
                   calls.push({ name, args });
@@ -588,11 +591,7 @@ for (const agent of ["pi", "claude"] as const) {
               },
               agent,
               path.join(root, agent),
-              {
-                providerId: "custom",
-                apiCompat: "anthropic",
-                gatewayBaseUrl: "http://127.0.0.1:" + upstream.port + "/v1",
-              },
+              bridge.route,
               (id) => {
                 if (native) expect(id).toBe(native);
                 native = id;
@@ -608,6 +607,16 @@ for (const agent of ["pi", "claude"] as const) {
             }
           }
           expect(calls).toEqual([{ name: toolName, args: { topic: "check" } }]);
+          const rendered=JSON.stringify(bodies);
+          if(worker){
+            expect(rendered).toContain("完成交办的任务，根据实际执行结果报告进度、证据和结论");
+            expect(rendered).toContain("不要擅自扩大任务范围、另行派发或直接向用户回复");
+            expect(rendered).not.toContain("项目开发用 mori_start_task");
+          }else{
+            expect(rendered).toContain("需要实际执行的工作，调用 mori_start_subtask 委派处理");
+            expect(rendered).toContain("涉及具体项目的开发、修改、测试或提交，调用 mori_start_task");
+          }
+          expect(rendered).not.toContain("不必机械委派");
           if (worker && agent === "pi")
             expect(JSON.stringify(bodies[1]?.messages)).toContain("add domestic products");
           expect(JSON.stringify(bodies.at(-1)?.messages)).toContain("verified-tool-result");
@@ -615,6 +624,7 @@ for (const agent of ["pi", "claude"] as const) {
           expect(bodies.some((body) => body.tools?.some((t) => t.name.includes(toolName)))).toBe(true);
           expect(bodies.some((body) => body.tools?.some((t) => /^bash$/i.test(t.name)))).toBe(false);
         } finally {
+          bridge.close();
           upstream.stop(true);
           await fs.rm(root, { recursive: true, force: true });
         }
@@ -747,7 +757,8 @@ for (const agent of ["codex", "claude", "pi"] as const) {
         return new Response(completedStream(protocol), { headers: { "Content-Type": "text/event-stream" } });
       },
     });
-    const route = { providerId: "custom", apiCompat: protocol, gatewayBaseUrl: "http://127.0.0.1:" + upstream.port + "/v1" } as const;
+    const bridge=agent==="codex"?undefined:await createMoriSdkTestBridge(upstream.url.origin,protocol);
+    const route = bridge?.route??{ providerId: "custom", apiCompat: protocol, gatewayBaseUrl: "http://127.0.0.1:" + upstream.port + "/v1" } as const;
     const settings = { ...DEFAULT_MORI_ASSISTANT_SETTINGS, agent, name: "TestMori",
       model: "custom-model", modelSource: "custom" as const, providerId: "custom" };
     let native: string | undefined;
@@ -783,6 +794,6 @@ for (const agent of ["codex", "claude", "pi"] as const) {
       expect(JSON.stringify(bodies.at(-1))).toContain("first restricted turn");
       expect(JSON.stringify(bodies)).toContain("restricted-test");
       expect(JSON.stringify(bodies)).toContain("TestMori");
-    } finally { upstream.stop(true); await fs.rm(root, { recursive: true, force: true }); }
+    } finally { bridge?.close(); upstream.stop(true); await fs.rm(root, { recursive: true, force: true }); }
   }, 30000);
 }

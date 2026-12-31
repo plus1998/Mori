@@ -80,6 +80,7 @@ function createHarness(initialThreads: ThreadSummary[] = [thread("main")],
       busyThreads.delete(id);
       const t = threads.get(id);
       if (t) t.status = "idle";
+      return {state:"confirmed",evidence:`fixture-native-terminal:${id}`};
     },
     cancelNotifications: () => {},
     changed: () => {

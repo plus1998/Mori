@@ -28,6 +28,8 @@ export type WorkEvent = keyof typeof WORK_EVENTS;
 export type WorkAction = keyof typeof WORK_ACTIONS;
 export type WorkRules = Record<WorkEvent, WorkAction>;
 export interface WorkExecution {
+  topicSpecRevision?: number;
+  topicAttempt?: string;
   key: string;
   status: DispatchJobStatus | ThreadStatus;
   projectPath?: string;

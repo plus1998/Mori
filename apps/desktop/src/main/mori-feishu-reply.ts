@@ -1,4 +1,4 @@
-import type { MoriAssistantImMessageMeta } from "../shared/mori-assistant";
+import type { MoriAssistantImMessageMeta, MoriFeishuBusinessReply } from "../shared/mori-assistant";
 import type { AssistantWorkItemRecord } from "../shared/im-operator";
 import { parseWorkUpdates, workUpdatePrompt, type WorkUpdate } from "./mori-feishu-work";
 import { redactThreadError } from "./mori-thread-errors";
@@ -33,26 +33,20 @@ export function sanitizeFeishuFailureReason(error: unknown): string {
 
 export function formatFeishuAssistantFailureNotice(error: unknown): string {
   const reason = sanitizeFeishuFailureReason(error);
-  return `本轮处理异常中断：${reason}\n你可以直接再次发送消息继续触发。`;
+  return `本轮处理异常中断：${reason}\n原消息已保留；执行或投递结果未确认时请先核对事项状态，无需重复发送。`;
 }
 
-export function formatFeishuTaskSummaryFailureNotice(
-  taskTitle: string,
-  statusText: string,
-  error: unknown,
-): string {
+export function formatFeishuFollowUpFailureNotice(title: string, error: unknown): string {
   const reason = sanitizeFeishuFailureReason(error);
-  return `工作会话「${taskTitle}」${statusText}，但助理整理结果时异常中断：${reason}\n你可以直接在这里回复继续触发，或到桌面端查看详情。`;
-}
-
-export function formatFeishuFollowUpFailureNotice(codes: string, error: unknown): string {
-  const reason = sanitizeFeishuFailureReason(error);
-  return `跟进事项 ${codes} 检查时异常中断：${reason}\n你可以直接在这里回复继续触发，或到桌面端查看详情。`;
+  return `跟进事项 ${title} 检查时异常中断：${reason}\n请在原事项查看待核对状态；不要自动重做已执行的动作。`;
 }
 
 // Only inspect the owner's actual message, never quotes, recalled history or tool output.
 export function requestsNoFeishuReply(text: string): boolean {
-  const instruction = text.trim();
+  // Literal examples/quoted or pasted material are not the owner's new
+  // delivery instruction. Only recognize standalone direct no-reply clauses.
+  const instruction=text.replace(/```[\s\S]*?```/g," ").replace(/`[^`]*`/g," ")
+    .replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\r\n]*"/g," ").trim();
   return /(?:^|[，,。！!；;\s])(?:请)?(?:不用|不需要|无需|不要|别)(?:再)?(?:在|给|往|向|通过|去)?(?:飞书群?|群|原群|本群|这里)?(?:里|中|内)?(?:回(?:复)?|发(?:送)?消息|通知)(?:我|消息)?(?:了)?(?:$|[，,。！!；;\s])/u.test(instruction)
     || /只(?:需|要)?在桌面(?:端)?(?:回复|回答|显示)/u.test(instruction)
     || /^(?:no (?:reply|response) (?:needed|required)|(?:please )?do not reply)[.!]?$/i.test(instruction);
@@ -77,10 +71,44 @@ export class FeishuReplyDelivery {
   private completingAttempted = false;
   private delivered = false;
   private completing = false;
+  private wakeReplyDeferred=false;
   private failure?: string;
   private preDispatchFailure?: string;
 
-  private constructor(private readonly destination: Destination, private readonly work?: WorkReview) {}
+  private constructor(private destination: Destination, private readonly work?: WorkReview, private wakeMessageId?:string,private readonly taskResult=false,private readonly requiresCompletion=true) {}
+
+  /** The native Get tool selected an exact, host-verified business message.
+   * The selection alone never constitutes a send receipt. */
+  bindWakeBusinessReply(proof:MoriFeishuBusinessReply,coverage?:unknown):boolean {
+    if(this.taskResult||this.destination.chatType!=="group"||(!this.wakeMessageId&&this.delivered))return false;
+    if(this.wakeMessageId&&this.destination.replyToMessageId!==proof.messageId){this.releaseWakeBusinessReply();return false;}
+    this.wakeMessageId??=this.destination.replyToMessageId;
+    this.destination={...this.destination,replyToMessageId:proof.messageId,replyInThread:false};
+    this.observeWakeCoverage(coverage);
+    return true;
+  }
+  releaseWakeBusinessReply(){
+    if(!this.taskResult&&this.wakeMessageId){
+      this.destination={...this.destination,replyToMessageId:this.wakeMessageId};
+      this.wakeMessageId=undefined;this.wakeReplyDeferred=false;
+    }
+  }
+  private observeWakeCoverage(value:unknown){
+    if(!this.wakeMessageId||this.taskResult||!value||typeof value!=="object")return false;
+    const receipt=value as Record<string,unknown>;
+    if(receipt.replyToMessageId!==this.destination.replyToMessageId)return false;
+    if(receipt.state==="sent"&&receipt.sent===true&&receipt.channelId===this.destination.channelId&&receipt.chatId===this.destination.chatId&&typeof receipt.messageId==="string"&&receipt.messageId.trim()){
+      this.delivered=true;this.wakeReplyDeferred=false;return true;
+    }
+    if((receipt.state==="pending"||receipt.state==="unknown")&&receipt.sent===false){
+      // No fictitious delivery: a distinct original turn/transport owns this
+      // action. Do not synthesize a second reply or reissue an uncertain send.
+      this.wakeReplyDeferred=true;
+      if(receipt.state==="unknown")this.uncertainAttempt=true;
+      return true;
+    }
+    return false;
+  }
 
   get workPrompt() {
     return this.work?.items.length ? `\n\n${workUpdatePrompt(this.work.items)}` : "";
@@ -95,12 +123,14 @@ export class FeishuReplyDelivery {
   }
 
   static forMessage(meta?: MoriAssistantImMessageMeta, work?: WorkReview) {
-    if (!meta?.requireFeishuReply || meta.platform !== "feishu" || !meta.senderIsOwner) return;
+    if ((!meta?.requireFeishuReply && !meta?.agentChoosesReply) || meta.platform !== "feishu" || !meta.senderIsOwner ||
+        meta.explicitNoFeishuReply || meta.topicResultReplyBlocked) return;
     if (!meta.channelId || !meta.chatId || !meta.platformMessageId) throw new Error("缺少原飞书消息的回复地址。");
     return new FeishuReplyDelivery({
       channelId: meta.channelId, chatId: meta.chatId, chatType: meta.chatType,
-      replyToMessageId: meta.platformMessageId, replyInThread: meta.inThread === true,
-    }, work);
+      replyToMessageId: meta.businessReplyTarget?.messageId??meta.platformMessageId, replyInThread: meta.businessReplyTarget?false:meta.inThread === true,
+    }, work, meta.businessReplyTarget?meta.platformMessageId:undefined, meta.topicResultReply===true,
+      meta.requireFeishuReply===true && (meta.topicResultReply===true || !meta.agentChoosesReply));
   }
 
   private matches(args: Record<string, unknown>) {
@@ -124,6 +154,18 @@ export class FeishuReplyDelivery {
       name !== "mori_im_send_file"
     ) return invoke(args);
     const progressOnly = name === "mori_im_send_message" && args.progressOnly === true && !this.completing;
+    if(this.wakeMessageId||this.taskResult){
+      // The durable Outbox fences the same logical action/result even when
+      // delivery is uncertain. Another factual reply or independent Agent
+      // action is not a blanket source-message prohibition.
+      if((args.channelId&&args.channelId!==this.destination.channelId)||(args.chatId&&args.chatId!==this.destination.chatId)||
+         (args.chatType&&args.chatType!==this.destination.chatType)||args.platformUserId||
+         (args.replyToMessageId&&args.replyToMessageId!==this.wakeMessageId&&args.replyToMessageId!==this.destination.replyToMessageId))
+        throw new Error("任务结果只能发送到已经核实的原业务消息。");
+      // Treat a send addressed to the pure @ as the same business reply.
+      // Preserve attachment/content fields and force only the exact destination.
+      args={...args,...this.destination};
+    }
     // Review fields are local bookkeeping and must never reach an IM adapter.
     const { workUpdates, ...outbound } = args;
     args = outbound;
@@ -144,7 +186,7 @@ export class FeishuReplyDelivery {
       const receipt = result as Record<string, unknown> | undefined;
       if (receipt?.sent === true && receipt.channelId === this.destination.channelId &&
           typeof receipt.messageId === "string" && receipt.messageId.trim() && this.matches(receipt)) {
-        if (!progressOnly) this.delivered = true;
+        if (!progressOnly||(this.wakeMessageId&&!this.taskResult)) this.delivered = true;
         if (updates.length) {
           try {
             this.work!.apply(updates, { ...this.destination, messageId: receipt.messageId });
@@ -170,7 +212,11 @@ export class FeishuReplyDelivery {
   }
 
   async finish(ask: (prompt: string) => Promise<void>) {
-    if (this.delivered) return;
+    if (this.delivered||this.wakeReplyDeferred) return;
+    // No send was chosen by the ordinary Agent: silence is an actual outcome.
+    // Only explicit result subscriptions or an observed, failed send intent
+    // justify the old narrowly fenced final delivery recovery.
+    if(!this.requiresCompletion&&!this.preDispatchFailure&&!this.uncertainAttempt)return;
     // Never retry a send whose delivery is uncertain, or copy a desktop answer to a group.
     // Pre-dispatch failures (such as image upload permission errors) never reached the message send API,
     // so allow a single text-only follow-up reply to explain the result to the original Feishu chat.

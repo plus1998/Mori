@@ -976,3 +976,80 @@ test("等待审批期间不绕过审批触发中途插入，审批结束后恢�
     ["404", "failed"],
   ]);
 });
+
+test("scoped WeChat queues ordinary messages while waiting and confirms only the original active batch",async()=>{
+  const dir=await mkdtemp(path.join(tmpdir(),"mori-wechat-scoped-"));directories.push(dir);
+  const file=path.join(dir,"state.json");
+  await writeFile(file,JSON.stringify({token:"token",userId:"user",cursor:"",inbox:[],outbox:[]}));
+  const first=Promise.withResolvers<string>(),secondPoll=Promise.withResolvers<void>();
+  const received:string[]=[],answers:string[]=[],sent:string[]=[];
+  let polls=0,steers=0;
+  const inbound=(id:string,text:string)=>({message_id:id,from_user_id:"user",context_token:"ctx-"+id,item_list:[{text_item:{text}}]});
+  globalThis.fetch=(async (url,init)=>{
+    if(String(url).endsWith("/getupdates")){
+      if(polls++===0)return Response.json({msgs:[inbound("1","原工作")],get_updates_buf:"c1"});
+      if(polls===2){await secondPoll.promise;return Response.json({msgs:[inbound("2","普通新消息"),inbound("3","允许 A12B34C5")],get_updates_buf:"c2"});}
+      return new Promise<Response>((_,reject)=>{if(init?.signal?.aborted)reject(init.signal.reason);else init?.signal?.addEventListener("abort",()=>reject(init.signal?.reason),{once:true});});
+    }
+    if(String(url).endsWith("/getconfig"))return Response.json({typing_ticket:"ticket"});
+    if(String(url).endsWith("/sendtyping"))return Response.json({});
+    if(String(url).endsWith("/sendmessage")){sent.push(JSON.parse(String(init?.body)).msg.client_id);return Response.json({});}
+    throw new Error("unexpected "+String(url));
+  }) as typeof fetch;
+  const wechat=new MoriAssistantWechat(file,{
+    changed(){},scopedQueue:()=>true,
+    receive:async(_text,id,_images,pairing)=>{expect(pairing).toBe(createHash("sha256").update("user").digest("hex"));received.push(id);
+      if(id==="1"){wechat.setWaitingForInput(true);secondPoll.resolve();return first.promise;}
+      return "新工作结果";},
+    steerIfRunning:async()=>{steers++;return {status:"steered"};},
+    respondIfPending:async(text,id,original,pairing)=>{expect(original).toBe("1");expect(id).toBe("3");expect(pairing).toBe(createHash("sha256").update("user").digest("hex"));answers.push(text);return true;},
+  });
+  await wechat.load();await wechat.setEnabled(true);
+  try{
+    await until(()=>answers.length===1);
+    expect(answers).toEqual(["允许 A12B34C5"]);
+    expect(received).toEqual(["1"]);expect(steers).toBe(0);
+    wechat.setWaitingForInput(false);first.resolve("原工作结果");
+    await until(()=>sent.length===2);
+    expect(received).toEqual(["1","2"]);expect(sent).toEqual(["mori-1","mori-2"]);
+    expect(steers).toBe(0);
+  }finally{secondPoll.resolve();first.resolve("cleanup");await wechat.close();}
+});
+
+test("scoped recovery only consults durable host receipt and retains unknown original image refs",async()=>{
+  const dir=await mkdtemp(path.join(tmpdir(),"mori-wechat-recovery-"));directories.push(dir);
+  const file=path.join(dir,"state.json");
+  const originalImage={media:{encrypt_query_param:"synthetic-reference",aes_key:"synthetic-key",encrypt_type:1}};
+  await writeFile(file,JSON.stringify({token:"token",userId:"user",cursor:"c1",outbox:[],inbox:[
+    {id:"known",userId:"user",contextToken:"c1",text:"已接受原任务",status:"running"},
+    {id:"unknown",userId:"user",contextToken:"c2",text:"未确认原图",images:[originalImage],status:"running"},
+  ]}));
+  let calls=0,raw=0,polls=0;
+  const sent:string[]=[];
+  globalThis.fetch=(async(url,init)=>{
+    if(String(url).endsWith("/getupdates")){
+      if(polls++===0)return Response.json({msgs:[],get_updates_buf:"c2"});
+      return new Promise<Response>((_,reject)=>{if(init?.signal?.aborted)reject(init.signal.reason);else init?.signal?.addEventListener("abort",()=>reject(init.signal?.reason),{once:true});});
+    }
+    if(String(url).endsWith("/getconfig"))return Response.json({typing_ticket:"ticket"});
+    if(String(url).endsWith("/sendtyping"))return Response.json({});
+    if(String(url).endsWith("/sendmessage")){sent.push(JSON.parse(String(init?.body)).msg.client_id);return Response.json({});}
+    throw new Error("unexpected "+String(url));
+  }) as typeof fetch;
+  const wechat=new MoriAssistantWechat(file,{
+    changed(){},scopedQueue:()=>true,
+    receive:async()=>{raw++;return "不应重发";},
+    resumeMessage:async(id)=>{calls++;if(id==="known")return {reply:"恢复确认过的回复"};throw new Error("原微信消息执行结果待核对");}
+  });
+  await wechat.load();await wechat.setEnabled(true);
+  try{
+    await until(()=>sent.length===2);
+    expect(raw).toBe(0);expect(calls).toBe(2);
+    expect(sent).toEqual(["mori-known","mori-error-unknown"]);
+    await expect(wechat.enqueueNotification("不要跨配对","wx:"+"a".repeat(64)+":known","wrong-pair")).rejects.toThrow("配对身份");
+  }finally{await wechat.close();}
+  const state=JSON.parse(await readFile(file,"utf8"));
+  expect(state.inbox[0].status).toBe("done");
+  expect(state.inbox[1]).toMatchObject({status:"failed",resumeOnly:true,images:[originalImage]});
+  expect(state.inbox[1].error).not.toContain("重新发送");
+});

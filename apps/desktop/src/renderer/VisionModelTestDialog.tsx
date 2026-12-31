@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -168,7 +169,7 @@ export function VisionModelTestDialog({
             ) : (
               <>
                 <h3 className="vision-test-output-label">{t("visionTest.error")}</h3>
-                <pre className="vision-test-output">{result.error}</pre>
+                <pre className="vision-test-output">{formatUserFacingError(result.error, { translate: t })}</pre>
               </>
             )}
           </div>

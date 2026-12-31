@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ShareAction } from "./FileSharePanel";
 import { ChevronDown, Copy, ExternalLink, FolderOpen } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -161,7 +162,7 @@ export function WorkspaceFileOpenActions({
           </button>
         </div>
       ) : null}
-      {actionError ? <p className="workspace-file-header__action-error" role="alert">{actionError}</p> : null}
+      {actionError ? <p className="workspace-file-header__action-error" role="alert"><UserFacingErrorText error={actionError} /></p> : null}
     </div>
   );
 }

@@ -215,7 +215,7 @@ export function ImageGenerationSettingsPanel({ settings, onChange, onError, onMa
               }}
             >
               <option value="api">API</option>
-              <option value="chatgpt_login">ChatGPT Login</option>
+              <option value="chatgpt_login">{t("settings.imageGeneration.providerCodexShort")}</option>
             </SettingsSelect>
           )}
         />

@@ -3,10 +3,11 @@ import { randomUUID } from "node:crypto";
 import { access, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { buildCodexGatewayModelAlias } from "@eco/runtime/codex-config-sync";
 import { buildEcoPiModel, mapApiCompatToPiAuthProvider } from "@eco/runtime/pi-model-bridge";
+import { PiTrackedInputs } from "@eco/runtime/pi-tracked-input";
 import type { MoriAssistantMessageSource, MoriAssistantSettings } from "../shared/mori-assistant";
 import type { AssistantCustomProviderRoute } from "./mori-assistant-runtime";
+import type { AssistantSdkGatewayBinding } from "./mori-assistant-sdk-binding";
 import {
   type AssistantSession,
   type AssistantSessionHost,
@@ -21,13 +22,16 @@ import { MoriAssistantToolGateway } from "./mori-assistant-tool-gateway";
 export class AssistantSdkSession implements AssistantSession {
   private readonly abort = new AbortController();
   private readonly gateway: MoriAssistantToolGateway;
-  private pi?: AgentSession;
+  private pi:AgentSession|undefined;
   private claudeServer?: { type: "http"; url: string; headers: Record<string, string> };
   private resume: string | undefined;
   private model = "";
   private instructions = "";
-  private readonly base: string;
-  private readonly localKey = randomUUID();
+  private binding:AssistantSdkGatewayBinding|undefined;
+  private selectedModel:string|undefined;
+  private sending=false;
+  private bindingClose:Promise<void>|undefined;
+  private activePiTurn:{session:AgentSession;turnId:string;tracker:PiTrackedInputs}|undefined;
 
   constructor(
     private host: AssistantSessionHost,
@@ -37,17 +41,49 @@ export class AssistantSdkSession implements AssistantSession {
     private captured: (id: string) => void,
     private executable?: string,
   ) {
-    this.base = route.gatewayBaseUrl.replace(/\/v1\/?$/, "");
     this.gateway = new MoriAssistantToolGateway(host.tools, host.callTool, "mori");
   }
 
+  private verifyAuthority():void {
+    this.abort.signal.throwIfAborted();
+    this.host.verifyModelRequest?.();
+    this.host.restricted?.verify();
+  }
+  private revokeBinding():Promise<void>{
+    if(this.bindingClose)return this.bindingClose;
+    const binding=this.binding;this.binding=undefined;
+    if(!binding)return Promise.resolve();
+    this.bindingClose=binding.close();
+    return this.bindingClose;
+  }
+
   async openThread(settings: MoriAssistantSettings, existing?: string, key?: string) {
+    this.verifyAuthority();
+    if(this.binding){
+      if(this.selectedModel!==settings.model||(existing&&existing!==this.resume))throw new Error("不能把现有 SDK 凭据用于其他会话或模型。");
+      return this.resume;
+    }
+    if(!this.route.openSdkBinding)throw new Error("SDK 模型连接缺少已授权的 Gateway 绑定。");
+    this.selectedModel=settings.model;
+    const binding=await this.route.openSdkBinding({model:settings.model,agent:this.agent,
+      ...(this.host.gatewayThreadId?{threadId:this.host.gatewayThreadId}:{}),
+      verify:()=>this.verifyAuthority(),active:()=>this.sending&&!this.abort.signal.aborted});
+    this.binding=binding;
+    try{
+      this.verifyAuthority();
+      return await this.openBoundThread(settings,binding,existing,key);
+    }catch(error){
+      await this.close().catch(()=>{});
+      throw error;
+    }
+  }
+
+  private async openBoundThread(settings:MoriAssistantSettings,binding:AssistantSdkGatewayBinding,existing?:string,key?:string){
     await mkdir(this.host.cwd, { recursive: true });
     await mkdir(this.home, { recursive: true, mode: 0o700 });
-    const route = this.route;
-    const candidate = route.candidateModelIds?.[settings.model];
-    if (route.candidateModelIds && !candidate) throw new Error("所选模型已从供应商配置移除。");
-    this.model = buildCodexGatewayModelAlias(route.providerId, settings.model, route.apiCompat, candidate);
+    const base=binding.baseUrl.replace(/\/v1\/?$/,"");
+    const apiCompat=binding.apiCompat,localKey=binding.apiKey;
+    this.model=binding.aliasModelId;
     this.instructions = assistantInstructions(this.host, settings, key ?? this.home);
     if (this.agent === "claude") {
       const config = await this.gateway.start();
@@ -67,7 +103,7 @@ export class AssistantSdkSession implements AssistantSession {
       allowModelNetwork: false,
       refreshOnCreate: false,
     });
-    await modelRuntime.setRuntimeApiKey(mapApiCompatToPiAuthProvider(route.apiCompat), this.localKey);
+    await modelRuntime.setRuntimeApiKey(mapApiCompatToPiAuthProvider(apiCompat), localKey);
     const settingsManager = pi.SettingsManager.inMemory({ retry: { enabled: false }, cacheWarming: "off" });
     const opts = { cwd: this.host.cwd, agentDir: this.home, settingsManager };
     const loader = new pi.DefaultResourceLoader({
@@ -90,18 +126,18 @@ export class AssistantSdkSession implements AssistantSession {
       ? pi.SessionManager.open(path.join(dir, existing), dir, opts.cwd)
       : pi.SessionManager.create(opts.cwd, dir);
     const model = buildEcoPiModel({
-      bridgeBaseUrl: route.apiCompat === "anthropic" ? this.base : route.gatewayBaseUrl,
+      bridgeBaseUrl: apiCompat === "anthropic" ? base : base+"/v1",
       bridgeModelId: this.model,
-      apiCompat: route.apiCompat,
+      apiCompat,
       ...(restricted ? { headers: { "x-eco-omit-log-content": "1" } } : {}),
     });
-    if (restricted) {
-      // Pin the Bridge protocol. Pi's built-in OpenAI provider otherwise selects Responses.
-      model.provider = "mori-colleague";
+    if (restricted||apiCompat==="openai_chat_completions") {
+      // Pin the Bridge protocol. Pi's built-in OpenAI provider can otherwise select Responses.
+      model.provider = restricted?"mori-colleague":"mori-assistant";
       modelRuntime.registerProvider(model.provider, {
-        baseUrl: model.baseUrl, api: model.api, apiKey: this.localKey, models: [model as never],
+        baseUrl: model.baseUrl, api: model.api, apiKey: localKey, models: [model as never],
       });
-      await modelRuntime.setRuntimeApiKey(model.provider, this.localKey);
+      await modelRuntime.setRuntimeApiKey(model.provider,localKey);
     }
     const result = await pi.createAgentSession({
       ...opts,
@@ -149,20 +185,55 @@ export class AssistantSdkSession implements AssistantSession {
     return Boolean(this.pi?.isStreaming);
   }
 
-  async steer(text: string, source?: MoriAssistantMessageSource, paths: string[] = [], messageId?: string) {
-    if (paths.length) throw new AssistantSteerError("当前 SDK 助理仅接入文字消息。", false);
-    if (!this.pi?.isStreaming) throw new AssistantSteerError("当前 Agent 不支持本轮中途插话。", false);
-    checkAssistantTools("Pi", requiredAssistantTools(this.host.tools, source), this.pi.getActiveToolNames());
-    await this.pi.steer([assistantChannelInstructions(this.host, source, messageId), text].filter(Boolean).join("\n"));
+  async steer(text: string, source?: MoriAssistantMessageSource, paths: string[] = [], messageId?: string,clientId?:string) {
+    try{
+      this.verifyAuthority();
+      if(!this.binding)throw new Error("SDK 会话凭据已失效。");
+      if(paths.length)throw new Error("当前 SDK 助理仅接入文字消息。");
+      if(!this.pi?.isStreaming)throw new Error("当前 Agent 不支持本轮中途插话。");
+      checkAssistantTools("Pi",requiredAssistantTools(this.host.tools,source),this.pi.getActiveToolNames());
+    }catch(error){throw new AssistantSteerError(error instanceof Error?error.message:String(error),false);}
+    const session=this.pi!,prompt=[assistantChannelInstructions(this.host,source,messageId),text].filter(Boolean).join("\n");
+    // Ordinary native input remains the existing extension/user path; only the
+    // host's stable Bus command gets a typed, exact native receipt.
+    if(!clientId){await session.steer(prompt);return;}
+    const turn=this.activePiTurn;
+    if(!turn||turn.session!==session||!this.resume)throw new AssistantSteerError("原 Pi 回合已改变，未投递。",false);
+    const nativeId=this.resume;
+    const disposition=await turn.tracker.steer(prompt,{
+      commandId:clientId,
+      onConsumed:token=>{
+        if(this.activePiTurn===turn&&this.pi===session)
+          this.host.onSteerConsumed?.(clientId,{nativeId,turnId:turn.turnId,token});
+      },
+      onUnconfirmed:()=>{
+        if(this.activePiTurn===turn&&this.pi===session)this.host.onSteerUnconfirmed?.(clientId);
+      },
+    });
+    if(disposition==="not_delivered")throw new AssistantSteerError("原 Pi 回合已结束，未投递。",false);
+    if(disposition==="unknown")throw new AssistantSteerError("Pi 插话原生回执未知，不自动重投。",true);
   }
 
   async send(
     text: string,
-    _settings: MoriAssistantSettings,
+    settings: MoriAssistantSettings,
     source?: MoriAssistantMessageSource,
     paths: string[] = [],
     messageId?: string,
   ) {
+    if(this.sending)throw new Error("SDK 会话已有正在执行的回合。");
+    this.sending=true;
+    try{
+      this.verifyAuthority();
+      const binding=this.binding;
+      if(!binding||settings.model!==this.selectedModel)throw new Error("SDK 会话凭据或当前执行绑定无效。");
+      await this.sendBound(binding,text,source,paths,messageId);
+    }
+    catch(error){await this.close().catch(()=>{});throw error;}
+    finally{this.sending=false;}
+  }
+
+  private async sendBound(binding:AssistantSdkGatewayBinding,text:string,source?:MoriAssistantMessageSource,paths:string[]=[],messageId?:string){
     const images = await Promise.all(paths.map(async file => {
       const bytes = await readFile(file);
       return { type: "image" as const, data: bytes.toString("base64"), mimeType: detectInboundImageMediaType(bytes) };
@@ -173,7 +244,12 @@ export class AssistantSdkSession implements AssistantSession {
     const prompt = [assistantChannelInstructions(this.host, source, messageId), text].filter(Boolean).join("\n");
     const id = randomUUID();
     if (this.pi) {
-      checkAssistantTools("Pi", required, this.pi.getActiveToolNames());
+      const session=this.pi;
+      checkAssistantTools("Pi", required, session.getActiveToolNames());
+      // One tracker per actual turn/physical SDK session. Settling or closing
+      // this generation marks only its unmatched commands unknown.
+      const turn={session,turnId:id,tracker:new PiTrackedInputs(session)};
+      this.activePiTurn=turn;
       let output = "";
       let failure = "";
       const off = this.pi.subscribe((event) => {
@@ -201,8 +277,10 @@ export class AssistantSdkSession implements AssistantSession {
         this.captured(this.resume!);
         if (output) this.host.onText(id, output, true);
       } finally {
+        turn.tracker.close();
+        if(this.activePiTurn===turn)this.activePiTurn=undefined;
         off();
-        this.pi.clearQueue();
+        session.clearQueue();
       }
       return;
     }
@@ -244,8 +322,8 @@ export class AssistantSdkSession implements AssistantSession {
           PATH: process.env.PATH,
           HOME: this.home,
           CLAUDE_CONFIG_DIR: this.home,
-          ANTHROPIC_BASE_URL: this.base,
-          ANTHROPIC_API_KEY: this.localKey,
+          ANTHROPIC_BASE_URL: binding.baseUrl.replace(/\/v1\/?$/,""),
+          ANTHROPIC_API_KEY: binding.apiKey,
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
         },
@@ -285,12 +363,19 @@ export class AssistantSdkSession implements AssistantSession {
   }
 
   async cancel() {
+    this.activePiTurn?.tracker.close();
     this.abort.abort();
-    await this.pi?.abort();
+    const closing=this.revokeBinding(); // synchronously deny new requests before waiting
+    try{await this.pi?.abort();}finally{await closing;}
   }
   async close() {
+    this.activePiTurn?.tracker.close();
     this.abort.abort();
-    this.pi?.dispose();
-    await this.gateway.close();
+    const closing=this.revokeBinding();
+    try{await this.pi?.abort();}
+    finally{
+      this.pi?.dispose();this.pi=undefined;
+      await Promise.all([this.gateway.close(),closing]);
+    }
   }
 }

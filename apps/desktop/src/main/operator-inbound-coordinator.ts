@@ -34,6 +34,7 @@ interface PendingDebounceBucket {
 }
 
 interface QueuedBatchItem {
+  urgent?:boolean;
   batch: MessageBatchRecord;
   principal: PrincipalRecord;
   latestMessage: NormalizedInboundMessage;
@@ -42,6 +43,7 @@ interface QueuedBatchItem {
 export interface OperatorInboundCoordinatorDeps {
   ownerSubtaskControls?: boolean;
   colleagueSessions?: boolean;
+  independentMessages?: boolean;
   getFlowControl(): InboundCoordinatorFlowControl;
   getPolicyRevision(): number;
   onBatchUpdated(batch: MessageBatchRecord): void;
@@ -78,6 +80,8 @@ export class OperatorInboundCoordinator {
   private closed = false;
 
   constructor(private readonly deps: OperatorInboundCoordinatorDeps) {}
+
+  get busy():boolean{return this.activeTotal>0||this.queue.length>0||this.controlRunning;}
 
   private nowMs(): number {
     return this.deps.now ? this.deps.now() : Date.now();
@@ -134,6 +138,7 @@ export class OperatorInboundCoordinator {
     message: NormalizedInboundMessage;
     principal: PrincipalRecord;
     batchId?: string;
+    urgent?:boolean;
   }): { batch: MessageBatchRecord; coalesced: boolean } {
     if (this.closed) {
       throw new Error("OperatorInboundCoordinator 已关闭。");
@@ -160,7 +165,7 @@ export class OperatorInboundCoordinator {
     const control = this.deps.ownerSubtaskControls && principal.role === "owner" &&
       message.platform === "feishu" && !message.attachments.length &&
       !!matchSubtaskCommand(message.text, quote);
-    const existing = !control && this.buckets.get(key);
+    const existing = !control && !this.deps.independentMessages && this.buckets.get(key);
     if (existing) {
       const nextText = [existing.batch.combinedText, input.message.text]
         .map((s) => s.trim())
@@ -218,11 +223,12 @@ export class OperatorInboundCoordinator {
       return { batch, coalesced: false };
     }
 
-    if (fc.debounceWindowMs <= 0) {
+    if (fc.debounceWindowMs <= 0 || this.deps.independentMessages) {
       this.enqueueReady({
         batch,
         principal: input.principal,
         latestMessage: input.message,
+        ...(input.urgent?{urgent:true}:{}),
       });
       return { batch, coalesced: false };
     }
@@ -297,6 +303,7 @@ export class OperatorInboundCoordinator {
   private enqueueReady(item: QueuedBatchItem): void {
     this.queue.push(item);
     this.queue.sort((a, b) => {
+      if(Boolean(a.urgent)!==Boolean(b.urgent))return a.urgent?-1:1;
       if (a.batch.priority !== b.batch.priority) {
         return a.batch.priority - b.batch.priority;
       }
@@ -324,10 +331,16 @@ export class OperatorInboundCoordinator {
     const maxNonOwner = maxTotal >= 2 ? maxTotal - 1 : 1;
 
     while (this.activeTotal < maxTotal && this.queue.length > 0) {
-      const nextIndex = this.queue.findIndex((item) => {
-        if (item.batch.priority === 0) return true;
-        return this.activeNonOwner < maxNonOwner;
-      });
+      let nextIndex = -1;
+      const aged=this.nowMs()-30_000;
+      // Bounded aging means an ongoing stream of owner's work cannot starve a colleague.
+      for(let i=0;i<this.queue.length;i++){
+        const item=this.queue[i]!;
+        if(item.batch.priority!==0 && this.activeNonOwner>=maxNonOwner)continue;
+        if(Date.parse(item.batch.createdAt)<=aged &&
+            (nextIndex<0 || Date.parse(item.batch.createdAt)<Date.parse(this.queue[nextIndex]!.batch.createdAt))) nextIndex=i;
+      }
+      if(nextIndex<0)nextIndex=this.queue.findIndex(item=>item.batch.priority===0||this.activeNonOwner<maxNonOwner);
       if (nextIndex === -1) break;
 
       const [next] = this.queue.splice(nextIndex, 1);

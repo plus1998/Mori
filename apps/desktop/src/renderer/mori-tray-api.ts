@@ -79,7 +79,6 @@ export function trayRestoreScrollTop(input: {
 
 /** localStorage keys owned exclusively by the tray window. Never reuse main-window draft keys. */
 export const MORI_TRAY_SELECTED_ASSISTANT_KEY = "mori-tray:selected-assistant";
-export const MORI_TRAY_LAST_THREAD_PREFIX = "mori-tray:last-thread:";
 export const MORI_TRAY_DRAFT_PREFIX = "mori-tray:draft:";
 
 export function readTraySelectedAssistant(storage: Pick<Storage, "getItem"> | undefined): string | undefined {
@@ -105,50 +104,13 @@ export function writeTraySelectedAssistant(
 }
 
 export function trayDraftKey(assistantId: string, threadId: string | undefined): string {
-  // `undefined` is the backend-resolved default thread (current/recent, or blank
-  // when there is none). There is no explicit "new conversation" entry point,
-  // so the default bucket is the only non-explicit draft key.
+  // Undefined is the canonical live composer bucket. Explicit historical
+  // thread keys are retained only for legacy draft compatibility.
   return `${assistantId}::${threadId ?? "default"}`;
 }
 
 export function trayDraftStorageKey(assistantId: string, threadId: string | undefined): string {
   return `${MORI_TRAY_DRAFT_PREFIX}${trayDraftKey(assistantId, threadId)}`;
-}
-
-export function trayLastThreadStorageKey(assistantId: string): string {
-  return `${MORI_TRAY_LAST_THREAD_PREFIX}${assistantId}`;
-}
-
-/**
- * Read the remembered thread for an assistant.
- * `undefined` means no explicit memory: ask the backend for its current/recent
- * desktop thread (or a blank, sendable snapshot when there is none).
- */
-export function readTrayLastThread(
-  storage: Pick<Storage, "getItem"> | undefined,
-  assistantId: string,
-): string | undefined {
-  if (!storage) return undefined;
-  try {
-    const value = storage.getItem(trayLastThreadStorageKey(assistantId));
-    return value ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function writeTrayLastThread(
-  storage: Pick<Storage, "setItem" | "removeItem"> | undefined,
-  assistantId: string,
-  threadId: string | undefined,
-): void {
-  if (!storage) return;
-  try {
-    if (threadId) storage.setItem(trayLastThreadStorageKey(assistantId), threadId);
-    else storage.removeItem(trayLastThreadStorageKey(assistantId));
-  } catch {
-    // Draft memory is best-effort; the in-memory selection still applies.
-  }
 }
 
 export function readTrayDraft(
@@ -175,7 +137,7 @@ export function writeTrayDraft(
     if (text) storage.setItem(trayDraftStorageKey(assistantId, threadId), text);
     else storage.removeItem(trayDraftStorageKey(assistantId, threadId));
   } catch {
-    // See writeTrayLastThread.
+    // Draft persistence is best-effort.
   }
 }
 
@@ -285,12 +247,8 @@ export function traySnapshotMatchesSelection(
   return true;
 }
 
-/**
- * The thread a send/pagination/open-main must target: the explicit selection,
- * or the thread the backend resolved for the default view. `undefined` only
- * when the resolved view is a confirmed blank (no desktop history yet).
- */
-export function traySendTargetId(
+/** Read/pagination target only. A historical selection is never a send target. */
+export function trayViewTargetId(
   selectedThreadId: string | undefined,
   snapshot: Pick<MoriAssistantSnapshot, "currentThreadId"> | undefined,
 ): string | undefined {

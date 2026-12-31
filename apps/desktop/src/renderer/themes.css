@@ -9,7 +9,7 @@
   --bg-elevated: #272727;
   --bg-elevated-hover: #303030;
   --bg-input: #242424;
-  --bg-overlay: rgba(0, 0, 0, 0.55);
+  --bg-overlay: rgba(0, 0, 0, 0.48);
   --bg-menu: #272727;
   --bg-composer: #272727;
   --text-primary: #ededed;
@@ -216,7 +216,7 @@
   --bg-elevated: #ffffff;
   --bg-elevated-hover: #f3f3f3;
   --bg-input: #ffffff;
-  --bg-overlay: rgba(0, 0, 0, 0.35);
+  --bg-overlay: rgba(255, 255, 255, 0.62);
   --bg-menu: #ffffff;
   --bg-composer: #ffffff;
   --text-primary: #242424;

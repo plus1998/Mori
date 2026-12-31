@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LoaderCircle, CircleAlert, RotateCw } from "lucide-react";
@@ -54,8 +55,8 @@ export function DesktopUpdateNotice({ state, onInstall, onRetry, onOpenRelease }
         <p>{t(details.elapsedSeconds >= 120 ? "update.waitLonger" : "update.installHint")}</p>
       ) : null}
       {busy ? <p className="desktop-update-notice-elapsed">{t("update.elapsed", { time: updateClock(details.elapsedSeconds) })}</p> : null}
-      {state.monitorError ? <p>{t("update.monitorUnavailable", { detail: state.monitorError })}</p> : null}
-      {error ? <p className="desktop-update-notice-error">{errorKey ? t(errorKey) : state.error || t("update.error")}</p> : null}
+      {state.monitorError ? <p>{t("update.monitorUnavailable", { detail: formatUserFacingError(state.monitorError, { translate: t }) })}</p> : null}
+      {error ? <p className="desktop-update-notice-error">{errorKey ? t(errorKey) : state.error ? formatUserFacingError(state.error, { translate: t }) : t("update.error")}</p> : null}
       {ready || error ? <div className="desktop-update-notice-actions">
         <button type="button" onClick={ready ? onInstall : onRetry}>{t(ready ? "update.restart" : "common.retry")}</button>
         {error ? <button type="button" onClick={onOpenRelease}>{t("update.openRelease")}</button> : null}

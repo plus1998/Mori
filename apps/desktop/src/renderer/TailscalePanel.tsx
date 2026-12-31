@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Check, Link2, Loader2, QrCode, ShieldCheck, SlidersHorizontal, Smartphone, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -102,7 +103,7 @@ export function TailscalePanel({ control }: { control: (action: Action, deviceId
         </button>
       )}
     >
-      {error && !editing && <p className="cs-error" role="alert">{displayError}</p>}
+      {error && !editing && <p className="cs-error" role="alert"><UserFacingErrorText error={displayError} /></p>}
       {editing && state && (
         <AddressDialog state={state} busy={busy} error={displayError}
           clearError={() => setError("")}
@@ -165,7 +166,7 @@ function AddressDialog({ state, busy, error, clearError, save, onClose }: {
           <code>{state.endpoint.host}:{state.endpoint.port}</code>
           {state.endpoint.dns && <code>{state.endpoint.dns}</code>}
         </div>}
-        {error && <p className="cs-error" role="alert">{error}</p>}
+        {error && <p className="cs-error" role="alert"><UserFacingErrorText error={error} /></p>}
         <div className="ts-actions">
           <button type="button" className="cs-btn cs-btn--ghost" disabled={busy} onClick={onClose}>{t("common.cancel")}</button>
           <button type="submit" className="cs-btn cs-btn--accent" disabled={busy || (manual && !address.trim())}>
@@ -208,7 +209,7 @@ function DeviceDialog({ devices, error, busy, revoke, onClose }: {
           </div>
         ))}
         {!devices.length && <span>{t("settings.center.tailscale.noDevices")}</span>}
-        {error && <p className="cs-error" role="alert">{error}</p>}
+        {error && <p className="cs-error" role="alert"><UserFacingErrorText error={error} /></p>}
         <button className="cs-btn cs-btn--block" type="button" onClick={onClose}>{t("common.done")}</button>
       </div>
     </dialog>
@@ -260,7 +261,7 @@ function PairingDialog({ qr, paired, expired, refresh, status, error, onClose }:
           </button>
         )}
         <span className="ts-status" role="status" data-online={paired}>{status}</span>
-        {error && <p className="cs-error" role="alert">{error}</p>}
+        {error && <p className="cs-error" role="alert"><UserFacingErrorText error={error} /></p>}
         {paired ? (
           <button type="button" className="cs-btn cs-btn--accent cs-btn--block" onClick={onClose}>{t("common.done")}</button>
         ) : (

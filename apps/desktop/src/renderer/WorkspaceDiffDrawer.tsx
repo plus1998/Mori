@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ShareAction } from "./FileSharePanel";
 import { CodeXml, Diff, Eye, FolderOpen, X } from "lucide-react";
 import { Component, lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
@@ -161,7 +162,7 @@ function WorkspaceDiffFilePreview({
   if (fileError) {
     return (
       <p className="workspace-diff-empty" role="alert">
-        {fileError}
+        <UserFacingErrorText error={fileError} />
       </p>
     );
   }
@@ -400,13 +401,13 @@ export function WorkspaceDiffPanel({
         <div className="workspace-diff-drawer-state">{t("workspace.diff.loading")}</div>
       ) : error && files.length === 0 ? (
         <div className="workspace-diff-drawer-state workspace-diff-drawer-error" role="alert">
-          {error}
+          <UserFacingErrorText error={error} />
         </div>
       ) : (
         <>
           {error ? (
             <div className="workspace-diff-drawer-error-banner" role="alert">
-              {error}
+              <UserFacingErrorText error={error} />
             </div>
           ) : null}
           <div className="workspace-diff-drawer-body">

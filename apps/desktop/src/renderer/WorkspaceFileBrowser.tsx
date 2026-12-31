@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ShareAction } from "./FileSharePanel";
 import {
   ChevronRight,
@@ -385,7 +386,7 @@ export function WorkspaceFileBrowser({ workspacePath, threadId, target }: Worksp
         {treeError ? (
           <div className="workspace-file-browser__tree-error" role="status">
             <span>
-              {t("fileBrowser.directoryLoadFailed")}: {treeError}
+              {t("fileBrowser.directoryLoadFailed")}: <UserFacingErrorText error={treeError} />
             </span>
             <button type="button" onClick={() => void loadDirectory(workspacePath)}>
               <RotateCcw size={13} aria-hidden="true" />
@@ -497,7 +498,7 @@ export function WorkspaceFileBrowser({ workspacePath, threadId, target }: Worksp
         ) : status === "error" ? (
           <div className="workspace-file-browser__error">
             <p>
-              {t("fileBrowser.readFailed")}: {errorMessage || t("fileBrowser.unknownError")}
+              {t("fileBrowser.readFailed")}: <UserFacingErrorText error={errorMessage || t("fileBrowser.unknownError")} />
             </p>
             <button type="button" onClick={retryActiveFile} disabled={!activeTarget}>
               <RotateCcw size={13} aria-hidden="true" />

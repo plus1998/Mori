@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, CircleCheck, Copy, Globe2, Link2, Loader2, RefreshCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -132,7 +133,7 @@ export function CodexExternalLoginDialog({ accountId, onClose }: { accountId: st
         </section>
         {session && !ended && !remaining ? <p role="status" className="codex-external-feedback is-error">{t("settings.openaiAccounts.externalExpired")}</p> : null}
         {notice ? <p role="status" className={`codex-external-feedback${success ? " is-success" : ""}`}>{success ? <CircleCheck size={16} /> : <Loader2 size={14} className="mcp-spin" />}{notice}</p> : null}
-        {error ? <p role="alert" className="codex-external-feedback is-error">{error}</p> : null}
+        {error ? <p role="alert" className="codex-external-feedback is-error"><UserFacingErrorText error={error} /></p> : null}
         {copied ? <span className="sr-only" role="status">{t("settings.openaiAccounts.externalCopied")}</span> : null}
       </div>
       <footer className="codex-external-footer">

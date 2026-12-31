@@ -1,3 +1,4 @@
+import { formatUserFacingError, redactErrorDetails } from "../shared/user-facing-error";
 import { BrowserWindow, clipboard, dialog, screen, type Session } from "electron";
 import type { AccountBrowserPage } from "./account-browser-page";
 import type { I18nKey } from "../shared/i18n-catalogs";
@@ -194,7 +195,9 @@ export class OpenAIAccountAssistant {
       window.on("page-title-updated", (event) => event.preventDefault());
       window.webContents.setWindowOpenHandler(({ url }) => {
         if (/^https?:\/\//u.test(url)) void window.loadURL(url).catch((error: unknown) => {
-          dialog.showErrorBox(this.deps.text("assistant.inboxOpenFailed"), error instanceof Error ? error.message : String(error));
+          const raw = error instanceof Error ? error.message : String(error);
+          console.warn("[eco] account inbox failed:", redactErrorDetails(raw));
+          dialog.showErrorBox(this.deps.text("assistant.inboxOpenFailed"), formatUserFacingError(error, { translate: key => this.deps.text(key as I18nKey) }));
         });
         return { action: "deny" };
       });

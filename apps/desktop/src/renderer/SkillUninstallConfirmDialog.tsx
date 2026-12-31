@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useTranslation } from "react-i18next";
 import type { SkillInfo } from "../shared/skills";
 
@@ -41,7 +42,7 @@ export function SkillUninstallConfirmDialog({
         <div className="settings-modal-body">
           <p className="skill-uninstall-lead">{t("settings.skills.uninstallDescription")}</p>
           <code className="skill-uninstall-path">{skill.directory}</code>
-          {error ? <p className="settings-form-error">{error}</p> : null}
+          {error ? <p className="settings-form-error"><UserFacingErrorText error={error} /></p> : null}
         </div>
         <footer className="settings-modal-footer">
           <button type="button" className="settings-modal-cancel" onClick={onDismiss} disabled={busy}>

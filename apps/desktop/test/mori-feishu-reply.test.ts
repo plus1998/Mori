@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
-import { parseWorkReport } from "../src/main/mori-feishu-work";
 import {
   FeishuReplyDelivery,
   formatFeishuAssistantFailureNotice,
   formatFeishuFollowUpFailureNotice,
-  formatFeishuTaskSummaryFailureNotice,
   isFeishuReplyNotDispatchedError,
   markFeishuReplyNotDispatched,
   requestsNoFeishuReply,
@@ -25,6 +23,8 @@ test("explicit silence, non-owner traffic and unrelated turns do not trigger del
   expect(requestsNoFeishuReply("No reply needed.")).toBe(true);
   expect(requestsNoFeishuReply("")).toBe(false);
   expect(requestsNoFeishuReply("怎么又不回复我")).toBe(false);
+  expect(requestsNoFeishuReply("请分析这句话：「不用回复」，是什么意思？")).toBe(false);
+  expect(requestsNoFeishuReply('看看这段例子 "无需回复" 的语义')).toBe(false);
   expect(FeishuReplyDelivery.forMessage({ ...meta, requireFeishuReply: false })).toBeUndefined();
   expect(FeishuReplyDelivery.forMessage({ ...meta, senderIsOwner: false })).toBeUndefined();
   expect(FeishuReplyDelivery.forMessage()).toBeUndefined();
@@ -80,21 +80,17 @@ test("failure notice formatters redact URLs, local paths, tokens and preserve ac
   expect(notice).toContain("[URL_REDACTED]");
   expect(notice).not.toContain("daily-cloudcode-pa.googleapis.com");
   expect(notice).not.toContain("/Users/dev/secret");
-  expect(notice).toContain("继续触发");
+  expect(notice).toContain("无需重复发送");
 
   expect(sanitizeFeishuFailureReason("")).toBe("未知错误");
   expect(sanitizeFeishuFailureReason("x".repeat(400)).endsWith("…")).toBe(true);
   expect(sanitizeFeishuFailureReason("x".repeat(400)).length).toBeLessThanOrEqual(301);
 
-  const taskNotice = formatFeishuTaskSummaryFailureNotice("排查登录", "已完成", new Error("token=secret123 Bad Gateway"));
-  expect(taskNotice).toContain("排查登录");
-  expect(taskNotice).toContain("已完成");
-  expect(taskNotice).toContain("[REDACTED]");
-  expect(taskNotice).not.toContain("secret123");
-
-  const followUpNotice = formatFeishuFollowUpFailureNotice("W-001", new Error("Bad Gateway"));
-  expect(followUpNotice).toContain("W-001");
+  const followUpNotice = formatFeishuFollowUpFailureNotice("排查登录", new Error("token=secret123 Bad Gateway"));
+  expect(followUpNotice).toContain("排查登录");
   expect(followUpNotice).toContain("Bad Gateway");
+  expect(followUpNotice).toContain("[REDACTED]");
+  expect(followUpNotice).not.toContain("secret123");
 });
 
 test("pre-dispatch send failure (e.g. image upload missing im:resource) still allows one text-only follow-up reply", async () => {
@@ -176,10 +172,82 @@ test("只在原消息最终回复确认送达后回写验收，进度、无关�
   expect(applied).toEqual([{ updates: [entry], ref: expect.objectContaining({ messageId: "om_sent" }) }]);
 });
 
-test("飞书完工报告必须给出明确验收结论，不能将普通回复、缺少下一步或矛盾报告当成完成", () => {
-  const done = { text: "已合并并验证远端提交。", status: "done", nextAction: "" };
-  expect(parseWorkReport(JSON.stringify(done))).toEqual(done);
-  expect(() => parseWorkReport("已完成")).toThrow("格式错误");
-  expect(() => parseWorkReport(JSON.stringify({ ...done, nextAction: "真机测试" }))).toThrow("格式错误");
-  expect(() => parseWorkReport(JSON.stringify({ ...done, status: "waiting_owner" }))).toThrow("格式错误");
+test("pure mention result: a real original-business receipt completes without an extra mention reply",async()=>{
+  const business={messageId:"om_business",sourceRef:"iev_business",inboxKey:"business-inbox",contentVersion:1};
+  const guard=FeishuReplyDelivery.forMessage({...meta,inThread:false,platformMessageId:"om_wake",topicResultReply:true,businessReplyTarget:business})!;
+  const sent:unknown[]=[];
+  await expect(guard.call("mori_im_send_message",{...target,replyToMessageId:"om_other",text:"unrelated"},async()=>{throw Error("not invoked");})).rejects.toThrow("原业务消息");
+  await guard.call("mori_im_send_message",{...target,replyToMessageId:"om_business",text:"已经修好，测试通过。"},async args=>{
+    sent.push(args);return {...args,sent:true,messageId:"om_one"};
+  });
+  await guard.finish(async()=>{throw Error("must not reply to @ again");});
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({replyToMessageId:"om_business",replyInThread:false});
+  // The actual prior receipt only satisfies the automatic reply obligation.
+  // A new explicit Agent progress action still reaches its original address.
+  // Result-event idempotency is exercised by the real Host/SQLite Outbox test.
+  await guard.call("mori_im_send_message",{...target,replyToMessageId:"om_wake",progressOnly:true,text:"另一条独立进展"},async args=>{
+    sent.push(args);return {...args,sent:true,messageId:"om_progress"};
+  });
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toMatchObject({replyToMessageId:"om_business",replyInThread:false});
+  await guard.finish(async()=>{throw Error("must not compensate");});
+});
+
+test("pure mention fallback uses only business target; unknown send never triggers compensation",async()=>{
+  const business={messageId:"om_business",sourceRef:"iev_business",inboxKey:"business-inbox",contentVersion:1};
+  const setup=()=>FeishuReplyDelivery.forMessage({...meta,inThread:false,platformMessageId:"om_wake",topicResultReply:true,businessReplyTarget:business})!;
+  const fallback=setup();
+  let count=0;
+  await fallback.finish(async prompt=>{
+    const address=JSON.parse(prompt.trim().split("\n").at(-1)!);
+    expect(address.replyToMessageId).toBe("om_business");
+    await fallback.call("mori_im_send_message",{...address,text:"简明结果"},async args=>{count++;return {...args,sent:true,messageId:"om_sent"};});
+  });
+  expect(count).toBe(1);
+  const unknown=setup();
+  await expect(unknown.call("mori_im_send_message",{...target,replyToMessageId:"om_wake"},async args=>{
+    expect(args.replyToMessageId).toBe("om_business");throw Error("timeout");
+  })).rejects.toThrow("timeout");
+  expect(unknown.hasUncertainAttempt).toBeTrue();
+  // Unknown delivery forbids automated compensation. The original durable
+  // Outbox intent is not retried (tested at the Host transport boundary).
+  // A separate explicit action is not prohibited just because another send
+  // to the same original message is uncertain.
+  await expect(unknown.finish(async()=>{throw Error("not replayed");})).rejects.toThrow("有效发送回执");
+  let independentProgress=0;
+  await unknown.call("mori_im_send_message",{...target,replyToMessageId:"om_wake",progressOnly:true,text:"独立进展（不冒称原结果送达）"},async args=>{
+    expect(args.replyToMessageId).toBe("om_business");
+    independentProgress++;return {...args,sent:true,messageId:"om_new_progress"};
+  });
+  expect(independentProgress).toBe(1);
+  expect(unknown.hasUncertainAttempt).toBeTrue();
+  await expect(unknown.finish(async()=>{throw Error("not replayed");})).rejects.toThrow("有效发送回执");
+  const independent=FeishuReplyDelivery.forMessage({...meta,platformMessageId:"om_independent",topicResultReply:true})!;
+  let separate=0;
+  await independent.finish(async prompt=>{
+    const address=JSON.parse(prompt.trim().split("\n").at(-1)!);
+    expect(address.replyToMessageId).toBe("om_independent");
+    await independent.call("mori_im_send_message",{...address,text:"独立请求"},async args=>{separate++;return {...args,sent:true,messageId:"om_own"};});
+  });
+  expect(separate).toBe(1);
+});
+
+
+test("ordinary Agent silence ends without forced reply; actual chosen send still records uncertainty",async()=>{
+  const ordinary={...meta,requireFeishuReply:false,agentChoosesReply:true as const};
+  const silent=FeishuReplyDelivery.forMessage(ordinary)!;
+  expect(silent).toBeDefined();
+  await silent.finish(async()=>{throw Error("no forced business reply");});
+  expect(silent.isDelivered).toBe(false);
+  expect(FeishuReplyDelivery.forMessage({...ordinary,explicitNoFeishuReply:true})).toBeUndefined();
+  const decided=FeishuReplyDelivery.forMessage(ordinary)!;
+  await expect(decided.call("mori_im_send_message",{...target,text:"Agent明确决定发送"},async()=>{throw Error("unknown transport");})).rejects.toThrow("unknown transport");
+  await expect(decided.finish(async()=>{throw Error("cannot retry uncertain send");})).rejects.toThrow("有效发送回执");
+  const result=FeishuReplyDelivery.forMessage({...ordinary,requireFeishuReply:true,topicResultReply:true})!;
+  let recovered=0;await result.finish(async prompt=>{
+    const address=JSON.parse(prompt.trim().split("\n").at(-1)!);
+    await result.call("mori_im_send_message",{...address,text:"原事项真实结果"},async args=>{recovered++;return {...args,sent:true,messageId:"confirmed"};});
+  });
+  expect(recovered).toBe(1);
 });

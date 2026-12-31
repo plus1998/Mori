@@ -509,7 +509,8 @@ void main() {
       final rpc = _AccountsRpc();
       final changes = <OrchestrationModelRef>[];
       await _open(tester, rpc, changes);
-      expect(find.byType(Slider), findsOneWidget);
+      expect(find.byType(Slider), findsNothing);
+      expect(find.text('Reasoning'), findsOneWidget);
       expect(find.text('GPT Test'), findsNothing);
       expect(changes, isEmpty);
       await _chooseAccount(tester, 'Login B');
@@ -699,7 +700,8 @@ void main() {
     await tester.tap(find.text('ChatGPT OAuth'));
     await tester.pumpAndSettle();
     expect(find.byType(Switch), findsNothing);
-    expect(find.byType(Slider), findsOneWidget);
+    expect(find.byType(Slider), findsNothing);
+    expect(find.text('Reasoning'), findsOneWidget);
     expect(rpc.oauthRequests, isEmpty);
     await _chooseAccount(tester, 'OAuth B');
     expect(rpc.oauthRequests, ['oauth-B']);
@@ -712,6 +714,7 @@ void main() {
     expect(changes.single.serviceTier, isNull);
     expect(changes.single.accountId, 'oauth-B');
     expect(changes.single.thinkingEffort, 'low');
+    expect(find.byType(Slider), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -763,19 +766,39 @@ void main() {
   });
 
   testWidgets(
-    'narrow screen, larger text and keyboard keep the effort slider visible',
+    'narrow screen, larger text and keyboard keep the selected model effort reachable',
     (tester) async {
       final rpc = _AccountsRpc();
-      await _open(tester, rpc, [], size: const Size(320, 640), textScale: 1.4);
+      await _open(
+        tester,
+        rpc,
+        [],
+        size: const Size(320, 640),
+        textScale: 1.4,
+        selected: const OrchestrationModelRef(
+          providerId: 'openai',
+          modelId: 'gpt-test',
+          accountId: 'B',
+          thinkingEffort: 'high',
+          serviceTier: 'default',
+        ),
+      );
       tester.view.viewInsets = const FakeViewPadding(bottom: 220);
       addTearDown(tester.view.resetViewInsets);
       await tester.tap(find.byType(TextField));
       await tester.pumpAndSettle();
-      expect(find.byType(Slider), findsOneWidget);
-      expect(
-        tester.getBottomRight(find.byType(Slider)).dy,
-        lessThanOrEqualTo(420),
-      );
+      final slider = find.byType(Slider);
+      final scroll = find
+          .descendant(
+            of: find.byType(CustomScrollView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(slider, 80, scrollable: scroll);
+      await tester.pumpAndSettle();
+      expect(slider, findsOneWidget);
+      expect(tester.widget<Slider>(slider).onChanged, isNotNull);
+      expect(tester.getBottomRight(slider).dy, lessThanOrEqualTo(420));
       expect(tester.takeException(), isNull);
     },
   );

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { createHash } from "node:crypto";
 import {
   buildFeishuCardJson,
   checkSensitiveCredentialFilePath,
@@ -770,18 +771,17 @@ describe("Feishu outbound message formatting", () => {
     }
   });
 
-  test("keeps mentions separate from headings and preserves post on a 230072 reply retry", async () => {
+  test("keeps mentions separate from headings and refuses to widen a rejected original topic reply", async () => {
     const { adapter, sent } = fixture();
-    await adapter.sendText({ ...address, replyToMessageId: "om_parent", inThread: true }, "## 更新", {
+    await expect(adapter.sendText({ ...address, replyToMessageId: "om_parent", inThread: true }, "## 更新", {
       mentions: [{ platformUserId: "ou_test", displayName: "小林" }],
-    });
-    expect(sent.map((data) => data.reply_in_thread)).toEqual([true, false]);
-    expect(sent[1]).toEqual({ ...sent[0], reply_in_thread: false });
+    })).rejects.toThrow();
+    expect(sent.map((data) => data.reply_in_thread)).toEqual([true]);
     expect(sent[0]?.msg_type).toBe("post");
     expect(parseFeishuMessageContent("post", sent[0]!.content).text).toBe('<at user_id="ou_test">小林</at>\n\n## 更新');
   });
 
-  test("uploads local images and sends image messages (chat, reply with 230072 retry, DM) while surfacing validation and permission errors", async () => {
+  test("uploads local images and sends image messages (chat, strict reply, DM) while surfacing validation and permission errors", async () => {
     const { adapter, sent } = fixture();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "feishu-img-send-"));
     const pngPath = path.join(tmpDir, "preview.png");
@@ -828,22 +828,21 @@ describe("Feishu outbound message formatting", () => {
       });
 
       // 2. Reply with image in thread -> retries reply_in_thread=false on 230072
-      const replyRes = await adapter.sendImage(
+      await expect(adapter.sendImage(
         { ...address, replyToMessageId: "om_parent", inThread: true },
         { path: pngPath },
-      );
-      expect(replyRes).toEqual({ messageId: "om_test", imageKey: "img_v3_uploaded_2" });
-      expect(sent.slice(1).map((item) => item.reply_in_thread)).toEqual([true, false]);
-      expect(sent[2]).toEqual({
+      )).rejects.toThrow();
+      expect(sent.slice(1).map((item) => item.reply_in_thread)).toEqual([true]);
+      expect(sent[1]).toEqual({
         msg_type: "image",
         content: JSON.stringify({ image_key: "img_v3_uploaded_2" }),
-        reply_in_thread: false,
+        reply_in_thread: true,
       });
 
       // 3. Direct message image to user
       const dmRes = await adapter.sendDirectToUser("ou_target", { image: { path: pngPath } });
       expect(dmRes).toEqual({ messageId: "om_test", imageKey: "img_v3_uploaded_3" });
-      expect(sent[3]).toEqual({
+      expect(sent[2]).toEqual({
         receive_id: "ou_target",
         msg_type: "image",
         content: JSON.stringify({ image_key: "img_v3_uploaded_3" }),
@@ -1038,8 +1037,15 @@ describe("Feishu outbound message formatting", () => {
         return { file_key: `file_v3_uploaded_${uploaded.length}` };
       };
 
+      // Approved snapshot digest belongs to the exact bytes, not a mutable
+      // path. Simulate replacement after approval/preflight but before upload.
+      const approved=createHash("sha256").update(xlsxBytes).digest("hex");
+      fs.writeFileSync(xlsxPath,Buffer.from("replacement actual bytes"));
+      await expect(adapter.sendFile(address,{path:xlsxPath},{approvedAttachmentSha256:approved})).rejects.toThrow(/实际上传附件内容/);
+      expect(uploaded).toHaveLength(0);
+      fs.writeFileSync(xlsxPath,xlsxBytes);
       // 1. Send .xlsx to group chat
-      const chatRes = await adapter.sendFile(address, { path: xlsxPath });
+      const chatRes = await adapter.sendFile(address, { path: xlsxPath },{approvedAttachmentSha256:approved});
       expect(chatRes).toEqual({
         messageId: "om_file_1",
         fileKey: "file_v3_uploaded_1",
@@ -1054,7 +1060,7 @@ describe("Feishu outbound message formatting", () => {
         content: JSON.stringify({ file_key: "file_v3_uploaded_1" }),
       });
 
-      // 2. Reply with .csv in thread -> retries reply_in_thread=false on 230072
+      // 2. Reply with .csv in thread -> 230072 must not widen its audience
       const fakeMsgApi = (adapter as unknown as {
         client: { im: { v1: { message: { reply: (req: { data: Record<string, unknown> }) => Promise<unknown> } } } };
       }).client.im.v1.message;
@@ -1068,28 +1074,23 @@ describe("Feishu outbound message formatting", () => {
         }
         return { data: { message_id: "om_file_reply_fallback" } };
       };
-      const replyRes = await adapter.sendFile(
+      await expect(adapter.sendFile(
         { ...address, replyToMessageId: "om_parent", inThread: true },
         { path: csvPath, fileName: "daily-metrics.csv" },
-      );
-      fakeMsgApi.reply = origReply;
-      expect(replyRes).toEqual({
-        messageId: "om_file_reply_fallback",
-        fileKey: "file_v3_uploaded_2",
-        fileName: "daily-metrics.csv",
-      });
+      )).rejects.toThrow();
+      fakeMsgApi.reply=origReply;
       expect(uploaded[1]?.file_type).toBe("stream");
       expect(uploaded[1]?.file_name).toBe("daily-metrics.csv");
-      expect(sent.slice(1).map((item) => item.reply_in_thread)).toEqual([true, false]);
+      expect(sent.slice(1).map((item) => item.reply_in_thread)).toEqual([true]);
 
       // 3. Direct message file to user
       const dmRes = await adapter.sendDirectToUser("ou_target", { file: { path: xlsxPath } });
       expect(dmRes).toEqual({
-        messageId: "om_file_4",
+        messageId: "om_file_3",
         fileKey: "file_v3_uploaded_3",
         fileName: "sales.xlsx",
       });
-      expect(sent[3]).toEqual({
+      expect(sent[2]).toEqual({
         receive_id: "ou_target",
         msg_type: "file",
         content: JSON.stringify({ file_key: "file_v3_uploaded_3" }),
@@ -1150,5 +1151,100 @@ describe("Feishu outbound message formatting", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  test("sends Feishu urgent notifications (app / sms / phone), handles partial invalid IDs, and surfaces Feishu errors honestly", async () => {
+    const { adapter } = fixture();
+    const calls: Array<{
+      kind: "app" | "sms" | "phone";
+      path: { message_id: string };
+      params: { user_id_type: string };
+      data: { user_id_list: string[] };
+    }> = [];
+    const msgApi = (adapter as unknown as {
+      client: {
+        im: {
+          v1: {
+            message: {
+              urgentApp: (req: { path: { message_id: string }; params: { user_id_type: string }; data: { user_id_list: string[] } }) => Promise<unknown>;
+              urgentSms: (req: { path: { message_id: string }; params: { user_id_type: string }; data: { user_id_list: string[] } }) => Promise<unknown>;
+              urgentPhone: (req: { path: { message_id: string }; params: { user_id_type: string }; data: { user_id_list: string[] } }) => Promise<unknown>;
+            };
+          };
+        };
+      };
+    }).client.im.v1.message;
+
+    msgApi.urgentApp = async (req) => {
+      calls.push({ kind: "app", ...req });
+      return { code: 0, msg: "success", data: { invalid_user_id_list: ["ou_missing"] } };
+    };
+    msgApi.urgentSms = async (req) => {
+      calls.push({ kind: "sms", ...req });
+      return { code: 0, msg: "success", data: { invalid_user_id_list: [] } };
+    };
+    msgApi.urgentPhone = async (req) => {
+      calls.push({ kind: "phone", ...req });
+      return { code: 0, msg: "success", data: { invalid_user_id_list: [] } };
+    };
+
+    // 1. Default app urgent deduplicates IDs and separates notified vs invalid users
+    const appRes = await adapter.urgentMessage("om_bot_1", ["ou_alice", "ou_alice", "ou_missing"]);
+    expect(appRes).toEqual({
+      urgentType: "app",
+      notifiedUserIds: ["ou_alice"],
+      invalidUserIds: ["ou_missing"],
+    });
+    expect(calls[0]).toEqual({
+      kind: "app",
+      path: { message_id: "om_bot_1" },
+      params: { user_id_type: "open_id" },
+      data: { user_id_list: ["ou_alice", "ou_missing"] },
+    });
+
+    // 2. Explicit sms and phone urgent route to urgentSms / urgentPhone
+    const smsRes = await adapter.urgentMessage("om_bot_2", ["ou_bob"], "sms");
+    expect(smsRes).toEqual({ urgentType: "sms", notifiedUserIds: ["ou_bob"], invalidUserIds: [] });
+    const phoneRes = await adapter.urgentMessage("om_bot_3", ["ou_bob"], "phone");
+    expect(phoneRes).toEqual({ urgentType: "phone", notifiedUserIds: ["ou_bob"], invalidUserIds: [] });
+    expect(calls.map((c) => c.kind)).toEqual(["app", "sms", "phone"]);
+
+    // 3. Rejects if all requested users are returned in invalid_user_id_list (never report false success)
+    msgApi.urgentApp = async () => ({ code: 0, msg: "success", data: { invalid_user_id_list: ["ou_ghost"] } });
+    await expect(adapter.urgentMessage("om_bot_1", ["ou_ghost"])).rejects.toThrow(/所有目标用户均无效/);
+
+    // 4. Local input validation
+    await expect(adapter.urgentMessage("   ", ["ou_alice"])).rejects.toThrow(/messageId 不能为空/);
+    await expect(adapter.urgentMessage("om_bot_1", [])).rejects.toThrow(/至少需要指定 1 位/);
+    await expect(
+      adapter.urgentMessage(
+        "om_bot_1",
+        Array.from({ length: 201 }, (_, i) => `ou_${i}`),
+      ),
+    ).rejects.toThrow(/不能超过 200 人/);
+
+    // 5. Maps Feishu API errors accurately (both thrown Axios-style errors and non-zero code responses)
+    msgApi.urgentApp = async () => {
+      throw { response: { status: 400, data: { code: 230012, msg: "Bot is NOT the sender" } } };
+    };
+    await expect(adapter.urgentMessage("om_other", ["ou_alice"])).rejects.toThrow(/只能|仅允许加急当前机器人自己发出/);
+
+    msgApi.urgentApp = async () => ({ code: 230023, msg: "too many unread urgent messages" });
+    await expect(adapter.urgentMessage("om_bot_1", ["ou_alice"])).rejects.toThrow(/200 条/);
+
+    msgApi.urgentApp = async () => {
+      throw { response: { status: 400, data: { code: 99991672, msg: "Access denied" } } };
+    };
+    await expect(adapter.urgentMessage("om_bot_1", ["ou_alice"])).rejects.toThrow(/im:message\.urgent/);
+
+    msgApi.urgentSms = async () => {
+      throw { response: { status: 400, data: { code: 230027, msg: "No permission" } } };
+    };
+    await expect(adapter.urgentMessage("om_bot_1", ["ou_alice"], "sms")).rejects.toThrow(/im:message\.urgent:sms/);
+
+    msgApi.urgentPhone = async () => {
+      throw { response: { status: 400, data: { code: 230024, msg: "quota exhausted" } } };
+    };
+    await expect(adapter.urgentMessage("om_bot_1", ["ou_alice"], "phone")).rejects.toThrow(/额度不足/);
   });
 });

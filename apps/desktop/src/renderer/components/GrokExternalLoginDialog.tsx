@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "../user-facing-error";
 import { Check, Copy, Globe2, Link2, Loader2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -99,7 +100,7 @@ export function GrokExternalLoginDialog({ account, onClose, onConnected }: {
           </div>
           {url && <p role="status" className="codex-external-feedback">{zh ? "等待 Grok CLI 完成授权…" : "Waiting for Grok CLI authorization…"}</p>}
           {connected && <p role="status" className="codex-external-feedback is-success">{t("settings.openaiAccounts.externalSignedIn")}</p>}
-          {feedback && <p role="alert" className="codex-external-feedback is-error">{feedback}</p>}
+          {feedback && <p role="alert" className="codex-external-feedback is-error">{formatUserFacingError(feedback, { translate: t })}</p>}
         </div>
         <footer className="codex-external-footer">
           <button type="button" className="codex-external-button is-primary" onClick={onClose}>{t(connected ? "common.done" : "common.close")}</button>

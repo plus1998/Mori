@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Archive, ArchiveRestore, Brush, ChevronDown, Copy, Ellipsis, FolderOpen, GitBranch, LoaderCircle, MessageCirclePlus, RefreshCw, Trash2 } from "lucide-react";
 import { type MouseEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -201,12 +202,12 @@ function WorktreeConfirmationDialog({ state, onCancel, onAccept, onRetry }: {
           </div>
         ) : null}
         {phase === "unavailable" && error ? (
-          <div className="worktrees-dialog-status" role="status">{error}</div>
+          <div className="worktrees-dialog-status" role="status"><UserFacingErrorText error={error} /></div>
         ) : null}
         {phase === "error" && error ? (
           <div className="worktrees-dialog-error" role="alert">
             <strong>{t(action === "force" ? "worktrees.forceReviewFailed" : "worktrees.actionFailed")}</strong>
-            <p>{error}</p>
+            <p><UserFacingErrorText error={error} /></p>
             <p>{t(action === "force" ? "worktrees.reviewRetryHint" : errorHelp(error))}</p>
           </div>
         ) : null}
@@ -292,7 +293,7 @@ function WorktreeBulkCleanupDialog({
         ) : null}
         {state.error ? (
           <div className="worktrees-dialog-error" role="alert">
-            <p>{state.error}</p>
+            <p><UserFacingErrorText error={state.error} /></p>
           </div>
         ) : null}
         <ul className="worktrees-bulk-list">
@@ -636,7 +637,7 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
       {error ? (
         <div className="worktrees-global-error" role="alert">
           <p>{t(errorHelp(error))}</p>
-          <details><summary>{t("worktrees.technicalDetails")}</summary><p>{error}</p></details>
+          <details><summary>{t("worktrees.technicalDetails")}</summary><p><UserFacingErrorText error={error} /></p></details>
         </div>
       ) : null}
 
@@ -802,7 +803,7 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
                         {item.error ? (
                           <div className="worktrees-entry-issue">
                             <p>{t(errorHelp(item.error))}</p>
-                            <details><summary>{t("worktrees.technicalDetails")}</summary><p>{item.error}</p></details>
+                            <details><summary>{t("worktrees.technicalDetails")}</summary><p><UserFacingErrorText error={item.error} /></p></details>
                           </div>
                         ) : null}
                         <dl>
@@ -821,7 +822,7 @@ export function WorktreeSettingsPanel({ onOpenThread, onNewThread, onLocationCha
                         <FileList label={t("worktrees.changedList")} paths={item.changedFiles} />
                         <FileList label={t("worktrees.protectedIgnoredList")} paths={item.protectedIgnoredFiles ?? item.ignoredFiles ?? []} />
                         <FileList label={t("worktrees.outputs")} paths={outputs(item)} />
-                        {item.autoCleanupError ? <p className="worktrees-entry-issue">{t("worktrees.autoFailed")} {item.autoCleanupError}</p> : null}
+                        {item.autoCleanupError ? <p className="worktrees-entry-issue">{t("worktrees.autoFailed")} <UserFacingErrorText error={item.autoCleanupError} /></p> : null}
                         {item.shared ? <p>{t("worktrees.shared")}</p> : null}
                         {record.snapshot ? <p>{t("worktrees.snapshot")} · {new Date(record.snapshot.createdAt).toLocaleString()} · <code>{record.snapshot.commit.slice(0, 12)}</code></p> : null}
                         <div className="worktrees-entry-actions">

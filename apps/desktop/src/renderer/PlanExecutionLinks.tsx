@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { ArrowUpRight, FileText, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -134,7 +135,7 @@ export function PlanExecutionList({
       })}
       {error ? (
         <p className="plan-execution-link-error" role="alert">
-          {t("planExecution.loadFailed", { detail: error })}
+          {t("planExecution.loadFailed", { detail: formatUserFacingError(error, { translate: t }) })}
         </p>
       ) : null}
     </section>

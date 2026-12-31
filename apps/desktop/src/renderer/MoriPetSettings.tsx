@@ -1,3 +1,5 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { Play } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -59,7 +61,7 @@ export function MoriPetSettings({
       await onRefreshPets();
       return;
     }
-    if (!window.eco) throw new Error("桌面连接尚未就绪。");
+    if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪。"));
     setLocalList(await window.eco.moriPetsList());
   }, [onRefreshPets]);
   useEffect(() => {
@@ -119,7 +121,7 @@ export function MoriPetSettings({
           <option value="">{t("moriUi.moriPetSettings.default")}</option>
           {list?.pets.map((item) => (
             <option key={item.key} value={item.key}>
-              {item.name} · {item.key.startsWith("mori:") ? "已导入" : "Codex"} · v{item.version}
+              {item.name} · {item.key.startsWith("mori:") ? moriOperatorUiText("已导入") : "Codex"} · v{item.version}
             </option>
           ))}
           {value && list && !list.pets.some((item) => item.key === value) ? (
@@ -160,13 +162,13 @@ export function MoriPetSettings({
       </label>
       {error ? (
         <p className="mori-error" role="alert">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
       {list?.errors.length ? (
         <p className="mori-error" role="alert">
           {t("moriUi.moriPetSettings.readErrors")}
-          {list.errors.join("；")}
+          <UserFacingErrorText error={list.errors.join("；")} />
         </p>
       ) : null}
       {pet ? (
@@ -179,7 +181,7 @@ export function MoriPetSettings({
             onError={setError}
           />
           <div>
-            <strong>{pet.name}</strong>
+            <strong>{pet.key === "builtin:mori" ? moriOperatorUiText(pet.name) : pet.name}</strong>
             <label>
               <span>{t("moriUi.moriPetSettings.preview")}</span>
               <ComposerFieldSelect

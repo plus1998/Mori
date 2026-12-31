@@ -41,20 +41,33 @@ test("SDK 和 ACP 本体按实际配置获取派发指令，分身和验收会�
   };
   const config = { ...settings, agent: "pi" as const, subtaskAgent: "codex" as const };
   const prompt = assistantInstructions(host, config, "test");
-  expect(prompt).toContain("默认分身为 codex，也可指定 pi");
-  expect(prompt).toContain("主动调用 mori_start_subtask");
+  expect(prompt).toContain("理解用户的请求。能直接回答的就直接回答；需要实际执行的工作，调用 mori_start_subtask 委派处理。涉及具体项目的开发、修改、测试或提交，调用 mori_start_task。");
+  expect(prompt).not.toContain("继承本轮实际模型、Harness、推理");
+  expect(prompt).not.toContain("不必机械委派");
+  expect(prompt).not.toContain("默认分身为 codex");
+  expect(prompt).toContain("独立任务可以并行。派发后向用户简短确认，结束当前回合，不等待任务完成。用户补充要求时，交给正在处理该事项的执行者。");
+  expect(prompt).toContain("根据执行结果和实际证据验收，证据不足则安排继续处理。维护事项进度，仅在确实需要用户决策或授权时向用户提问，并及时向用户反馈结果。");
   expect(prompt).toContain("mori_steer_subtask");
+  expect(prompt).toContain("不必因为工具调用次数而建事项");
+  expect(prompt).toContain("同一事项当前版本独立派发");
+  expect(prompt).not.toContain("一次轻量只读查询");
+  expect(prompt).not.toContain("必须调用 mori_topic_revise_item");
   const personal = assistantInstructions({ ...host, assistantKind: "personal" }, config, "test");
-  expect(personal).toContain("你是个人助理");
-  expect(personal).toContain("主动调用 mori_start_subtask");
-  for (const variant of [{ worker: true }, { reviewer: true }, { tools: [] }]) {
+  expect(personal).toContain("理解用户的请求");
+  expect(personal).not.toContain("你是个人助理");
+  expect(personal).toContain("不等待、不轮询");
+  const worker = assistantInstructions({...host, worker:true}, config,"test");
+  expect(worker).toContain("完成交办的任务，根据实际执行结果报告进度、证据和结论。遇到阻碍、需要补充信息或发现超出任务范围的工作时，向交办方说明。\n\n不要擅自扩大任务范围、另行派发或直接向用户回复。");
+  expect(worker).not.toContain("你是工作助理的分身");
+  expect(worker).not.toContain("mori_start_task");
+  for (const variant of [{ worker: true }, { tools: [] }]) {
     expect(assistantInstructions({ ...host, ...variant }, config, "test")).not.toContain(
       "mori_start_subtask",
     );
   }
 });
 
-test("分身串行插话、重试去重和独立停止，汇报等待本体结束", async () => {
+test("原生执行串行插话、去重；未获真实终止证据时保留停止待核对", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "mori-workers-"));
   const calls: string[] = [];
   const reports: string[] = [];
@@ -115,12 +128,12 @@ test("分身串行插话、重试去重和独立停止，汇报等待本体结�
     await until(() => finish.has("C"));
     finish.get("B")!();
     finish.get("C")!();
-    await until(() => workers.list().every((t) => t.status === "completed" || t.status === "cancelled"));
+    await until(() => workers.list().every((t) => t.status === "completed" || t.status === "interrupted"));
     expect(reports).toEqual([]);
     busy = false;
     workers.pump();
-    await until(() => reports.length === 2);
-    expect(reports).toEqual(["B", "C"]);
+    await until(() => reports.length === 3);
+    expect(reports).toEqual(["A","B","C"]);
     expect(workers.list().map((t) => t.result)).toEqual([undefined, "B", "C"]);
   } finally {
     await workers.close();
@@ -320,7 +333,7 @@ test("关闭派发后在途分身仍可停止和汇报，解绑与回执丢失�
     expect(workers.list()[1]).toMatchObject({ report: "failed", reportError: "已解绑" });
     expect(workers.list()[3]?.status).toBe("waiting");
     expect(finish.size).toBe(3);
-    expect(sends).toEqual(["lost"]);
+    expect(sends).toEqual(["stop","lost"]);
     await workers.close();
     const again = new AssistantSubtasks(host);
     again.load();
@@ -329,7 +342,7 @@ test("关闭派发后在途分身仍可停止和汇报，解绑与回执丢失�
     await until(() => finish.has("waiting"));
     finish.get("waiting")!();
     await until(() => again.list()[3]?.report === "sent");
-    expect(sends).toEqual(["lost", "waiting"]);
+    expect(sends).toEqual(["stop","lost", "waiting"]);
     await again.close();
   } finally {
     await workers.close();

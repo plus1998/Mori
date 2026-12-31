@@ -282,7 +282,7 @@ function ContextFloatPillLabel({
   return (
     <span className="thread-info-float-pill-label">
       <ContextOccupancyRing pct={occupancyPct} />
-      <span>Context</span>
+      <span>{i18n.t("context.title")}</span>
     </span>
   );
 }

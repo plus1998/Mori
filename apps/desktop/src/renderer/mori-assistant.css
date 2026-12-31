@@ -338,26 +338,6 @@
   margin: 0;
   font-size: 12px;
 }
-.mori-history-search {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  background: var(--nav-hover);
-  border-radius: 7px;
-  padding: 4px 8px;
-  margin: 3px 8px;
-  color: var(--text-muted);
-}
-.mori-history-search .settings-ui-input {
-  min-width: 0;
-  width: 100%;
-  min-height: 24px;
-  padding: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  font-size: 13px;
-}
 .mori-history-more {
   font-size: 12px;
   display: flex;
@@ -429,16 +409,6 @@
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border-subtle);
 }
-.mori-identity-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border-subtle);
-  flex-wrap: wrap;
-}
 .mori-identity-tabs {
   display: inline-flex;
   align-items: center;
@@ -470,59 +440,6 @@
   background: var(--card-surface-bg, var(--bg-main));
   color: var(--text-primary);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-.mori-identity-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--mori-soft);
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.mori-identity-tabs button.is-active .mori-identity-count {
-  background: rgba(128, 128, 128, 0.14);
-  color: var(--text-secondary);
-}
-.mori-identity-work-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.mori-identity-empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 40px 24px;
-  text-align: center;
-}
-.mori-identity-empty p {
-  max-width: 420px;
-  margin: 0;
-}
-.mori-header-enable {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 8px 6px 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-  background: var(--card-surface-bg, var(--bg-elevated));
-  color: var(--text-primary);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  white-space: nowrap;
-  cursor: pointer;
 }
 .mori-settings.mori-manage-accounts {
   overflow-y: auto;
@@ -584,89 +501,11 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 164px minmax(0, 1fr);
-  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
   margin-top: 16px;
   overflow: hidden;
-}
-.mori-settings-tabs {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-height: 0;
-  height: 100%;
-  box-sizing: border-box;
-  padding: 2px 16px 18px 2px;
-  border-right: 1px solid var(--border-subtle);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.mori-settings-tab-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.mori-settings-tab-group-title {
-  padding: 2px 10px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text-muted);
-  user-select: none;
-}
-.mori-settings-tab-badge {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-.mori-settings-tabs button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  min-height: 34px;
-  flex: none;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 450;
-  line-height: 20px;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color 0.14s ease,
-    color 0.14s ease;
-}
-.mori-settings-tabs button > svg {
-  flex: none;
-  color: var(--text-muted);
-  transition: color 0.14s ease;
-}
-.mori-settings-tabs button > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.mori-settings-tabs button:hover:not(:disabled) {
-  background: var(--nav-hover);
-  color: var(--text-primary);
-}
-.mori-settings-tabs button:hover:not(:disabled) > svg {
-  color: var(--text-secondary);
-}
-.mori-settings-tabs button.is-selected {
-  background: var(--nav-active, var(--mori-soft));
-  color: var(--text-primary);
-  font-weight: 500;
-}
-.mori-settings-tabs button.is-selected > svg {
-  color: var(--text-primary);
 }
 .mori-settings-pane {
   display: flex;
@@ -688,46 +527,7 @@
   padding: 2px 10px 24px 2px;
 }
 @container mori-settings (max-width: 580px) {
-  .mori-settings-tab-group {
-    display: contents;
-  }
-  .mori-settings-tab-group-title {
-    display: none;
-  }
-  .mori-settings-layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    gap: 16px;
-    margin-top: 16px;
-  }
-  .mori-settings-tabs {
-    height: auto;
-    flex-direction: row;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    gap: 4px;
-    padding: 0 0 10px;
-    border-right: 0;
-    border-bottom: 1px solid var(--border-subtle);
-    scrollbar-width: none;
-  }
-  .mori-settings-tabs::-webkit-scrollbar {
-    display: none;
-  }
-  .mori-settings-tabs button {
-    width: auto;
-    flex: 0 0 auto;
-    min-height: 30px;
-    padding: 5px 10px;
-    gap: 6px;
-  }
-  .mori-settings-tabs button > span {
-    overflow: visible;
-  }
-  .mori-settings-pane-scroll {
-    padding: 2px 4px 20px 2px;
-  }
+  .mori-settings-pane-scroll { padding: 2px 4px 20px 2px; }
 }
 .mori-settings .mori-settings-section {
   display: grid;
@@ -1398,10 +1198,6 @@
   font-size: 12px;
   line-height: 18px;
 }
-.mori-settings-tabs button:focus-visible {
-  outline: 2px solid var(--text-primary);
-  outline-offset: 1px;
-}
 .mori-settings .mori-personality summary:focus-visible,
 .mori-settings input:is([type="checkbox"], [type="range"]):focus-visible {
   outline: 2px solid var(--text-primary);
@@ -1450,13 +1246,6 @@
   min-width: 0;
   max-width: 100%;
 }
-.mori-history-search .settings-ui-input:focus-visible {
-  outline: none;
-}
-.mori-history-search:focus-within {
-  outline: 2px solid var(--border-strong);
-  outline-offset: 2px;
-}
 .mori-question > strong {
   font-size: 13px;
   font-weight: 500;
@@ -1504,24 +1293,11 @@
   font-size: 13px;
 }
 
+/* Only Mori uses a pinned assistant header. Ordinary project cards retain their shared scroller. */
 .workspace-floating-cards > .mori-cards-sections {
   padding: 12px;
+  overflow: hidden;
 }
-.workspace-floating-cards .mori-cards-sections .workspace-mori-card-action {
-  width: 100%;
-  min-height: 34px;
-  padding: 6px 10px;
-}
-.mori-card-sessions > .workspace-panel-section {
-  margin-top: 6px;
-}
-.mori-card-sessions .workspace-panel-section-header {
-  padding-inline: 10px;
-}
-.mori-card-sessions .workspace-panel-section-body {
-  padding-inline: 0;
-}
-
 /* ── Standalone pet conversation window (?mori=panel) ──────────────────── */
 /* The main window header is 28px and the Feed clears the traffic-light toolbar.
  * This window has its own 44px header, so the mark shrinks and the clearance goes. */
@@ -1583,9 +1359,6 @@
   border: 0;
   padding: 5px;
   color: var(--text-muted);
-}
-.mori-floating-window .mori-history .mori-history-search {
-  flex: none;
 }
 .mori-floating-window .mori-history-list {
   flex: 1;
@@ -3786,87 +3559,6 @@
   color: var(--text-muted);
 }
 
-.mori-work-home {
-  width: min(100%, 920px);
-  margin-inline: auto;
-  padding: 16px clamp(12px, 4%, 40px) 48px;
-  box-sizing: border-box;
-  overflow: auto;
-  min-height: 0;
-  flex: 1;
-  font-size: 13px;
-}
-.mori-work-home > header, .mori-work-home > section > h3,
-.mori-work-home > header button, .mori-work-home .work-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.mori-work-home > header { flex-wrap: wrap; }
-.mori-work-home h2 { margin: 0 auto 0 0; font-size: 18px; }
-.mori-work-home > section {
-  margin-top: 14px;
-  padding: 14px 16px;
-  border: 1px solid var(--mori-border);
-  border-radius: 12px;
-}
-.mori-work-home > section > h3 { margin: 0; font-size: 14px; }
-.mori-work-home > section:first-of-type > h3 > svg { color: var(--text-secondary); }
-.mori-work-home :is(small, p) { font-size: 12px; color: var(--text-muted); }
-.mori-work-home > section > p { margin: 10px 0 0; }
-.mori-work-home > p[role="alert"] { color: var(--danger); }
-.mori-work-home > header button, .mori-work-home > button,
-.mori-work-home .work-row, .mori-work-home .work-rules .custom-select-trigger {
-  border: 0;
-  border-radius: 7px;
-  padding: 7px 9px;
-  color: inherit;
-  background: var(--mori-soft);
-  cursor: pointer;
-}
-.mori-work-home .work-row {
-  text-align: left;
-  width: 100%;
-  margin-top: 5px;
-  background: transparent;
-  gap: 14px;
-  overflow-wrap: anywhere;
-}
-.mori-work-home .work-row:hover, .mori-work-home > header button:hover {
-  background: var(--surface-hover, var(--mori-soft));
-}
-.mori-work-home .work-row > svg { margin-left: auto; flex: none; }
-.mori-work-home .work-row span small { display: block; margin-top: 3px; }
-.mori-work-home .work-rules {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
-  gap: 8px 24px;
-  margin-top: 12px;
-}
-.mori-work-home .work-rules label { display: flex; align-items: center; justify-content: space-between; }
-.mori-work-nav {
-  display: flex;
-  gap: 2px;
-  pointer-events: auto;
-  -webkit-app-region: no-drag !important;
-}
-.mori-work-nav button,
-.mori-work-nav button * {
-  pointer-events: auto;
-  -webkit-app-region: no-drag !important;
-}
-.mori-work-nav button {
-  border: 0;
-  background: transparent;
-  font-size: 12px;
-  color: var(--text-muted);
-  padding: 5px 9px;
-  border-radius: 7px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.mori-work-nav button:is(:hover, [aria-current="page"]) { background: var(--mori-soft); color: var(--text-primary); }
-
 .mori-harness-model {
   display: inline-flex;
   align-items: center;
@@ -4034,3 +3726,157 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* The assistant uses the same conversation-level route controls as project chat.
+ * Harness and model fit side-by-side; long model names yield first. */
+.mori-conversation-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+}
+.mori-conversation-harness { display: inline-flex; flex: none; min-width: 0; }
+.mori-conversation-harness .composer-field-select { width: auto; }
+.mori-conversation-harness .composer-field-select-trigger {
+  height: 32px;
+  min-height: 32px;
+  width: auto;
+  max-width: 144px;
+  gap: 5px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--composer-toolbar-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+}
+.mori-conversation-harness .composer-field-select-trigger:hover:not(:disabled),
+.mori-conversation-harness .composer-field-select-trigger.is-active {
+  border-color: transparent;
+  background: var(--composer-toolbar-hover-bg);
+  color: var(--composer-toolbar-hover-text);
+}
+.mori-conversation-harness .composer-field-select-trigger:focus-visible {
+  border-color: transparent;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.mori-conversation-harness .composer-field-select-trigger:disabled { cursor: not-allowed; opacity: .45; }
+.mori-conversation-harness .composer-field-select-trigger-label { font-weight: 450; }
+.mori-conversation-harness .composer-field-select-trigger-icon {
+  display: inline-grid;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+}
+.mori-conversation-harness .composer-field-select-trigger-icon img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+.mori-conversation-harness .composer-field-select-chevron { width: 12px; height: 12px; }
+.mori-conversation-route .composer-model-selector { min-width: 0; }
+.mori-conversation-route .composer-model-trigger { max-width: min(240px, 32vw); }
+.mori-conversation-route[data-route-pending] .mori-conversation-harness .composer-field-select-trigger { color: var(--text-primary); }
+.mori-route-cancel { border: 0; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 17px; }
+.mori-route-error { max-width: 120px; font-size: 11px; color: var(--danger, #e35a62); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.composer-floating-settings-menu .mori-conversation-route .composer-model-trigger { max-width: 145px; }
+
+.mori-external-history-notice {
+  display:flex; gap:12px; align-items:center; justify-content:space-between;
+  padding:10px 12px; border:1px solid var(--border-subtle); border-radius:12px;
+  color:var(--text-muted); font-size:12px;
+}
+/* Native dialog keeps existing popup/select controls accessible while the chat behind it is inert. */
+.mori-customization-dialog {
+  box-sizing: border-box;
+  width: min(760px, calc(100vw - 48px));
+  height: min(760px, calc(100vh - 72px));
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  color: var(--text-primary);
+  background: var(--bg-main);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 28%);
+  overflow: hidden;
+}
+.mori-customization-dialog[open] { display: flex; flex-direction: column; }
+.mori-customization-dialog::backdrop { background: var(--bg-overlay); }
+.mori-customization-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 17px 24px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.mori-customization-header-copy { flex: 1; min-width: 0; }
+.mori-customization-description { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--text-muted); overflow-wrap: anywhere; }
+.mori-customization-header h2 { font-size: 18px; font-weight: 550; margin: 0; }
+.mori-customization-close {
+  display: grid; place-items: center; width: 30px; height: 30px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--text-muted); cursor: pointer;
+}
+.mori-customization-close:hover:not(:disabled) { background: var(--nav-hover); color: var(--text-primary); }
+.mori-customization-content {
+  flex: 1; min-height: 0; padding: 0 24px 16px; display: flex; flex-direction: column;
+}
+.mori-customization-content .mori-settings > .settings-ui-page-header { display: none; }
+.mori-customization-content .mori-settings-pane-scroll { padding-right: 8px; }
+.mori-customization-discard {
+  position: absolute; inset: auto 12px 12px;
+  display: flex; align-items: center; gap: 8px; padding: 14px;
+  background: var(--bg-main); border: 1px solid var(--border-subtle); border-radius: 10px;
+  box-shadow: 0 6px 28px rgb(0 0 0 / 18%);
+}
+.mori-customization-discard p { flex: 1; margin: 0; }
+.mori-customization-header small { font-size: 12px; color: var(--text-muted); }
+.mori-customization-role-fields { display: grid; gap: 16px; }
+
+.mori-customization-header-actions { flex: none; display:flex; align-items:center; gap:8px; }
+.mori-customization-directory {
+  min-height:0; overflow:auto; display:flex; flex-direction:column; gap:16px; padding:16px 2px;
+}
+.mori-customization-directory section { display:flex; flex-direction:column; gap:4px; }
+.mori-customization-directory h3 { margin:8px 8px 4px; font-size:12px; font-weight:550; color:var(--text-muted); }
+.mori-customization-directory .mori-sidebar-link > span { flex:1; }
+.mori-assistant-removal-dialog {
+  width: min(420px, calc(100vw - 40px));
+  padding: 22px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  color: var(--text-primary);
+  background: var(--bg-main);
+  box-shadow: var(--shadow-modal);
+}
+.mori-assistant-removal-dialog::backdrop { background: var(--bg-overlay); }
+.mori-assistant-removal-dialog h2 { font-size: 18px; margin: 0 0 10px; }
+.mori-assistant-removal-dialog p { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.mori-assistant-removal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
+.mori-topic-history-scroll {
+  min-height:0; flex:1; overflow:auto; display:flex; flex-direction:column; gap:14px;
+  padding:16px clamp(14px,4%,32px) 28px;
+}
+.mori-topic-history-message {
+  border:1px solid var(--border-subtle); border-radius:12px; padding:12px 15px;
+  max-width:100%; overflow-wrap:anywhere;
+}
+.mori-topic-history-message.is-user {background:var(--surface-hover);}
+.mori-topic-history-message header {display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:8px;}
+.mori-topic-history-message header strong {font-size:13px;}
+.mori-topic-history-message time,.mori-topic-history-message small {font-size:11px;color:var(--text-muted);}
+
+/* One stable initial placeholder. No stale assistant feed or composer is
+ * mounted until the current assistant's initial facts are ready. */
+.mori-initial-loading{flex:1;min-height:120px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;color:var(--text-secondary);font-size:13px;box-sizing:border-box;text-align:center}
+.mori-initial-loading-spinner{animation:mori-initial-load-spin 1s linear infinite}
+@keyframes mori-initial-load-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.mori-initial-loading-spinner{animation:none}}

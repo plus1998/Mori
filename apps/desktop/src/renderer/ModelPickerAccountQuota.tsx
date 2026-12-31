@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { antigravityQuotaGroups } from "../shared/acp-model-vendor";
@@ -138,7 +139,7 @@ export function ModelPickerAccountQuota({
 }) {
   const { t, i18n } = useTranslation();
   return (
-    <span className="composer-main-model-picker-account-quota" title={error || undefined}>
+    <span className="composer-main-model-picker-account-quota" title={error ? formatUserFacingError(error, { translate: t }) : undefined}>
       {error ? (
         <span className="composer-main-model-picker-quota-error">{t("codexQuota.refreshFailed")}</span>
       ) : null}

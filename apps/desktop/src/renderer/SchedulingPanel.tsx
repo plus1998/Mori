@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ArrowLeft, ChevronDown, Clock3, ExternalLink, Folder, History, Pause, Pencil, Play, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -170,7 +171,7 @@ export function SchedulingPanel(props: Props) {
     void runAction(async () => {
       const trigger = triggerFor(form);
       if (form.assistant) {
-        if (trigger.type !== "at") throw new Error("Mori 定时操作仅支持一次性触发。");
+        if (trigger.type !== "at") throw new Error(t("desktopGlobal.schedule.singleTrigger"));
         const saved = await api.updateSchedule({ id: form.id!, expectedRevision: form.revision!, enabled: form.enabled, name: form.name, prompt: form.prompt, trigger, maxLatenessSeconds: scheduleCatchUpSeconds(form) });
         setSelectedId(saved.id); setForm(undefined); return;
       }
@@ -199,7 +200,7 @@ export function SchedulingPanel(props: Props) {
     if (!form) return;
     if (coreKind === "acp" && acpAgentId === "antigravity") {
       if (!defaultAntigravityAccountId) {
-        setError("请先在设置中登录 Antigravity 账号。");
+        setError(t("desktopGlobal.schedule.signInAntigravity"));
         return;
       }
       const { grokModelId: _cm, grokAccountId: _ca, ...baseConfig } = form.profile?.runtimeConfig ?? {};
@@ -317,7 +318,7 @@ export function SchedulingPanel(props: Props) {
           <button type="button" ref={initialFocus} className="scheduling-icon" onClick={props.onClose} aria-label={t("common.close")}><X size={18} /></button>
         </div>
       </header>
-      {(error || loadError) && <div className="scheduling-error" role="alert">{error || loadError}</div>}
+      {(error || loadError) && <div className="scheduling-error" role="alert"><UserFacingErrorText error={error || loadError} /></div>}
       <div className={`scheduling-content${form || !items.length ? " scheduling-content-single" : ""}`}>
         {!form && items.length > 0 && <aside className="scheduling-list" aria-label={t("scheduling.scheduled_task")}>
           <div className="scheduling-list-heading"><span>{t("scheduling.scheduled_task")}</span><span>{items.length}</span></div>
@@ -325,7 +326,7 @@ export function SchedulingPanel(props: Props) {
             <span className="scheduling-item-title">{item.name}<span className={`scheduling-badge ${item.error ? "error" : item.enabled ? "enabled" : ""}`}>{t(item.error ? "scheduling.needsAttention" : item.enabled ? "scheduling.enabled" : "scheduling.paused")}</span></span>
             <span title={item.trigger.type === "cron" ? `${item.trigger.expression} · ${item.trigger.timezone}` : undefined}>{labelTrigger(item.trigger)}</span>
             {item.executionProfile && <span className="scheduling-item-meta"><img className="scheduling-core-icon" src={coreIconSrc(item.executionProfile.coreKind, isAntigravityProfile(item.executionProfile) ? "antigravity" : undefined)} alt="" aria-hidden/>{labelModel(item.executionProfile)}</span>}
-            {item.action && <span className="scheduling-item-meta">Mori · {moriScheduledActionLabel(item.action)} · {item.notification?.channel === "wechat" ? "微信" : "桌面通知"}</span>}
+            {item.action && <span className="scheduling-item-meta">Mori · {moriScheduledActionLabel(item.action,i18n.language)} · {item.notification?.channel === "wechat" ? t("desktopGlobal.schedule.wechat") : item.notification?.channel==="feishu"?t("desktopGlobal.schedule.feishu"):t("desktopGlobal.schedule.desktopNotification")}</span>}
           </button>)}
         </aside>}
         <main className="scheduling-detail">
@@ -404,7 +405,7 @@ export function SchedulingPanel(props: Props) {
               <span className="scheduling-hint">{t(bashReviewUi(normalizeBashReviewMode(form.profile?.runtimeConfig.bashReviewMode)).description)}</span>
             </label>
             {mainModelIssue && <p className="scheduling-error" role="alert">{t(mainModelIssue)}</p>}
-            {activeAcpCatalog?.error && <p className="scheduling-error">{activeAcpCatalog.error}</p>}</>}
+            {activeAcpCatalog?.error && <p className="scheduling-error"><UserFacingErrorText error={activeAcpCatalog.error} /></p>}</>}
             <ScheduleDurationField label={t("scheduling.taskCatchUp")} value={form.catchUp} minSeconds={0} maxSeconds={86400} onChange={catchUp => updateForm({ catchUp })}/>
             <button type="button" className="scheduling-preview-button" onClick={() => void runAction(async () => setPreview(await api.previewSchedule(triggerFor(form))))}><Clock3 size={14}/>{t("scheduling.preview")}</button>
             {preview.length > 0 && <ul className="scheduling-preview">{preview.map(time => <li key={time}>{formatTime(time)}</li>)}</ul>}
@@ -417,9 +418,9 @@ export function SchedulingPanel(props: Props) {
               {selected.executionProfile && <><span><img className="scheduling-core-icon" src={coreIconSrc(selected.executionProfile.coreKind, isAntigravityProfile(selected.executionProfile) ? "antigravity" : undefined)} alt="" aria-hidden/>{labelModel(selected.executionProfile)}</span><span>{t("scheduling.accessPermission")}：{t(bashReviewUi(normalizeBashReviewMode(selected.executionProfile.runtimeConfig.bashReviewMode)).title)}</span></>}
               {selected.workspacePath && <span><Folder size={13} aria-hidden/>{projectDisplayName(props.projects, selected.workspacePath)}</span>}
             </div>
-            {selected.error && <p className="scheduling-error" role="alert">{selected.error}</p>}
+            {selected.error && <p className="scheduling-error" role="alert"><UserFacingErrorText error={selected.error} /></p>}
             <pre className="scheduling-prompt">{selected.prompt}</pre>
-            {selected.action && <p className="scheduling-hint">Mori · {moriScheduledActionLabel(selected.action)} {t("moriUi.schedulingPanel.notificationDestination")}{selected.notification?.channel === "wechat" ? "微信" : "桌面"}{t("moriUi.schedulingPanel.originalConversation")}</p>}
+            {selected.action && <p className="scheduling-hint">Mori · {moriScheduledActionLabel(selected.action,i18n.language)} {t("moriUi.schedulingPanel.notificationDestination")}{selected.notification?.channel === "wechat" ? t("desktopGlobal.schedule.wechat") : selected.notification?.channel==="feishu"?t("desktopGlobal.schedule.feishu"):t("desktopGlobal.schedule.desktop")}{t("moriUi.schedulingPanel.originalConversation")}</p>}
             <div className="scheduling-form-actions">
               <button type="button" disabled={busy} onClick={() => edit(selected)}><Pencil size={15}/>{t("scheduling.edit")}</button>
               <button type="button" disabled={busy} onClick={() => void runAction(() => api.updateSchedule({ id: selected.id, expectedRevision: selected.revision, enabled: !selected.enabled }))}>{selected.enabled ? <Pause size={15}/> : <Play size={15}/>} {t(selected.enabled ? "scheduling.pause" : "scheduling.resume")}</button>
@@ -428,9 +429,9 @@ export function SchedulingPanel(props: Props) {
             </div>
           </> : loading ? <p className="scheduling-hint" role="status">{t("common.loading")}</p> : !items.length ? <div className="scheduling-empty-state"><span className="scheduling-empty-symbol"><Clock3 size={28} strokeWidth={1.4}/></span><h3>{t("scheduling.empty")}</h3><p>{t("scheduling.emptyDescription")}</p><button type="button" onClick={create} className="scheduling-primary"><Plus size={15}/>{t("scheduling.createTask")}</button></div> : <p className="scheduling-select-hint">{t("scheduling.selectHint")}</p>}
           {!form && !loading && (items.length > 0 || history.length > 0) && <section className={`scheduling-history${selected ? "" : " scheduling-history-overview"}`}><h3><History size={15} aria-hidden/>{t("scheduling.history")}</h3>{history.length === 0 ? <p className="scheduling-hint">{t("scheduling.noHistory")}</p> : history.map(item => <div className="scheduling-run" key={item.id}>
-            <div><strong>{selectedId ? formatTime(item.scheduledAt) : item.definition.name}</strong><span className={`scheduling-badge ${item.status === "failed" || item.status === "unknown" ? "error" : ""}`}>{t(`scheduling.status.${item.status}`)}</span><small>{!selectedId && formatTime(item.scheduledAt)}</small>{item.error && <p>{item.error}</p>}
-              {item.assistant && <small>{t("moriUi.schedulingPanel.actualStart")}{formatTime(item.assistant.actualAt)} {t("moriUi.schedulingPanel.notification")}{item.assistant.notification ? ({ sending: "正在发送", sent: "已发送", failed: "发送失败", unknown: "状态不确定" }[item.assistant.notification.status]) : "等待结果"}</small>}
-              {item.assistant?.notification?.error && <p>{item.assistant.notification.error}</p>}
+            <div><strong>{selectedId ? formatTime(item.scheduledAt) : item.definition.name}</strong><span className={`scheduling-badge ${item.status === "failed" || item.status === "unknown" ? "error" : ""}`}>{t(`scheduling.status.${item.status}`)}</span><small>{!selectedId && formatTime(item.scheduledAt)}</small>{item.error && <p><UserFacingErrorText error={item.error} /></p>}
+              {item.assistant && <small>{t("moriUi.schedulingPanel.actualStart")}{formatTime(item.assistant.actualAt)} {t("moriUi.schedulingPanel.notification")}{item.assistant.notification ? ({ sending: t("desktopGlobal.schedule.sending"), sent: t("desktopGlobal.schedule.sent"), failed: t("desktopGlobal.schedule.failed"), unknown: t("desktopGlobal.schedule.unknown") }[item.assistant.notification.status]) : t("desktopGlobal.schedule.waitingResult")}</small>}
+              {item.assistant?.notification?.error && <p><UserFacingErrorText error={item.assistant.notification.error} /></p>}
               {item.assistant?.notification && ["failed", "unknown"].includes(item.assistant.notification.status) && <button type="button" disabled={busy} onClick={() => void runAction(() => api.retryScheduleNotification(item.id))}>{t("moriUi.schedulingPanel.retryNotificationOnly")}</button>}
             </div>
             {item.threadId && <button type="button" className="scheduling-icon" aria-label={t("scheduling.openThread")} title={t("scheduling.openThread")} onClick={() => item.definition.kind === "assistant_action" ? void runAction(() => api.moriAssistantOpenTask(item.threadId!)) : props.onOpenThread(item.threadId!)}><ExternalLink size={16}/></button>}

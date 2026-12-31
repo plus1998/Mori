@@ -10,6 +10,7 @@ import type {
   OutboundCardSpec,
 } from "../src/shared/im-channel";
 import { IMChannelRegistry } from "../src/main/im-channel-registry";
+import { markFeishuReplyNotDispatched } from "../src/main/mori-feishu-reply";
 import { OperatorOutboxWorker } from "../src/main/operator-outbox-worker";
 import { OperatorStore, type OperatorSecretCodec } from "../src/main/operator-store";
 
@@ -32,6 +33,7 @@ const caps: IMChannelCapabilities = {
   sharedChatMembers: true,
   richAttachments: true,
   recallMessage: true,
+  urgentMessage: true,
 };
 
 function makeAddress(chatId = "oc_test"): ChannelAddress {
@@ -88,14 +90,14 @@ describe("OperatorOutboxWorker", () => {
       sendCard: async (address, card) => {
         if (remainingCardFailures > 0) {
           remainingCardFailures -= 1;
-          throw new Error("Feishu QPS limit 99991400");
+          throw markFeishuReplyNotDispatched(new Error("Feishu QPS limit 99991400"));
         }
         sentCards.push({ address, card });
         return { messageId: `om_card_${sentCards.length}` };
       },
       patchCard: async (messageId, card) => {
         if (options?.failPatchCardAlways) {
-          throw new Error("card_expired");
+          throw markFeishuReplyNotDispatched(new Error("card_expired"));
         }
         patchedCards.push({ messageId, card });
       },
@@ -209,7 +211,7 @@ describe("OperatorOutboxWorker", () => {
     store.close();
   });
 
-  test("recovers stale sending records left behind by a crash and delivers them", async () => {
+  test("retains a legacy stale sending record as unknown after a crash", async () => {
     const { store, registry, sentTexts } = setup();
     let fakeNow = Date.parse("2026-12-09T12:00:00.000Z");
 
@@ -234,9 +236,9 @@ describe("OperatorOutboxWorker", () => {
     });
 
     const summary = await worker.flushDue();
-    expect(summary).toEqual({ processed: 1, sent: 1, retried: 0, failed: 0 });
-    expect(sentTexts).toHaveLength(1);
-    expect(sentTexts[0]!.text).toBe("补偿消息");
+    expect(summary).toEqual({ processed: 0, sent: 0, retried: 0, failed: 0 });
+    expect(sentTexts).toHaveLength(0);
+    expect(store.getOutboxRecord(rec.id)?.status).toBe("unknown");
 
     store.close();
   });

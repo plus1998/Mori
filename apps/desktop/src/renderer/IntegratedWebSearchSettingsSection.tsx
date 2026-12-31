@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import "./capability-settings.css";
 import { SettingsInput, SettingsButton, SettingsSelect } from "./components/SettingsControls";
@@ -274,7 +275,7 @@ export function IntegratedWebSearchSettingsSection({
         <div role="status" aria-live="polite" aria-busy={testing}>
           {testError ? (
             <p className="integrated-web-search-test-error">
-              {t("settings.integratedWebSearch.testFailed", { error: testError })}
+              {t("settings.integratedWebSearch.testFailed", { error: formatUserFacingError(testError, { translate: t }) })}
             </p>
           ) : null}
           {testResult ? (

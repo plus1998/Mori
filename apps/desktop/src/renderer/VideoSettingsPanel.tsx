@@ -1,10 +1,18 @@
-import { useEffect, useState } from "react";
+import { UserFacingErrorText } from "./UserFacingErrorText";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { SEEDANCE_FLASH, type VideoSettings, type VideoSettingsSnapshot } from "../shared/video-generation";
+import {
+  GEMINI_OMNI,
+  GEMINI_WEB_PREFIX,
+  SEEDANCE_FLASH,
+  type VideoSettings,
+  type VideoSettingsSnapshot,
+} from "../shared/video-generation";
 import { SettingsSelect } from "./components/SettingsControls";
 import { SettingsPage } from "./components/SettingsPage";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import { Switch } from "./components/Switch";
+import { GeminiVideoAccount } from "./GeminiVideoAccount";
 import { MediaBindingUnlink } from "./MediaBindingUnlink";
 import { MediaCandidateSelect } from "./MediaCandidateSelect";
 import "./capability-settings.css";
@@ -14,16 +22,14 @@ export function VideoSettingsPanel({ onChange }: { onChange: () => void }) {
   const [settings, setSettings] = useState<VideoSettingsSnapshot>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => {
-    if (!window.eco) {
-      setError(t("settings.video.desktopOnly"));
-      return;
-    }
-    void window.eco
-      .getVideoSettings()
-      .then(setSettings)
-      .catch((error) => setError(String(error)));
+  const web = !!settings?.candidateModelId.startsWith(GEMINI_WEB_PREFIX);
+  const refresh = useCallback(async () => {
+    if (!window.eco) throw new Error(t("settings.video.desktopOnly"));
+    setSettings(await window.eco.getVideoSettings());
   }, [t]);
+  useEffect(() => {
+    void refresh().catch((error) => setError(String(error)));
+  }, [refresh]);
   async function save(patch: Partial<VideoSettings>) {
     if (!settings || !window.eco || busy) return;
     const { candidateModelId, enabled, approvalMode } = settings;
@@ -47,6 +53,25 @@ export function VideoSettingsPanel({ onChange }: { onChange: () => void }) {
       {settings && (
         <>
           <SettingsGroup>
+            {settings.candidateModelId && (
+              <SettingsRow
+                label={
+                  settings.model
+                    ? t("video.activeSource", { model: settings.model })
+                    : t("mediaCatalog.unavailable")
+                }
+                description={settings.unavailableReason ?? settings.providerName}
+                control={() => (
+                  <MediaBindingUnlink
+                    busy={busy}
+                    description={t("settings.video.unlink")}
+                    onConfirm={() =>
+                      void save({ candidateModelId: "", enabled: false, approvalMode: "always_ask" })
+                    }
+                  />
+                )}
+              />
+            )}
             <SettingsRow
               label={t("settings.video.enable")}
               description={t("settings.video.enableHint")}
@@ -82,43 +107,40 @@ export function VideoSettingsPanel({ onChange }: { onChange: () => void }) {
               )}
             />
           </SettingsGroup>
+          <GeminiVideoAccount
+            disabled={busy}
+            boundId={web ? settings.candidateModelId.slice(GEMINI_WEB_PREFIX.length) : ""}
+            bind={(id) =>
+              save({ candidateModelId: GEMINI_WEB_PREFIX + id, enabled: true, approvalMode: "always_ask" })
+            }
+            refresh={refresh}
+          />
           <SettingsGroup>
             <SettingsRow
-              label="Volcengine Ark · Seedance"
-              description={t("settings.video.setup", { model: SEEDANCE_FLASH })}
+              label={t("video.apiModel")}
+              description={t("settings.video.setup", { gemini: GEMINI_OMNI, seedance: SEEDANCE_FLASH })}
               stackControlOnNarrow
               control={(props) => (
                 <MediaCandidateSelect
                   {...props}
                   capability="video_generation"
-                  value={settings.candidateModelId}
-                  inlineStatus={{ savedUnavailable: Boolean(settings.unavailableReason) }}
+                  value={web ? "" : settings.candidateModelId}
+                  inlineStatus={{ savedUnavailable: !web && Boolean(settings.unavailableReason) }}
                   disabled={busy}
                   onChange={(option) =>
-                    void save({ candidateModelId: option.candidateModelId, approvalMode: "always_ask" })
+                    void save({
+                      candidateModelId: option.candidateModelId,
+                      approvalMode: "always_ask",
+                      ...(web && { enabled: false }),
+                    })
                   }
                 />
               )}
             />
-            {settings.candidateModelId && (
-              <SettingsRow
-                label={settings.model ?? t("mediaCatalog.unavailable")}
-                description={settings.unavailableReason ?? settings.providerName}
-                control={() => (
-                  <MediaBindingUnlink
-                    busy={busy}
-                    description={t("settings.video.unlink")}
-                    onConfirm={() =>
-                      void save({ candidateModelId: "", enabled: false, approvalMode: "always_ask" })
-                    }
-                  />
-                )}
-              />
-            )}
           </SettingsGroup>
         </>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert"><UserFacingErrorText error={error} /></p>}
     </SettingsPage>
   );
 }

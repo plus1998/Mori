@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ChevronRight, ImagePlus, LoaderCircle, RefreshCw, Settings2, WandSparkles, X } from "lucide-react";
 import { type ClipboardEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -633,7 +634,7 @@ export function ImageGenerationToolPanel({ context, active, onOpenSettings }: Pr
         </fieldset>
         {tool.error || pickError ? (
           <p className="generation-error" role="alert">
-            {tool.error || pickError}
+            <UserFacingErrorText error={tool.error || pickError} />
           </p>
         ) : null}
         <button
@@ -753,7 +754,7 @@ export function SpeechGenerationToolPanel({ context, active, onOpenSettings }: P
         </fieldset>
         {tool.error ? (
           <p className="generation-error" role="alert">
-            {tool.error}
+            <UserFacingErrorText error={tool.error} />
           </p>
         ) : null}
         <button

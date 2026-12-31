@@ -9,6 +9,7 @@ import '../../core/locale/app_localizations_ext.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../core/models/eco_types.dart';
 import '../../core/models/thread_models.dart';
+import '../../core/models/account_quota_pool_models.dart';
 import '../../core/providers/app_locale_provider.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/providers/app_theme_provider.dart';
@@ -25,6 +26,7 @@ import '../../core/widgets/eco_grouped_list.dart';
 import '../../core/widgets/ios26_native_search_field.dart';
 import '../../core/widgets/shell_toolbar_actions.dart';
 import '../threads/thread_providers.dart';
+import '../threads/account_quota_pool_page.dart';
 import '../threads/thread_live_activity.dart';
 import '../threads/thread_session_app_bar.dart';
 import 'mobile_update_section.dart';
@@ -367,6 +369,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         title: l10n.settingsModelConfig,
                         value: orchestrationValue,
                         onTap: () => context.push('/settings/models'),
+                      ),
+                      SettingsDisclosureRow(
+                        title: l10n.quotaPoolTitle,
+                        onTap: () => showAccountQuotaPool(
+                          context: context,
+                          request: const AccountQuotaPoolRequest(),
+                        ),
                       ),
                       SettingsDisclosureRow(
                         title: l10n.settingsDefaultBashReviewMode,

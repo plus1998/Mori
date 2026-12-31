@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { getI18n } from "react-i18next";
-import { i18n } from "../src/renderer/i18n";
+import { i18n, getRendererTranslationRevision, syncRendererLocalePreference } from "../src/renderer/i18n";
 import { renderLocalized } from "./i18n-test";
 import { withTestLanguage } from "./support/test-language";
 
@@ -27,4 +27,16 @@ test("rendering a localized element leaves the default instance alone", () => {
   expect(renderLocalized(element, "zh-CN")).toContain("probe");
   expect(getI18n()).toBe(i18n);
   expect(i18n.language).toBe("zh-CN");
+});
+
+
+test("a sibling renderer can synchronize both languages without a preferences-writing IPC", async () => {
+  const previous = getRendererTranslationRevision();
+  expect(await syncRendererLocalePreference("en-US")).toBe("en-US");
+  expect(i18n.language).toBe("en-US");
+  expect(i18n.t("native.menu.file")).toBe("File");
+  expect(getRendererTranslationRevision()).toBeGreaterThan(previous);
+  expect(await syncRendererLocalePreference("zh-CN")).toBe("zh-CN");
+  expect(i18n.language).toBe("zh-CN");
+  expect(i18n.t("native.menu.file")).toBe("文件");
 });

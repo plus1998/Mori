@@ -15,20 +15,22 @@ test("API results display the saved provider name", () => {
 });
 
 test("Login results display every saved account rather than the managed profile name", () => {
-  const markup = renderLocalized(
-    createElement(ImageGenerationSourceLabel, {
-      provider: "chatgpt_web",
-      profileName: "Managed Login",
-      accounts: [
-        { id: "a", name: "Account A", email: "a@example.com" },
-        { id: "b", name: "Account B" },
-      ],
-    }),
-    "zh-CN",
-  );
-  expect(markup).toContain("ChatGPT Login");
-  expect(markup).toContain("Account A (a@example.com)、Account B");
-  expect(markup).not.toContain("Managed Login");
+  const element = createElement(ImageGenerationSourceLabel, {
+    provider: "chatgpt_web",
+    profileName: "Managed Login",
+    accounts: [
+      { id: "a", name: "Account A", email: "a@example.com" },
+      { id: "b", name: "Account B" },
+    ],
+  });
+  const zh = renderLocalized(element, "zh-CN");
+  expect(zh).toContain("ChatGPT 登录");
+  expect(zh).toContain("Account A (a@example.com)、Account B");
+  expect(zh).not.toContain("Managed Login");
+  const en = renderLocalized(element, "en-US");
+  expect(en).toContain("ChatGPT Login");
+  expect(en).toContain("Account A (a@example.com), Account B");
+  expect(en).not.toContain("Managed Login");
 });
 
 test("legacy Login results explicitly say the generation account was not recorded", () => {

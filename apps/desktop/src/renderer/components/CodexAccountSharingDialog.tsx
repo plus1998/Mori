@@ -1,3 +1,5 @@
+import { UserFacingErrorText } from "../UserFacingErrorText";
+import { i18n } from "../i18n";
 import {
   ArrowRight,
   Check,
@@ -66,7 +68,7 @@ export function CodexAccountSharingDialog({
     setLoading(true);
     try {
       const api = window.eco;
-      if (!api) throw new Error("桌面服务尚未就绪。");
+      if (!api) throw new Error(i18n.t("desktopGlobal.serviceNotReady"));
       const next = await api.openAIAccountsSharingGet();
       if (!mounted.current) return;
       setSnapshot(next);
@@ -105,7 +107,7 @@ export function CodexAccountSharingDialog({
       const available = new Set(devices.map((d) => d.id));
       const recipients = selected.filter((id) => available.has(id));
       const api = window.eco;
-      if (!api) throw new Error("桌面服务尚未就绪。");
+      if (!api) throw new Error(i18n.t("desktopGlobal.serviceNotReady"));
       const next = await api.openAIAccountsSharingSave(accountId, recipients);
       if (!mounted.current) return;
       setSnapshot(next);
@@ -153,7 +155,7 @@ export function CodexAccountSharingDialog({
           ) : !snapshot ? (
             <div className="codex-sharing-empty" role="alert">
               <strong>{t("codexShare.loadFailed")}</strong>
-              <p>{error}</p>
+              <p><UserFacingErrorText error={error} /></p>
               <button type="button" className="codex-action-secondary" onClick={() => void refresh()}>
                 {t("common.retry")}
               </button>
@@ -277,12 +279,12 @@ export function CodexAccountSharingDialog({
               )}
               {snapshot.error ? (
                 <p className="codex-sharing-error" role="alert">
-                  {snapshot.error}
+                  <UserFacingErrorText error={snapshot.error} />
                 </p>
               ) : null}
               {error ? (
                 <p className="codex-sharing-error" role="alert">
-                  {error}
+                  <UserFacingErrorText error={error} />
                 </p>
               ) : null}
               {notice ? (

@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../models/acp_models.dart';
 import '../models/conversation_actions.dart';
 import '../models/account_usage_models.dart';
+import '../models/account_quota_pool_models.dart';
 import '../models/composer_reference_models.dart';
 import '../models/codex_account_models.dart';
 import '../models/asr_models.dart';
@@ -382,6 +383,36 @@ class DesktopRpc implements ReadAloudRemote {
     ),
   );
 
+  Future<AccountQuotaPoolSnapshot> mobileQuotaPoolSnapshot(
+    AccountQuotaPoolRequest request,
+  ) async => AccountQuotaPoolSnapshot.fromJson(
+    await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'quota-pools:mobile-snapshot',
+      [request.toJson()],
+    ),
+  );
+
+  Future<Map<String, AccountQuotaPoolMembership>> setMobileQuotaPoolMember(
+    String provider,
+    String id,
+    bool enabled, {
+    bool? expectedMember,
+  }) async => AccountQuotaPoolMembership.parseAll(
+    await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'quota-pools:mobile-set-member',
+      [
+        {
+          'provider': provider,
+          'id': id,
+          'enabled': enabled,
+          'expectedMember': ?expectedMember,
+        },
+      ],
+    ),
+  );
+
   Future<List<CodexAccount>> listCodexAccounts() async {
     final result = await _client.invoke<List<dynamic>>(
       desktopDeviceId,
@@ -405,6 +436,21 @@ class DesktopRpc implements ReadAloudRemote {
           ],
         ),
       );
+
+  /// Only the desktop's returned quota-pool auto-refresh signal may select
+  /// this background reason. Existing manual callers keep their exact API.
+  Future<CodexAccountQuota> refreshCodexPoolQuota(
+    String accountId, {
+    required bool afterReset,
+  }) async => CodexAccountQuota.fromJson(
+    await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'openai-accounts:query-quota',
+      [
+        {'accountId': accountId, 'reason': afterReset ? 'reset' : 'view'},
+      ],
+    ),
+  );
 
   Future<String> resetCodexAccountQuota(
     String accountId,
@@ -2398,6 +2444,32 @@ class DesktopRpc implements ReadAloudRemote {
     return ThreadSummary.fromJson(result['thread'] as Map<String, dynamic>);
   }
 
+  /// Use the desktop's existing context-handoff command and authenticated V2
+  /// envelope rather than reconstructing a running thread's identity locally.
+  Future<ThreadSummary> switchThreadHarness({
+    required String threadId,
+    required String coreKind,
+    String? acpAgentId,
+    required ThreadRuntimeConfigInput runtimeConfig,
+  }) async {
+    final request = await _v2CommandEnvelope(
+      threadId: threadId,
+      operation: 'switch-harness',
+      payload: {
+        'coreKind': coreKind,
+        'acpAgentId': ?acpAgentId,
+        'runtimeConfig': runtimeConfig.toJson(),
+      },
+    );
+    final result = await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'thread:switch-harness',
+      [request],
+      deadlineMs: 90000,
+    );
+    return ThreadSummary.fromJson(result['thread'] as Map<String, dynamic>);
+  }
+
   Future<ThreadSummary> updateRuntimeConfig({
     required String threadId,
     required ThreadRuntimeConfigInput runtimeConfig,
@@ -2518,6 +2590,9 @@ class DesktopRpc implements ReadAloudRemote {
   Future<List<GrokModelOption>> listGrokModels() =>
       _listAcpModels('grok:models-list', const []);
 
+  Future<List<GrokModelOption>> listGrokAccountModels(String accountId) =>
+      _listAcpModels('grok:models-list', [accountId], deadlineMs: 45000);
+
   Future<GrokQuotaSnapshot?> grokQuotaSnapshot(String threadId) async {
     final result = await _client.invoke<Map<String, dynamic>>(
       desktopDeviceId,
@@ -2528,6 +2603,14 @@ class DesktopRpc implements ReadAloudRemote {
     return account == null
         ? null
         : GrokQuotaSnapshot.fromJson(account as Map<String, dynamic>);
+  }
+
+  Future<GrokQuotaSnapshot?> grokDraftQuotaSnapshotForAccount(String accountId) async {
+    final result = await _client.invoke<Map<String,dynamic>>(
+      desktopDeviceId, 'grok:quota-snapshot', ['', accountId],
+    );
+    final account = result['account'];
+    return account == null ? null : GrokQuotaSnapshot.fromJson(account as Map<String,dynamic>);
   }
 
   Future<String?> refreshGrokQuota(String accountId) async {

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import { Clock3, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
@@ -19,7 +20,7 @@ export function MoriScheduledCards({
   occurrences: ScheduleOccurrence[];
   onChanged(): Promise<void>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [editing, setEditing] = useState("");
   const [at, setAt] = useState("");
   const [busy, setBusy] = useState("");
@@ -50,7 +51,7 @@ export function MoriScheduledCards({
         <Clock3 strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.md} />
         {t("moriUi.moriScheduledCards.title")}
       </h3>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert"><UserFacingErrorText error={error} /></p>}
       {[...records.values()]
         .sort((a, b) => b.definition.createdAt.localeCompare(a.definition.createdAt))
         .slice(0, onOpenSession ? records.size : 8)
@@ -89,28 +90,28 @@ export function MoriScheduledCards({
             <article key={definition.id}>
               <strong>{definition.name}</strong>
               <span>
-                {definition.action ? moriScheduledActionLabel(definition.action) : "定时操作"} · {status}
+                {definition.action ? moriOperatorUiText(moriScheduledActionLabel(definition.action)) : moriOperatorUiText("定时操作")} · {moriOperatorUiText(status)}
               </span>
               <time>
                 {new Date(
                   definition.trigger.type === "at" ? definition.trigger.at : definition.createdAt,
-                ).toLocaleString()}
+                ).toLocaleString(i18n.language)}
               </time>
               <small>
                 {t("moriUi.moriScheduledCards.notification")}
                 {definition.notification?.channel === "feishu"
                   ? definition.notification.feishu?.chatName
-                    ? `飞书 · ${definition.notification.feishu.chatName}`
-                    : "飞书"
+                    ? moriOperatorUiText("飞书 · {{v0}}", {v0: definition.notification.feishu.chatName})
+                    : moriOperatorUiText("飞书")
                   : definition.notification?.channel === "wechat"
-                    ? "微信"
-                    : "桌面"}
+                    ? moriOperatorUiText("微信")
+                    : moriOperatorUiText("桌面")}
                 {notification
-                  ? ` · ${{ sending: "正在发送", sent: "已发送", failed: "发送失败", unknown: "送达状态不确定" }[notification.status]}`
+                  ? " " + moriOperatorUiText("· {{v0}}", {v0: moriOperatorUiText({ sending: "正在发送", sent: "已发送", failed: "发送失败", unknown: "送达状态不确定" }[notification.status])})
                   : ""}
               </small>
-              {occurrence?.error && <p role="status">{occurrence.error}</p>}
-              {notification?.error && <p role="status">{notification.error}</p>}
+              {occurrence?.error && <p role="status"><UserFacingErrorText error={occurrence.error} /></p>}
+              {notification?.error && <p role="status"><UserFacingErrorText error={notification.error} /></p>}
               <div className="mori-schedule-actions">
                 {live && (
                   <SettingsButton
@@ -171,7 +172,7 @@ export function MoriScheduledCards({
                     }
                   >
                     <RefreshCw strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                    {notification.status === "unknown" ? "重发通知（可能重复）" : "重试通知"}
+                    {notification.status === "unknown" ? moriOperatorUiText("重发通知（可能重复）") : moriOperatorUiText("重试通知")}
                   </SettingsButton>
                 )}
               </div>
@@ -182,7 +183,7 @@ export function MoriScheduledCards({
                     void action(definition.id, async () => {
                       const date = new Date(at);
                       if (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now())
-                        throw new Error("请选择未来的时间。");
+                        throw new Error(moriOperatorUiText("请选择未来的时间。"));
                       await window.eco!.updateSchedule({
                         id: definition.id,
                         expectedRevision: definition.revision,

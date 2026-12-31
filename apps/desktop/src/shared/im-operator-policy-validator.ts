@@ -3,6 +3,7 @@ import { validateRecommendedAccountPolicy } from "./recommended-accounts";
 import { isBashReviewMode } from "./bash-review-ui";
 import {
   DEFAULT_OPERATOR_DISPATCH_DEFAULTS,
+  DEFAULT_OPERATOR_POLICY_BUNDLE,
   TRIAGE_WORK_SCOPES,
   type OperatorDispatchDefaults,
   type OperatorDispatchCandidate,
@@ -107,19 +108,16 @@ export function validateOperatorPolicyBundle(
   let triageModel: OperatorPolicyBundle["triageModel"] = null;
   if (input.triageModel === null || input.triageModel === undefined) {
     if (options?.requireTriageModel) {
-      issues.push({ field: "triageModel", message: "必须先配置第一关分诊模型（SystemOne/Jev 或普通 LLM）。" });
+      issues.push({ field: "triageModel", message: "请先选择可用的 SystemOne 轻分类服务。" });
     }
   } else if (!isApprovalModelSelection(input.triageModel)) {
-    issues.push({ field: "triageModel", message: "第一关分诊模型配置无效。" });
+    issues.push({ field: "triageModel", message: "轻分类模型配置无效。" });
   } else {
     triageModel = normalizeApprovalModelSelection(input.triageModel) ?? null;
   }
 
   // LLM Prompt validation
-  const rawLlm = isRecord(input.llmPrompt) ? input.llmPrompt : {};
-  if (!isRecord(input.llmPrompt)) {
-    issues.push({ field: "llmPrompt", message: "缺少 llmPrompt 配置。" });
-  }
+  const rawLlm = isRecord(input.llmPrompt) ? input.llmPrompt : DEFAULT_OPERATOR_POLICY_BUNDLE.llmPrompt;
   const systemTemplate = requireNonEmptyString(issues, rawLlm.systemTemplate, "llmPrompt.systemTemplate");
   if (systemTemplate && !systemTemplate.includes(REQUIRED_LLM_SYSTEM_PLACEHOLDER)) {
     issues.push({
@@ -137,10 +135,7 @@ export function validateOperatorPolicyBundle(
   const extraRules = optionalString(issues, rawLlm.extraRules ?? "", "llmPrompt.extraRules");
 
   // SystemOne Questions validation (enum keys are locked; instructions/criteria are editable)
-  const rawS1 = isRecord(input.systemOneQuestions) ? input.systemOneQuestions : {};
-  if (!isRecord(input.systemOneQuestions)) {
-    issues.push({ field: "systemOneQuestions", message: "缺少 systemOneQuestions 配置。" });
-  }
+  const rawS1 = isRecord(input.systemOneQuestions) ? input.systemOneQuestions : DEFAULT_OPERATOR_POLICY_BUNDLE.systemOneQuestions;
   const rawWorkScope = isRecord(rawS1.workScope) ? rawS1.workScope : {};
   const workScopeInstructions = requireNonEmptyString(
     issues,
@@ -246,10 +241,7 @@ export function validateOperatorPolicyBundle(
   };
 
   // Thresholds
-  const rawThresholds = isRecord(input.thresholds) ? input.thresholds : {};
-  if (!isRecord(input.thresholds)) {
-    issues.push({ field: "thresholds", message: "缺少 thresholds 配置。" });
-  }
+  const rawThresholds = isRecord(input.thresholds) ? input.thresholds : DEFAULT_OPERATOR_POLICY_BUNDLE.thresholds;
   const directAnswerMinConfidence = requireProbability(
     issues,
     rawThresholds.directAnswerMinConfidence,

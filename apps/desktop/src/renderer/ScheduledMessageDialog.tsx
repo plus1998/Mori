@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { ArrowLeft, ChevronDown, Clock3, LoaderCircle, X } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
@@ -125,7 +126,7 @@ export function ScheduledMessageDialog({ threadId, newThread, planApproval: init
       void hydrateComposerImageAttachments([image], contextKey, request => window.eco!.readPromptImageChunk(request))
         .then(([loaded]) => {
           if (!loaded) return;
-          if (!loaded.previewUrl) throw new Error("图片预览不可用 / Image preview is unavailable");
+          if (!loaded.previewUrl) throw new Error(t("desktopGlobal.schedule.imageUnavailable"));
           if (cancelled) { revokeComposerAttachmentPreviews([loaded]); return; }
           imagePreviews.current.push(loaded);
           setImages(current => current.map(item => item.id === image.id ? loaded : item));
@@ -178,7 +179,7 @@ export function ScheduledMessageDialog({ threadId, newThread, planApproval: init
         <h2 id="scheduled-message-title"><Clock3 size={20}/>{title}</h2>
       </div><button disabled={busy} className="scheduling-icon" onClick={onClose} aria-label={t("common.close")}><X size={20}/></button></header>
       <main className="scheduling-detail">
-        {error && <p className="scheduling-error" role="alert">{error}</p>}
+        {error && <p className="scheduling-error" role="alert"><UserFacingErrorText error={error} /></p>}
         {newThread && <p className="scheduling-hint">{t("scheduling.newConversationHint")}</p>}
         {planApproval && <p className="scheduling-hint">{t("approval.plan.scheduleHint")}</p>}
         <form id="scheduled-message-form" onSubmit={event => { event.preventDefault(); void save(); }}>
@@ -205,7 +206,7 @@ export function ScheduledMessageDialog({ threadId, newThread, planApproval: init
                 {quotaLoading ? <LoaderCircle size={14} className="mcp-spin"/> : <Clock3 size={14}/>}{t("scheduling.atQuotaReset")}
               </button>
               {quotaResetAt ? <span className="scheduling-hint">{formatTime(quotaResetAt)}</span> : null}
-              {quotaError ? <p className="scheduling-error" role="alert">{quotaError}</p> : null}
+              {quotaError ? <p className="scheduling-error" role="alert"><UserFacingErrorText error={quotaError} /></p> : null}
             </div> : null}
             {form.timingMode === "delay" || form.timingMode === "interval" ? <ScheduleDurationField label={t(planApproval ? "approval.plan.executeAfter" : form.timingMode === "delay" ? "scheduling.sendAfter" : "scheduling.repeatInterval")} value={form.duration} minSeconds={60} suffix={form.timingMode === "delay" ? t(planApproval ? "approval.plan.afterExecute" : "scheduling.afterSend") : undefined} onChange={duration => update({ duration })}/> : null}
             {form.timingMode === "schedule" || form.timingMode === "interval" ? <label>{t(planApproval ? "approval.plan.executionTime" : form.timingMode === "interval" ? "scheduling.firstSendTime" : "scheduling.sendTime")}<input type="datetime-local" step={1} required value={form.at} onChange={event => update({ at: event.target.value })}/></label> : null}
@@ -222,7 +223,7 @@ export function ScheduledMessageDialog({ threadId, newThread, planApproval: init
               <button type="button" onClick={() => void previewTimes()}>{t("scheduling.preview")}</button>
               {preview.length > 0 && <ul className="scheduling-preview">{preview.map(at => <li key={at}>{formatTime(at)}</li>)}</ul>}
               {history.length > 0 && <section className="scheduling-history"><h3>{t("scheduling.history")}</h3>{history.map(item => <div className="scheduling-run" key={item.id}><div>
-                <strong>{formatTime(item.scheduledAt)}</strong><span className="scheduling-badge">{t(`scheduling.status.${item.status}`)}</span>{item.error && <p>{item.error}</p>}
+                <strong>{formatTime(item.scheduledAt)}</strong><span className="scheduling-badge">{t(`scheduling.status.${item.status}`)}</span>{item.error && <p><UserFacingErrorText error={item.error} /></p>}
               </div></div>)}</section>}
             </div>}
           </fieldset>

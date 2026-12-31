@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useTranslation } from "react-i18next";
 import type { LinkAgentsSkillsResult, SkillInfo } from "../shared/skills";
 import { SkillPillWithCard } from "./composer-skills-ui";
@@ -64,7 +65,7 @@ export function ComposerSkillsBar({
               </span>
             ) : null}
             {lastLinkResult && lastLinkResult.errors.length > 0 ? (
-              <span className="composer-skills-link-hint-error">{lastLinkResult.errors[0]}</span>
+              <span className="composer-skills-link-hint-error"><UserFacingErrorText error={lastLinkResult.errors[0]} /></span>
             ) : null}
           </p>
         </div>

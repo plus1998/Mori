@@ -19,35 +19,42 @@ test("Mori and project conversations use the same Composer and Feed components",
   expect(mori).not.toContain("<textarea");
 });
 
-test("assistant chats, preferences and both setup wizards share the main chat picker", () => {
+test("assistant chats and both setup wizards share the main chat picker without duplicating preferences", () => {
   const picker = source("AssistantModelPicker.tsx");
   expect(source("App.tsx")).toContain("<ComposerMainModelPicker");
   expect(picker).toContain("<ComposerMainModelPicker");
   expect(picker).toContain('purpose="assistant"');
   expect(picker).toContain("includeOAuth={false}");
   expect(picker).toContain("<AssistantModelPicker");
-  expect(source("MoriAssistant.tsx")).toContain("<AssistantModelPicker");
-  for (const file of ["MoriAssistant.tsx", "MoriPersonalSetupWizard.tsx", "MoriOperatorSetupWizard.tsx"]) {
-    expect(source(file)).toContain("<AssistantModelField");
-    expect(source(file)).not.toContain("!modelChoices.length");
-  }
+  expect(source("MoriAssistant.tsx")).toContain("<AssistantConversationModelPicker");
+  expect(source("MoriAssistant.tsx")).not.toContain("<AssistantModelField");
+  expect(source("MoriOperatorSetupWizard.tsx")).toContain("<AssistantModelField");
+  expect(source("MoriPersonalSetupWizard.tsx")).toContain("<FirstRunModelChoice");
+  expect(source("FirstRunModelChoice.tsx")).toContain("<ComposerMainModelPicker");
+  expect(source("MoriFirstRun.tsx")).toContain("<FirstRunModelChoice");
 });
 
-test("Mori session controls and its browser entry share the workspace cards", () => {
+test("Mori session controls and its scoped Web tab share one sidebar portal", () => {
   const mori = source("MoriAssistant.tsx");
   const app = source("App.tsx");
   const sidebar = source("MoriAssistantDock.tsx");
-  expect(mori).toMatch(/cardsTarget &&\s*createPortal\(\s*<MoriAssistantSidebar[\s\S]*?cardsTarget,/);
-  expect(sidebar).toContain("onClick={() => onSwitchSession(item.threadId)}");
-  expect(sidebar).toContain("onClick={() => onOpenTask(task.id)}");
-  expect(app).toContain("sessionControlsRef: setMoriCardsTarget");
+  expect(mori).toMatch(/cardsTarget &&\s*createPortal\(\s*panelReady\?<MoriAssistantSidebar[\s\S]*?cardsTarget,/);
+  expect(sidebar).not.toContain("onSwitchSession");
+  expect(sidebar).toContain("onClick={()=>onOpenSession(s)}");
+  expect(sidebar).toContain("moriAssistantTopicSidebar(assistantId)");
+  expect(mori).toContain("onOpenTopicSession={openActivityHistory}");
+  expect(sidebar).not.toContain("onOpenTask(task.id)");
+  expect(app).toContain("moriSidebarTarget={setMoriCardsTarget}");
   expect(mori).not.toContain('className="mori-tasks"');
   expect(app).toContain('cardsTarget={moriCardsTarget}');
   expect(app).not.toContain('ref={setMoriCardsTarget}');
   const cards = source("WorkspaceFloatingCards.tsx");
-  expect(app).toContain('<WorkspaceFloatingCards moriBrowser=');
-  expect(cards).toContain('onClick={moriBrowser.onToggle}');
-  expect(cards).toContain('ref={moriBrowser.sessionControlsRef}');
+  expect(app).toContain('<WorkspaceFloatingCards moriSidebarTarget=');
+  expect(cards).toContain('ref={moriSidebarTarget}');
+  expect(cards).not.toContain('workspace-mori-card-action');
+  expect(sidebar).toContain('<MoriBrowserSidebar');
+  expect(mori).toContain('onOpenBrowser={onOpenAssistantBrowser}');
+  expect(app).toContain('const pages=moriSidebarBrowserTabs(state,assistantId)');
   expect(mori).not.toContain('t("moriUi.moriAssistant.browser")');
   expect(mori).not.toContain('mori-workspace-card');
 });
@@ -76,24 +83,30 @@ test("Mori model trigger shows only model and thinking effort inline and keeps a
   expect(picker).toContain("<ComposerHoverTooltip content={hoverDetails}");
 });
 
-test("Mori settings locks page shell and scrolls only the active tab content", () => {
-  const mori = source("MoriAssistant.tsx");
-  const app = source("App.tsx");
-  const css = source("mori-assistant.css");
-  const styles = source("styles.css");
-  expect(app).toContain('settingsSection === "moriAssistant" ? "settings-main is-fixed-shell" : "settings-main"');
-  expect(app).toContain('"settings-content is-wide is-fixed-shell"');
-  expect(mori).toContain('className="mori-toggle mori-header-enable"');
-  expect(mori).toContain('className="mori-settings-layout"');
+test("assistant settings live only in contextual dialogs; global settings and existing chat shell remain separate", () => {
+  const mori = source("MoriAssistant.tsx"), app = source("App.tsx"), css = source("mori-assistant.css");
+  const dock=source("MoriAssistantDock.tsx"),registry=source("mori-assistant-customizations.ts");
+  expect(app).not.toContain('settingsSection === "moriAssistant"');
+  expect(app).not.toContain('id: "moriAssistant"');
+  expect(app).not.toContain("<MoriAssistantSettingsPanel");
+  expect(mori).toContain('className="mori-settings-layout is-customization"');
   expect(mori).toContain('className="mori-settings-pane"');
   expect(mori).toContain('className="mori-settings-pane-scroll"');
-  expect(styles).toMatch(/\.settings-main\.is-fixed-shell\s*\{[^}]*overflow:\s*hidden;/s);
-  expect(css).toMatch(/\.mori-settings\s*\{[^}]*overflow:\s*hidden;/s);
-  expect(css).toMatch(/\.mori-settings-layout\s*\{[^}]*grid-template-columns:\s*164px minmax\(0, 1fr\)/s);
-  expect(css).toMatch(/\.mori-settings-tabs\s*\{[^}]*flex-direction:\s*column;/s);
+  expect(css).toMatch(/\.mori-settings-layout\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);[^}]*grid-template-rows:\s*minmax\(0, 1fr\);/s);
   expect(css).toMatch(/\.mori-settings-pane-scroll\s*\{[^}]*overflow-y:\s*auto;/s);
-  expect(css).toMatch(/\.mori-embedded-settings-body\s*\{[^}]*overflow:\s*hidden;/s);
-  expect(css).toMatch(/@container mori-settings \(max-width: 580px\)/);
+  expect(css).not.toContain(".mori-settings-tabs");
+  expect(dock).not.toContain("MoriIdentityModal");
+  expect(mori).toContain('onCustomize={() => openCustomization("instructions")}');
+  for(const id of ["instructions","conversation","setup","workspace","computer","desktop","collaboration",
+    "feishu","wechat","vault","knowledge","memory","skills","mcp","browser","policy","projects","members"])expect(registry).toContain(`id: "${id}"`);
+  expect(mori).toContain('deleteData:false');
+  expect(mori).not.toContain("AssistantManagement");
+  expect(registry).not.toContain('id: "manage"');
+  expect(registry).not.toContain('id: "work_tracker"');
+  expect(dock).toContain("mori-dock-add");
+  expect(dock).toContain("MoriRemoveAssistantAction");
+  expect(dock).toContain("mori-sidebar-header");
+  expect(source("mori-assistant-dock.css")).toMatch(/\.mori-sidebar-body\s*\{[^}]*overflow-y:\s*auto;/s);
 });
 
 test("Mori skills search input overrides SettingsInput base padding to clear the search icon", () => {
@@ -125,5 +138,32 @@ test("inactive project conversation clears visibility and Electron drag regions 
   expect(css).toMatch(
     /\.mori-panel-header\s+\.codex-main-topbar-actions[\s\S]*?-webkit-app-region:\s*no-drag\s*!important;/s,
   );
-  expect(css).toMatch(/\.mori-work-nav\s*\{[^}]*-webkit-app-region:\s*no-drag\s*!important;/s);
+  expect(css).not.toContain(".mori-work-nav");
+});
+
+test("assistant navigation has only the four live tabs and defaults to real activity on assistant change and tray link", () => {
+  const mori=source("MoriAssistant.tsx"), dock=source("MoriAssistantDock.tsx");
+  const tabList=dock.match(/const SIDEBAR_TABS:[\s\S]*?= \[([\s\S]*?)\];/)![1]!;
+  expect([...tabList.matchAll(/id: "([^"]+)"/g)].map(x=>x[1])).toEqual(["topics","followups","web","customize"]);
+  expect(mori).toContain('navigation?.assistantId === activeAssistantId ? navigation.tab : "topics"');
+  expect(mori).toMatch(/setNavigation\(\{\s*assistantId:\s*nextId,\s*tab:\s*"topics"\s*\}\)/);
+  expect(mori).toContain('setNavigation({ assistantId: activeAssistantId, tab: "topics" })');
+  expect(mori).not.toContain('sidebarTab === "groups"');
+  expect(mori).not.toContain('sidebarTab === "approvals"');
+  expect(mori).not.toContain("setWorkPage");
+  expect(dock).not.toContain("onNewSession");
+  expect(dock).not.toContain("searchTopics");
+  expect(mori).toContain("moriAssistantOpenMainConversation(activeAssistantId)");
+  expect(mori).toContain("if (historyReadOnly) return;");
+  expect(mori).not.toContain("WorkHomePanel");
+  expect(dock).not.toContain("onOpenTracker");
+  expect(dock).not.toContain('activeTab === "home"');
+  expect(source("mori-assistant-customizations.ts")).toContain('id: "work_rules"');
+  expect(mori).toContain("moriOperatorSetWorkRule(effectiveAssistantId,event,next)");
+  expect(mori).toContain("moriAssistantReadTopicSidebarHistory");
+  expect(mori).toContain("<MoriScheduledCards");
+  expect(mori).toContain("<MoriTopicHistoryDialog");
+  expect(dock).toContain("MoriActivityPending");
+  expect(dock).toContain("MoriFollowUps");
+  expect(source("mori-assistant.css")).not.toContain(".mori-work-home");
 });

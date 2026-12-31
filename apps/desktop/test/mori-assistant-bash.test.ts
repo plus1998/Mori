@@ -28,3 +28,22 @@ test("host Bash rejects cancelled, timed out and unstartable commands", async ()
   await expect(runProjectBash(process.cwd(), "sleep 30", active, undefined, 50)).rejects.toThrow("超时");
   await expect(runProjectBash(import.meta.path, "exit 0", active)).rejects.toThrow();
 });
+
+test("host Bash native terminal receipt distinguishes quoted ampersands from explicit background jobs", async () => {
+  const observed: {exitCode:number;pid:number;scope:string}[]=[];
+  const record=(evidence:{exitCode:number;pid:number;scope:string})=>observed.push(evidence);
+  const signal=new AbortController().signal;
+  const normal=await runProjectBash(process.cwd(),"printf '%s' 'https://example.invalid/?a=1&b=2'; git --version",signal,undefined,3000,record);
+  expect(normal.exitCode).toBe(0);
+  expect(normal.stdout).toContain("?a=1&b=2");
+  // POSIX fixture; without verified termination the host must not issue a receipt.
+  if(process.platform!=="win32"){
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).toMatchObject({exitCode:0,scope:"managed-process-group"});
+  }else expect(observed).toHaveLength(0);
+  const count=observed.length;
+  const background=await runProjectBash(process.cwd(),"sleep 0.1 >/dev/null 2>&1 &",signal,undefined,3000,record);
+  expect(background.exitCode).toBe(0);
+  expect(observed).toHaveLength(count);
+  await Bun.sleep(150);
+});

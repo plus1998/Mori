@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useCallback, useEffect, useId, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import type { BrowserViewState } from "../shared/browser";
@@ -167,7 +168,7 @@ export function BrowserViewportControls({
       </fieldset>
       {error ? (
         <div role="alert" className="browser-viewport-error">
-          {error}
+          <UserFacingErrorText error={error} />
         </div>
       ) : null}
     </div>

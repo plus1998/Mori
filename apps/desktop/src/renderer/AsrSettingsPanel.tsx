@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -477,7 +478,7 @@ export function AsrSettingsPanel({
       ) : null}
       {error ? (
         <p className="asr-settings-info" role="alert">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
 

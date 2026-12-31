@@ -1,4 +1,5 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useTranslation } from "react-i18next";
 import {
   QUOTA_POOL_PROVIDERS,
   QUOTA_POOL_STORAGE_KEYS,
@@ -53,5 +54,14 @@ export function useQuotaPools(migrate = false) {
       )
       .catch((error) => console.error("清理旧额度池失败", error));
   }, [migrate]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  // Keep raw error state in the external store; known application-owned
+  // loading/error text must be evaluated for the active language on render.
+  const raw=useSyncExternalStore(subscribe,getSnapshot,getSnapshot);
+  const {t}=useTranslation();
+  return useMemo(()=>Object.fromEntries(QUOTA_POOL_PROVIDERS.map(provider=>{
+    const pool=raw[provider];
+    const error=pool.error==="正在读取额度池…"?t("desktopGlobal.quota.loading"):
+      pool.error==="额度池服务不可用"?t("desktopGlobal.quota.serviceUnavailable"):pool.error;
+    return [provider,error?{...pool,error}:pool];
+  })) as QuotaPoolsState,[raw,t]);
 }

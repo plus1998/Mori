@@ -1,5 +1,7 @@
 import type { BaseWindow, BrowserWindow, MenuItemConstructorOptions } from "electron";
 import type { AppMenuCommand } from "../shared/ipc";
+import { translateCatalog, type I18nKey } from "../shared/i18n-catalogs";
+import type { AppLocale } from "../shared/locale";
 import { defaultShortcutBindings, type ShortcutBindings } from "../shared/keyboard-shortcuts";
 
 export type AppMenuCommandDispatcher = (
@@ -27,70 +29,73 @@ export function buildApplicationMenuTemplate(
   dispatch: AppMenuCommandDispatcher,
   bindings: ShortcutBindings = defaultShortcutBindings(platform),
   resolveDevToolsWindow?: () => BrowserWindow | undefined,
+  locale: AppLocale = "en-US",
 ): MenuItemConstructorOptions[] {
   const isMac = platform === "darwin";
+  const t = (key: I18nKey) => translateCatalog(locale, key, { name: appName });
   const template: MenuItemConstructorOptions[] = [];
 
   if (isMac) {
     template.push({
       label: appName,
       submenu: [
-        { role: "about", label: `About ${appName}` },
+        { role: "about", label: t("native.menu.about") },
         { type: "separator" },
-        { role: "services" },
+        { role: "services", label: t("native.menu.services") },
         { type: "separator" },
-        { role: "hide", label: `Hide ${appName}` },
-        { role: "hideOthers" },
-        { role: "unhide" },
+        { role: "hide", label: t("native.menu.hide") },
+        { role: "hideOthers", label: t("native.menu.hideOthers") },
+        { role: "unhide", label: t("native.menu.unhide") },
         { type: "separator" },
-        { role: "quit", label: `Quit ${appName}` },
+        { role: "quit", label: t("native.menu.quitApp") },
       ],
     });
   }
 
   template.push(
     {
-      label: "File",
+      label: t("native.menu.file"),
       submenu: [
-        commandItem("New Chat", "new-chat", dispatch, "CmdOrCtrl+N"),
-        commandItem("Open Folder...", "open-folder", dispatch, "CmdOrCtrl+O"),
-        commandItem("Mori", "open-mori", dispatch),
-        commandItem("Scheduled Tasks", "open-scheduling", dispatch),
-        commandItem("Image Library", "open-image-library", dispatch),
-        commandItem("Todos", "open-todos", dispatch),
-        commandItem("Quota Pool", "open-codex-quota-pool", dispatch),
-        commandItem("Search", "open-search", dispatch),
-        commandItem("Settings", "open-settings", dispatch),
+        commandItem(t("native.menu.newChat"), "new-chat", dispatch, "CmdOrCtrl+N"),
+        commandItem(t("native.menu.openFolder"), "open-folder", dispatch, "CmdOrCtrl+O"),
+        commandItem(t("native.menu.assistant"), "open-mori", dispatch),
+        commandItem(t("native.menu.scheduledTasks"), "open-scheduling", dispatch),
+        commandItem(t("native.menu.imageLibrary"), "open-image-library", dispatch),
+        commandItem(t("native.menu.todos"), "open-todos", dispatch),
+        commandItem(t("native.menu.quotaPool"), "open-codex-quota-pool", dispatch),
+        commandItem(t("native.menu.search"), "open-search", dispatch),
+        commandItem(t("native.menu.settings"), "open-settings", dispatch),
         { type: "separator" },
-        isMac ? { role: "close" } : { role: "quit" },
+        isMac ? { role: "close", label: t("native.menu.close") } : { role: "quit", label: t("native.menu.quit") },
       ],
     },
     {
-      label: "Edit",
+      label: t("native.menu.edit"),
       submenu: [
-        { role: "undo" },
-        { role: "redo" },
+        { role: "undo", label: t("native.menu.undo") },
+        { role: "redo", label: t("native.menu.redo") },
         { type: "separator" },
-        { role: "cut" },
-        { role: "copy" },
-        { role: "paste" },
-        { role: "selectAll" },
+        { role: "cut", label: t("native.menu.cut") },
+        { role: "copy", label: t("native.menu.copy") },
+        { role: "paste", label: t("native.menu.paste") },
+        { role: "selectAll", label: t("native.menu.selectAll") },
       ],
     },
     {
-      label: "View",
+      label: t("native.menu.view"),
       submenu: [
-        commandItem("Toggle Sidebar", "toggle-sidebar", dispatch, "CmdOrCtrl+B"),
-        commandItem("Toggle Bottom Panel", "toggle-bottom-panel", dispatch),
-        commandItem("Toggle Work Panel", "toggle-work-panel", dispatch),
-        commandItem("Toggle Review Panel", "toggle-review-panel", dispatch),
-        commandItem("Toggle File Tree", "toggle-file-tree", dispatch),
-        commandItem("Toggle Browser", "toggle-browser", dispatch),
+        commandItem(t("native.menu.toggleSidebar"), "toggle-sidebar", dispatch, "CmdOrCtrl+B"),
+        commandItem(t("native.menu.toggleBottomPanel"), "toggle-bottom-panel", dispatch),
+        commandItem(t("native.menu.toggleWorkPanel"), "toggle-work-panel", dispatch),
+        commandItem(t("native.menu.toggleReviewPanel"), "toggle-review-panel", dispatch),
+        commandItem(t("native.menu.toggleFileTree"), "toggle-file-tree", dispatch),
+        commandItem(t("native.menu.toggleBrowser"), "toggle-browser", dispatch),
         { type: "separator" },
-        { role: "reload" },
-        { role: "forceReload" },
+        { role: "reload", label: t("native.menu.reload") },
+        { role: "forceReload", label: t("native.menu.forceReload") },
         {
           role: "toggleDevTools",
+          label: t("native.menu.toggleDevTools"),
           ...(isMac && resolveDevToolsWindow
             ? {
                 // The native role targets the focused window. The pet window can
@@ -101,26 +106,26 @@ export function buildApplicationMenuTemplate(
             : {}),
         },
         { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
+        { role: "resetZoom", label: t("native.menu.resetZoom") },
+        { role: "zoomIn", label: t("native.menu.zoomIn") },
+        { role: "zoomOut", label: t("native.menu.zoomOut") },
         { type: "separator" },
-        { role: "togglefullscreen" },
+        { role: "togglefullscreen", label: t("native.menu.toggleFullscreen") },
       ],
     },
     {
-      label: "Window",
+      label: t("native.menu.window"),
       submenu: [
-        { role: "minimize" },
-        { role: "zoom" },
+        { role: "minimize", label: t("native.menu.minimize") },
+        { role: "zoom", label: t("native.menu.zoom") },
         ...(isMac
-          ? ([{ type: "separator" }, { role: "front" }] satisfies MenuItemConstructorOptions[])
-          : ([{ role: "close" }] satisfies MenuItemConstructorOptions[])),
+          ? ([{ type: "separator" }, { role: "front", label: t("native.menu.front") }] satisfies MenuItemConstructorOptions[])
+          : ([{ role: "close", label: t("native.menu.close") }] satisfies MenuItemConstructorOptions[])),
       ],
     },
     {
-      label: "Help",
-      submenu: [commandItem("Check for Updates", "check-for-updates", dispatch)],
+      label: t("native.menu.help"),
+      submenu: [commandItem(t("native.menu.checkUpdates"), "check-for-updates", dispatch)],
     },
   );
 

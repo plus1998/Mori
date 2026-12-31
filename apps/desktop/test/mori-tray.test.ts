@@ -137,6 +137,10 @@ async function addDesktopSession(
     id: threadId, title, prompt: title, workspacePath: inst.service.workspacePath,
     status: "idle", message: "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   } as never);
+  const input="mori-user-"+crypto.randomUUID();
+  conv.conversationV2().appendRuntime({conversationId:threadId,eventId:crypto.randomUUID(),turnId:"mori-run-"+crypto.randomUUID(),
+    messageId:input,type:"message.created",occurredAt:new Date().toISOString(),payload:{role:"user",channel:"answer",body:title,status:"final"}});
+  inst.service.store.state.sourceByMessage[input]="desktop";
   await inst.service.store.save();
   return inst;
 }
@@ -243,20 +247,26 @@ describe("mori-tray manager", () => {
       await expect(manager.traySnapshot(PERSONAL_ASSISTANT_ID, imThreadId)).rejects.toThrow(/桌面对话/);
       await expect(manager.traySnapshot(PERSONAL_ASSISTANT_ID, "thr_forged")).rejects.toThrow(/桌面对话/);
 
-      const svc = personal.service as unknown as Record<string, unknown>;
-      svc.pendingInput = { id: "q1", kind: "question", title: "确认？" };
-      svc.activeThreadId = "thr_desktop_a";
-      expect((await manager.traySnapshot(PERSONAL_ASSISTANT_ID, "thr_desktop_a")).pendingInput?.id).toBe("q1");
-      expect((await manager.traySnapshot(PERSONAL_ASSISTANT_ID, "thr_desktop_b")).pendingInput).toBeUndefined();
-      svc.pendingInput = undefined;
-      svc.activeThreadId = undefined;
+      const lane = (personal.service as unknown as { laneFor(id: string): Record<string, unknown> }).laneFor("thr_desktop_a");
+      lane.pendingInput = { id: "q1", kind: "question", title: "确认？" };
+      lane.activeThreadId = "thr_desktop_a";
+      // A is a genuine but read-only old conversation. An outstanding question
+      // from its lane must never become an authorization button in history.
+      expect((await manager.traySnapshot(PERSONAL_ASSISTANT_ID, "thr_desktop_a")).pendingInput).toBeUndefined();
+      expect((await manager.traySnapshot(PERSONAL_ASSISTANT_ID)).pendingInput).toBeUndefined();
+      const primaryLane=(personal.service as unknown as {laneFor(id:string):Record<string,unknown>}).laneFor("thr_desktop_b");
+      primaryLane.activeThreadId="thr_desktop_b";primaryLane.pendingInput={id:"primary-q",kind:"question",title:"当前问题"};
+      expect((await manager.traySnapshot(PERSONAL_ASSISTANT_ID)).pendingInput?.id).toBe("primary-q");
+      primaryLane.pendingInput=undefined;primaryLane.activeThreadId=undefined;
+      lane.pendingInput = undefined;
+      lane.activeThreadId = undefined;
     } finally {
       await manager.close();
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
 
-  test("first tray send creates a desktop session only when none exists and never uses the IM current thread", async () => {
+  test("first tray send initializes one desktop entry without selecting an IM history", async () => {
     const dataDir = makeTempDir("mori-tray-send-");
     const { manager } = createTestManager(dataDir);
     try {
@@ -264,11 +274,12 @@ describe("mori-tray manager", () => {
       const personal = manager.requireInstance(PERSONAL_ASSISTANT_ID);
       Object.assign(personal.service.settings, { enabled: true });
       const imThreadId = await personal.service.resolveOrCreateImSession("feishu:default::oc_1", "飞书群", "feishu");
-      expect(personal.service.store.state.currentThreadId).toBe(imThreadId);
+      expect(personal.service.store.state.currentThreadId).toBeUndefined();
 
       const first = await manager.traySend(PERSONAL_ASSISTANT_ID, undefined, "你好", "cmd-tray-1", []);
       expect(first.threadId).not.toBe(imThreadId);
-      expect(personal.service.store.state.currentThreadId).toBe(imThreadId);
+      expect(personal.service.store.state.primaryDesktopThreadId).toBe(first.threadId);
+      expect(personal.service.store.state.currentThreadId).toBeUndefined();
       expect(personal.service.desktopSessions().map((s) => s.threadId)).toEqual([first.threadId]);
 
       const second = await manager.traySend(PERSONAL_ASSISTANT_ID, undefined, "继续", "cmd-tray-2", []);
@@ -319,13 +330,14 @@ describe("mori-tray manager", () => {
       expect(manager.trayState().unreadAssistantIds).toEqual([PERSONAL_ASSISTANT_ID]);
 
       // A pending question on B adds B only.
-      svc.pendingInput = { id: "q1", kind: "approval", title: "允许？" };
-      svc.activeThreadId = "thr_desktop_b";
+      const lane = (personal.service as unknown as { laneFor(id: string): Record<string, unknown> }).laneFor("thr_desktop_b");
+      lane.pendingInput = { id: "q1", kind: "approval", title: "允许？" };
+      lane.activeThreadId = "thr_desktop_b";
       svc.pendingInputRevisionCounter = (svc.pendingInputRevisionCounter as number) + 1;
       (manager as unknown as { runTrayCheck: (id: string) => void }).runTrayCheck(PERSONAL_ASSISTANT_ID);
       expect(manager.trayState().unreadThreadIds).toEqual(["thr_desktop_a", "thr_desktop_b"]);
-      svc.pendingInput = undefined;
-      svc.activeThreadId = undefined;
+      lane.pendingInput = undefined;
+      lane.activeThreadId = undefined;
 
       manager.markTrayRead(PERSONAL_ASSISTANT_ID, "thr_desktop_a");
       expect(manager.trayState().unreadThreadIds).toEqual(["thr_desktop_b"]);
@@ -429,14 +441,15 @@ describe("mori-tray manager", () => {
       await addDesktopSession(manager, PERSONAL_ASSISTANT_ID, "a");
       await addDesktopSession(manager, PERSONAL_ASSISTANT_ID, "b");
       const svc = personal.service as unknown as Record<string, unknown>;
-      svc.activeThreadId = "b";
-      svc.pendingInput = { id: "q", kind: "approval", title: "确认" };
+      const lane = (personal.service as unknown as { laneFor(id: string): Record<string, unknown> }).laneFor("b");
+      lane.activeThreadId = "b";
+      lane.pendingInput = { id: "q", kind: "approval", title: "确认" };
       svc.pendingInputRevisionCounter = (svc.pendingInputRevisionCounter as number) + 1;
       manager.markTrayRead(PERSONAL_ASSISTANT_ID, "a");
       (manager as unknown as { runTrayCheck: (id: string) => void }).runTrayCheck(PERSONAL_ASSISTANT_ID);
       expect(manager.trayState().unreadThreadIds).toEqual(["b"]);
-      svc.pendingInput = undefined;
-      svc.activeThreadId = undefined;
+      lane.pendingInput = undefined;
+      lane.activeThreadId = undefined;
     } finally {
       await manager.close();
       fs.rmSync(dataDir, { recursive: true, force: true });
@@ -470,18 +483,18 @@ describe("mori-tray manager", () => {
       const personal = manager.requireInstance(PERSONAL_ASSISTANT_ID);
       Object.assign(personal.service.settings, { enabled: true });
       await addDesktopSession(manager, PERSONAL_ASSISTANT_ID, "thr_desktop_a", "A");
-      const svc = personal.service as unknown as Record<string, unknown>;
-      svc.activeThreadId = "thr_other";
-      svc.activity = "其他会话活动";
-      svc.error = "其他会话错误";
+      const lane = (personal.service as unknown as { laneFor(id: string): Record<string, unknown> }).laneFor("thr_other");
+      lane.activeThreadId = "thr_other";
+      lane.activity = "其他会话活动";
+      lane.error = "其他会话错误";
       personal.service.store.state.imMessageMetaByMessage = { im1: { platform: "feishu", chatType: "group", chatName: "测试群" } };
-      personal.service.store.state.sourceByMessage = { im1: "feishu" };
+      personal.service.store.state.sourceByMessage = {...personal.service.store.state.sourceByMessage,im1: "feishu" };
       const snap = await manager.traySnapshot(PERSONAL_ASSISTANT_ID, "thr_desktop_a");
       expect(snap.imMessageMetaByMessage?.im1).toBeUndefined();
       expect(snap.sourceByMessage.im1).toBeUndefined();
       expect(snap.activity).toBeUndefined();
       expect(snap.error).toBeUndefined();
-      svc.activeThreadId = undefined;
+      lane.activeThreadId = undefined;
     } finally {
       await manager.close();
       fs.rmSync(dataDir, { recursive: true, force: true });
@@ -528,17 +541,18 @@ describe("mori-tray manager", () => {
       const personal = manager.requireInstance(PERSONAL_ASSISTANT_ID);
       Object.assign(personal.service.settings, { enabled: true });
       const im = await personal.service.resolveOrCreateImSession("feishu:default::oc_1", "飞书群", "feishu");
-      const svc = personal.service as unknown as Record<string, unknown>;
-      svc.activeTurnRunning = true;
-      svc.activeThreadId = im;
-      svc.status = "running";
+      const lane = (personal.service as unknown as { laneFor(id: string): Record<string, unknown> }).laneFor(im);
+      lane.activeTurnRunning = true;
+      lane.activeThreadId = im;
+      lane.status = "running";
       try {
         await manager.trayOpenMain(PERSONAL_ASSISTANT_ID);
         expect(personal.service.store.state.currentThreadId).not.toBe(im);
-        expect(svc.activeThreadId).toBe(im);
+        expect(lane.activeThreadId).toBe(im);
+        expect(lane.activeTurnRunning).toBe(true);
       } finally {
-        svc.activeTurnRunning = false;
-        svc.activeThreadId = undefined;
+        lane.activeTurnRunning = false;
+        lane.activeThreadId = undefined;
       }
     } finally {
       await manager.close();
@@ -554,15 +568,15 @@ describe("mori-tray manager", () => {
       const personal = manager.requireInstance(PERSONAL_ASSISTANT_ID);
       Object.assign(personal.service.settings, { enabled: true });
       const im = await personal.service.resolveOrCreateImSession("feishu:default::oc_1", "飞书群", "feishu");
-      const svc = personal.service as unknown as Record<string, unknown>;
-      svc.activeTurnRunning = true;
-      svc.activeThreadId = im;
-      svc.status = "running";
+      const lane = (personal.service as unknown as { laneFor(id: string): Record<string, unknown> }).laneFor(im);
+      lane.activeTurnRunning = true;
+      lane.activeThreadId = im;
+      lane.status = "running";
       try {
         expect((await manager.traySnapshot(PERSONAL_ASSISTANT_ID)).status).toBe("idle");
       } finally {
-        svc.activeTurnRunning = false;
-        svc.activeThreadId = undefined;
+        lane.activeTurnRunning = false;
+        lane.activeThreadId = undefined;
       }
     } finally {
       await manager.close();

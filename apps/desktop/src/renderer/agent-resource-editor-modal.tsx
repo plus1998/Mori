@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { supportsModelCapability } from "../shared/api-compat";
 import { X } from "lucide-react";
 import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
@@ -268,7 +269,7 @@ export function AgentResourceEditorModal({
                     onToggleEnabled={(index, enabled) => patchAgent(index, { enabled })}
                   />
                 </section>
-                {error && <p className="settings-form-error">{error}</p>}
+                {error && <p className="settings-form-error"><UserFacingErrorText error={error} /></p>}
               </div>
               {agentSideOpen && selectedAgent ? (
                 <aside className="models-agent-resource-side-panel">
@@ -306,7 +307,7 @@ export function AgentResourceEditorModal({
                 </section>
               ) : null}
 
-              {error && <p className="settings-form-error">{error}</p>}
+              {error && <p className="settings-form-error"><UserFacingErrorText error={error} /></p>}
             </>
           )}
         </div>

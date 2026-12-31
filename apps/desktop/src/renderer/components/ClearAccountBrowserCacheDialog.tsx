@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import { Loader2 } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -47,7 +48,7 @@ export function ClearAccountBrowserCacheDialog({ provider, account, onClose, onC
       </header>
       <div className="settings-modal-body">
         <p id={descriptionId}>{t("settings.openaiAccounts.clearBrowserCacheConfirm", { name: account.name })}</p>
-        {error && <div className="codex-account-sync-error" role="alert">{error}</div>}
+        {error && <div className="codex-account-sync-error" role="alert"><UserFacingErrorText error={error} /></div>}
       </div>
       <footer className="settings-modal-footer">
         <button type="button" className="settings-modal-cancel" disabled={busy} onClick={onClose} autoFocus>{t("common.cancel")}</button>

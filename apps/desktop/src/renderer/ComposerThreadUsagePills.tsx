@@ -70,7 +70,7 @@ export function ComposerThreadUsagePills({
         cacheCreationTokens: billing.totalTokens.cacheCreation,
       })
     : null;
-  const plannerLabel = resolveBillingMainModelLabel(billing, agentModelLabels, "主模型");
+  const plannerLabel = resolveBillingMainModelLabel(billing, agentModelLabels, t("desktopGlobal.usage.mainModel"));
   const showContext = shouldShowContextUsagePanel(threadStatus, hostUiFeatures);
   const showBilling = hasBillingData(billing);
   const showBillingSection =

@@ -177,6 +177,7 @@ describe("Phase 1: AssistantRegistry, Browser Partition Isolation & WeChat Decou
           sharedChatMembers: false,
           richAttachments: false,
           recallMessage: false,
+          urgentMessage: false,
         },
       });
       seed.close();

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
@@ -16,7 +17,7 @@ import "./styles.css";
 import "./browser-window.css";
 
 function requireBrowserApi(): EcoDesktopApi {
-  if (!window.eco) throw new Error("浏览器窗口未连接桌面服务。");
+  if (!window.eco) throw new Error(i18n.t("desktopGlobal.browser.desktopUnavailable"));
   return window.eco;
 }
 const eco = requireBrowserApi();
@@ -58,7 +59,7 @@ function BrowserWindowApp() {
   useEffect(() => { document.title = instance?.title ? `${instance.title} · Mori` : "Mori"; }, [instance?.title]);
 
   return <div className="browser-window-root">
-    {error ? <div className="browser-viewport-error" role="alert">{error}</div> : null}
+    {error ? <div className="browser-viewport-error" role="alert"><UserFacingErrorText error={error} /></div> : null}
     <BrowserPanel standalone hideProjectTools browserId={browserId} active visible onOpenTool={(id, tool) => {
       void eco.browserWindowAction({ kind: "tool", browserId: id, tool }).catch(error => setError(String(error)));
     }} />

@@ -1,3 +1,5 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { createContext, useContext, useState } from "react";
 import type { KnowledgeCitation } from "../shared/im-operator";
 
@@ -25,7 +27,7 @@ export function MoriKnowledgeCitations({ text, messageId }: { text: string; mess
     setSource(undefined);
     setError("");
     try {
-      if (!window.eco) throw new Error("桌面连接不可用。");
+      if (!window.eco) throw new Error(moriOperatorUiText("桌面连接不可用。"));
       setSource(await window.eco.moriKnowledgeCitation(messageId, reference, assistantId));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -57,7 +59,7 @@ export function MoriKnowledgeCitations({ text, messageId }: { text: string; mess
       ))}
       {current &&
         (error ? (
-          <div role="alert">{error}</div>
+          <div role="alert"><UserFacingErrorText error={error} /></div>
         ) : source ? (
           <div
             style={{
@@ -85,7 +87,7 @@ export function MoriKnowledgeCitations({ text, messageId }: { text: string; mess
             {source.content.slice(end)}
           </div>
         ) : (
-          "正在读取原文…"
+          moriOperatorUiText("正在读取原文…")
         ))}
     </div>
   );

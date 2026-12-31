@@ -1,5 +1,11 @@
+import { bindCodexOAuthLoginResult } from "./codex-oauth-login-result";
+import { formatUserFacingError as formatNativeUserError, redactErrorDetails } from "../shared/user-facing-error";
+import { FirstRunStore, registerFirstRunHandlers } from "./first-run-store";
+import { createAssistantSdkBindingFactory } from "./mori-assistant-sdk-binding";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { sendGitInput } from "./git-stdin";
 import { QuotaPoolStore } from "./quota-pool-store";
+import { registerMobileQuotaBridge, resolveGrokQuotaReadTarget, publishQuotaPoolsChange, assertMobileHarnessSwitchTarget, type MobileQuotaContext } from "./mobile-quota-pool";
 import type { QuotaPoolsState } from "../shared/quota-pool";
 import { GrokQuotaRequests } from "./dispatch-quota-refresh";
 import { createRecommendedAccountSelector, type AntigravityRecommendationSources, type CurrentAccount } from "./recommended-account-resolver";
@@ -57,7 +63,8 @@ import { MoriAssistantMcp } from "./mori-assistant-mcp";
 import { recordProviderUsage } from "./provider-usage-recorder";
 import { APP_LINK_SCHEMES, isAppDeepLink } from "../shared/center-server";
 import { VideoGeneration, type VideoApproval } from "./video-generation";
-import { VIDEO_PROMPT, VIDEO_SERVER, isVideoTool } from "../shared/video-generation";
+import { geminiWebVideo } from "./gemini-web-video";
+import { GEMINI_WEB_APP, GEMINI_WEB_PREFIX, VIDEO_PROMPT, VIDEO_SERVER, isVideoTool } from "../shared/video-generation";
 import { resolveGenerationToolContext } from "./generation-tool-context";
 import type { ImageGenerationToolInput } from "../shared/image-generation";
 import type { TtsToolInput } from "../shared/tts";
@@ -221,6 +228,7 @@ import {
   type SessionCapturedPayload,
   type SubagentRunPhase,
   steerPiThreadMidTurn,
+  steerPiThreadCommand,
   toAcpMcpServers,
 } from "@eco/runtime";
 import { steerCodexTurn } from "@eco/runtime/codex-turn-steer";
@@ -690,7 +698,7 @@ import {
   type AcpRuntimePrompt,
   acpThreadHasInFlightTurn,
   cancelAcpObservedSubagent,
-  cancelAcpThread,
+  cancelAcpThread, observeAcpStopReceipt,
   listCancellableAcpSubagents,
   listLiveAcpObservedChildren,
   currentAcpConnectionClaimsAgyAlias,
@@ -710,6 +718,7 @@ import { ActiveRunBillingStateStore } from "./active-run-billing-state";
 import { type ActiveRunRuntimeStateInput, ActiveRunRuntimeStateStore } from "./active-run-runtime-state";
 import { AgentLifecycleService } from "./agent-lifecycle-service";
 import { type AgentOrchestrationStore, createAgentOrchestrationStore } from "./agent-orchestration-store";
+import { nativeProjectStopEvidence, nativeProjectOutputRef } from "./multi-agents-native-receipts";
 import {
   MultiAgentsService,
   resolveMultiAgentsSourceNotificationDelivery,
@@ -954,6 +963,7 @@ import {
 } from "./conversation-command-recovery";
 import {
   abandonedQueuedAcceptedPrompts,
+  ordinaryQueuedAcceptedPrompts,
   discardAbandonedAcceptedPrompts,
 } from "./conversation-follow-up-accepted-prompt";
 import {
@@ -1132,7 +1142,7 @@ import {
 } from "./personalization-settings-store";
 import { buildPiMcpSessionConfig, mergePiAppendSystemPrompt } from "./pi-mcp-session";
 import {
-  abortPiThread,
+  abortPiThread, abortPiThreadWithReceipt,
   disposeAllPiSessions,
   disposePiThreadSession,
   removePiThreadAgentDir,
@@ -1540,6 +1550,7 @@ if (!e2eMode && !hasSingleInstanceLock) {
   app.quit();
 }
 
+let firstRunStore: FirstRunStore | undefined;
 let desktopInitializationComplete = false;
 
 /**
@@ -1627,11 +1638,12 @@ function createMoriTrayController(): MoriTrayController {
     platform: process.platform,
     loadIcon: loadMoriTrayIcon,
     createTray: (icon) => new Tray(icon as NativeImage),
+    assistantLabel: () => mainText("native.trayTitle"),
     buildContextMenu: (handlers) =>
       Menu.buildFromTemplate([
-        { label: "打开 Mori", click: () => void handlers.showMain().catch((error) => logEcoDiag("mori-tray.error", { error: errorMessage(error) })) },
+        { label: mainText("native.trayOpen"), click: () => void handlers.showMain().catch((error) => logEcoDiag("mori-tray.error", { error: errorMessage(error) })) },
         { type: "separator" },
-        { label: "退出 Mori", click: () => handlers.quit() },
+        { label: mainText("native.trayQuit"), click: () => handlers.quit() },
       ]),
     createWindow: async () => {
       const window = new BrowserWindow({
@@ -1648,7 +1660,7 @@ function createMoriTrayController(): MoriTrayController {
         minimizable: false,
         maximizable: false,
         show: false,
-        title: "Mori 助手",
+        title: mainText("native.trayTitle"),
         ...(appIcon ? { icon: appIcon } : {}),
         webPreferences: {
           preload: path.join(__dirname, "../preload/index.cjs"),
@@ -1713,10 +1725,10 @@ function broadcastMoriTrayChanged(): void {
   }
 }
 
-async function openTrayChatInMainWindow(assistantId: string): Promise<void> {
+async function openTrayChatInMainWindow(assistantId: string,historyThreadId?:string): Promise<void> {
   moriTrayController?.hide();
   const window = await presentMainWindowForTray();
-  window.webContents.send(MORI_TRAY_CHANNELS.openChat, assistantId);
+  window.webContents.send(MORI_TRAY_CHANNELS.openChat, assistantId,historyThreadId);
 }
 
 function registerMoriTrayHandlers(): void {
@@ -1856,6 +1868,7 @@ function applyApplicationShortcuts(bindings: ShortcutBindings): void {
         },
         bindings,
         getMainWindow,
+        currentAppLocale(),
       ),
     ),
   );
@@ -2184,7 +2197,7 @@ let executeThreadDeleteCommand: ReturnType<typeof createThreadDeleteCommandCoord
 const pendingThreadDeleteOptions = new Map<string, ThreadDeleteOptions>();
 let codexThreadMap: CodexThreadMap;
 let workflowSettingsStore: WorkflowSettingsStore;
-const GEMINI_WEB_URL = "https://gemini.google.com/app";
+const GEMINI_WEB_URL = GEMINI_WEB_APP;
 const broadcastAntigravityWebSessionChanged = (accountId: string, webHasSession: boolean) => {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) {
@@ -2209,10 +2222,13 @@ const antigravitySecretCodec = {
     return safeStorage.decryptString(Buffer.from(encoded.slice("safe-v1:".length), "base64"));
   },
 };
+const mobileAntigravityQuotaFailures = new Map<string, string>();
 const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
   path.join(app.getPath("userData"), "antigravity-accounts"),
   antigravityProxyRoute,
   event => {
+    if ("error" in event) mobileAntigravityQuotaFailures.set(event.accountId, event.loginGeneration);
+    else if (mobileAntigravityQuotaFailures.get(event.accountId) === event.loginGeneration) mobileAntigravityQuotaFailures.delete(event.accountId);
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send(IPC_CHANNELS.antigravityQuotaChanged, event);
     }
@@ -2257,6 +2273,15 @@ const antigravityAccounts: AntigravityAccounts = new AntigravityAccounts(
 app.on("will-quit", () => antigravityAccounts.cancel());
 
 let quotaPoolStore: QuotaPoolStore;
+function publishQuotaPools(pools: QuotaPoolsState): QuotaPoolsState {
+  return publishQuotaPoolsChange(desktopEventCenter, pools, local => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win === getMainWindow() || getPersonalAssistantHost()?.windows.isPanelSender(win.webContents.id))
+        win.webContents.send(IPC_CHANNELS.quotaPoolsChanged, local);
+    }
+  });
+}
+
 const sharedAccountSelector = createRecommendedAccountSelector();
 
 const antigravityRecommendationSources: AntigravityRecommendationSources = {
@@ -2275,6 +2300,7 @@ const antigravityRecommendationSources: AntigravityRecommendationSources = {
   },
 };
 
+const mobileGrokQuotaFailures = new Map<string, { version: string; fetchedAt: number }>();
 const grokQuotaRequests = new GrokQuotaRequests();
 async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manual") {
   if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
@@ -2300,6 +2326,7 @@ async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manu
       ]);
       const cliResult = await queryGrokCliAccountQuota({ tokens, expiresAt, proxyEnv });
       if (cliResult.ok) {
+        mobileGrokQuotaFailures.delete(id);
         grokApiKeyStore.saveQuota(id, cliResult.quota);
         for (const window of BrowserWindow.getAllWindows()) {
           if (!window.isDestroyed()) {
@@ -2316,6 +2343,8 @@ async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manu
         });
         return cliResult;
       }
+      mobileGrokQuotaFailures.set(id, { version: account.updatedAt, fetchedAt: account.quota?.fetchedAt ?? -1 });
+      desktopEventCenter.publish({ kind: "grok-quota.changed", payload: { accountId: id }, aggregateKey: "grok-accounts" });
       logEcoDiag("grok-account.cli-quota.non-ok", {
         accountId: id,
         code: cliResult.code,
@@ -2323,6 +2352,8 @@ async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manu
       return cliResult;
     } catch (error) {
       const message = errorMessage(error);
+      mobileGrokQuotaFailures.set(id, { version: account.updatedAt, fetchedAt: account.quota?.fetchedAt ?? -1 });
+      desktopEventCenter.publish({ kind: "grok-quota.changed", payload: { accountId: id }, aggregateKey: "grok-accounts" });
       logEcoDiag("grok-account.cli-quota.failed", { accountId: id, error: message });
       return /过期|拒绝续期|已终止|凭证格式无效|缺少有效/u.test(message)
         ? { ok: false as const, code: "quotaLoginRequired" as const }
@@ -2737,6 +2768,11 @@ interface ThreadCoreStartRunInput {
   attachments?: PromptImageAttachment[];
   roleRoutes: readonly RuntimeRoleRouteConfig[];
 }
+
+// Host dispatch context is carried only across the native call begun for those
+// exact accepted messages. Each continuation supplies its own context, even
+// when empty; it cannot inherit a previous turn's prompt from another task.
+const nativeDispatchInputs=new AsyncLocalStorage<{threadId:string;messageIds:readonly string[]}>();
 
 const threadRuntimeCoordinator = new ThreadRuntimeCoordinator<
   ThreadCoreStartRunInput,
@@ -3408,10 +3444,11 @@ async function createMainWindow(
     if (displayShortcut) {
       event.preventDefault();
       void displayControl.toggle(displayShortcut[1]).catch((error) => {
+        logUpstream("desktop.display-control-failed", { message: redactErrorDetails(errorMessage(error)) });
         void dialog.showMessageBox(window, {
           type: "error",
-          title: "屏幕控制失败",
-          message: errorMessage(error),
+          title: mainText("native.screenControlFailed"),
+          message: formatNativeUserError(errorMessage(localizeExpectedIpcError(error)), { translate: key => mainText(key as Parameters<typeof mainText>[0]) }),
         });
       });
       return;
@@ -3512,6 +3549,9 @@ function isExternalHttpUrl(url: string): boolean {
 app
   .whenReady()
   .then(async () => {
+    if (!e2eMode && !hasSingleInstanceLock) return;
+    // Preserve installation evidence before initializing the databases/registry.
+    firstRunStore = new FirstRunStore(app.getPath("userData"));
     applyDesktopDisplayName();
     app.userAgentFallback = ACCOUNT_BROWSER_USER_AGENT;
     const uaBrandHook = installBrowserUaBrandHook();
@@ -4011,6 +4051,17 @@ app
       catalog: mediaCatalog,
       display: imageDisplayStore,
       authorize: approveVideoGeneration,
+      web: geminiWebVideo(
+        (id) => isAntigravityAccountId(id) && cloakBrowserRuntime?.getCachedWebSessionFlag("antigravity", id)
+          ? antigravityAccounts.cachedAccountLabel(id) : undefined,
+        async (id) => {
+          if (!isAntigravityAccountId(id) || !cloakBrowserRuntime) throw new Error("Gemini 网页账号或浏览器不可用。");
+          const { name, proxyMode, proxyUrl } = await antigravityAccounts.profile(id);
+          return cloakBrowserRuntime.openAccountCdpLease({
+            provider: "antigravity", accountId: id, accountName: name, proxyMode, proxyUrl,
+          });
+        },
+      ),
       agentRoot: (threadId) => {
         const thread = conversationStore.getThread(threadId);
         if (!thread || !integrationEnabled(thread.runtimeConfig?.integrationsEnabled, "videoGeneration")) return;
@@ -4018,6 +4069,12 @@ app
       },
       onArtifactChanged: publishMedia,
     });
+    const videoBinding = videoGeneration.settings().candidateModelId;
+    if (videoBinding.startsWith(GEMINI_WEB_PREFIX)) {
+      await antigravityAccounts.accountLabel(videoBinding.slice(GEMINI_WEB_PREFIX.length)).catch((error) =>
+        logEcoDiag("video.gemini-profile.unavailable", { error: errorMessage(error) }),
+      );
+    }
     mcpHubGateway.registerServer({ name: VIDEO_SERVER, server: videoGeneration });
     htmlHostStore = new HtmlHostStore();
     htmlHostGateway = new HtmlHostMcpGateway({
@@ -5385,9 +5442,16 @@ app
         };
       },
       deliverToThread: async (request) => {
+        if(request.meta?.kind==="multi_agents.goal_revision"){
+          const {runId,taskId,revision}=request.meta;
+          const run=multiAgentsService.forThread(request.origin.fromConversationId).find(r=>r.id===runId&&r.sourceThreadId===request.origin.fromConversationId);
+          const member=run?.tasks.find(t=>t.id===taskId && t.threadId===request.conversationId);
+          if(!run || run.status!=="running" || !member || member.status==="cancelled" || member.specRevision!==revision)
+            return {status:"not_delivered",reason:"现行目标或协作权限已变更，旧修订未投递。"};
+        }
         const thread = conversationStore.getThread(request.conversationId);
         if (!thread) {
-          return { status: "failed", reason: `目标会话不存在：${request.conversationId}` };
+          return { status: "not_delivered", reason: `目标会话不存在：${request.conversationId}` };
         }
 
         const liveState = getSessionThreadLiveState(thread.id);
@@ -5414,7 +5478,7 @@ app
             });
             if (scheduled.state === "unknown") {
               return {
-                status: "failed",
+                status: "unknown",
                 reason: scheduled.message ?? "跨会话消息投递未确认。",
                 v2MessageId: accepted.messageId,
                 turnId: accepted.turnId,
@@ -5439,7 +5503,7 @@ app
             };
           } catch (error) {
             return {
-              status: "failed",
+              status: "unknown",
               reason: errorMessage(error),
               v2MessageId: accepted.messageId,
               turnId: accepted.turnId,
@@ -5449,7 +5513,7 @@ app
 
         if (!threadAcceptsLiveFollowUp(thread.id, thread.status)) {
           return {
-            status: "failed",
+            status: "not_delivered",
             reason: "目标会话当前不接受排队或注入消息。",
           };
         }
@@ -5480,7 +5544,7 @@ app
             existingFollowUp.status === "superseded"
           ) {
             return {
-              status: "failed",
+              status: existingFollowUp.status==="failed" ? "unknown":"failed",
               reason:
                 existingFollowUp.error ?? `跨会话消息未投递（${existingFollowUp.status}）。`,
               v2MessageId: accepted.messageId,
@@ -5606,7 +5670,7 @@ app
         const reason = settled.error ?? `跨会话消息未投递（${settled.status}）。`;
         failAcceptedV2Messages(thread.id, [accepted.messageId], reason);
         return {
-          status: "failed",
+          status: settled.deliveryMode==="streaming_push" ? "unknown":"failed",
           reason,
           v2MessageId: accepted.messageId,
           turnId: accepted.turnId,
@@ -5635,15 +5699,32 @@ app
       thread: id => conversationStore.getThread(id),
       busy: id => activeRunRuntimeState.hasRun(id) || threadRunPreparations.has(id),
       latestAttempt: id => (conversationStore.getThread(id) ? conversationStore.listRunAttempts(id).at(-1) : undefined),
-      cancel: async id => {
+      cancel: async (id,expectedAttemptId) => {
         const thread = conversationStore.getThread(id);
-        if (!thread) return;
+        if (!thread) return {state:"unknown",evidence:"找不到原执行会话。"};
+        const attempt=conversationStore.listRunAttempts(id).at(-1);
+        if(attempt?.attemptId!==expectedAttemptId) return {state:"unknown",evidence:"原尝试绑定不符；不会停止其他尝试。"};
+        const stopPid=thread.coreKind==="pi" ? abortPiThreadWithReceipt(id):undefined;
+        if (thread.coreKind==="acp" && attempt)
+          observeAcpStopReceipt(id,reference=>multiAgentsService.observedStop(id,attempt.attemptId,reference));
         threadFollowUpQueueControl.stopped(id);
         threadRunPreparations.cancel(id);
         activeRunRuntimeState.abortRun(id, "Multi-Agents stopped by user");
         if (thread.coreKind) await threadRuntimeCoordinator.cancel(thread.coreKind, id);
         cancelPlanApprovalsForThreadKeepPending(id, "Multi-Agents stopped by user");
+        const pi=await stopPid;
+        if (pi?.length && attempt) {
+          const evidence="pi:native-agent-idle:"+pi.join(",");
+          multiAgentsService.observedStop(id,attempt.attemptId,evidence);
+          return {state:"confirmed",evidence};
+        }
+        if (attempt?.status==="completed" && !activeRunRuntimeState.hasRun(id) && thread.status!=="running" && thread.status!=="queued")
+          return {state:"confirmed",evidence:"completed:"+attempt.attemptId};
+        return {state:"requested"};
       },
+      memberOutput:(id,attempt)=>nativeProjectOutputRef(sessionMessageDb,id,attempt),
+      stopEvidence:(id,attemptId)=> conversationStore.getThread(id)
+        ? nativeProjectStopEvidence(sessionMessageDb,id,attemptId):{state:"unknown"},
       cancelNotifications: (threadId, runId) => {
         if (!conversationStore.getThread(threadId)) return;
         const queued = conversationStore.listThreadFollowUps(threadId, { statuses: ["queued"] });
@@ -5698,6 +5779,68 @@ app
         releaseFollowUpQueuePauseWhenEmpty(threadId);
       },
       changed: threadId => desktopEventCenter.publishThreadLiveEvent({ threadId, type: MULTI_AGENTS_CHANGED, message: "", role: "system", stream: false }),
+      memberReport:(memberThreadId,sourceThreadId,sinceMs)=>{
+        const latest=sessionMessageBus.listMessages(sourceThreadId,{direction:"inbox",peerConversationId:memberThreadId,limit:1}).items[0];
+        return latest && latest.createdAtMs>=sinceMs ? {busMessageId:latest.busMessageId,content:latest.body,status:latest.status}:undefined;
+      },
+      sendRevision:async r=>{
+        const member=conversationStore.getThread(r.memberThreadId);
+        if(!member) return {status:"not_delivered",reason:"缺少原成员会话。"};
+        const delivery=resolveMultiAgentsSourceNotificationDelivery({coreKind:member.coreKind,acpAgentId:member.acpAgentId,
+          awaitingUser:getSessionThreadLiveState(r.memberThreadId).awaitingUser});
+        const sent=await sessionMessageBus.sendMemberRevision(r.sourceThreadId,{toConversationId:r.memberThreadId,delivery,
+          content:r.objective,clientCommandId:r.commandId,meta:{kind:"multi_agents.goal_revision",runId:r.runId,taskId:r.taskId,revision:r.revision}});
+        return {status:sent.status,busMessageId:sent.busMessageId,...(sent.statusReason?{reason:sent.statusReason}:{})};
+      },
+      findRevision:(sourceId,commandId,targetId)=>{
+        const record=sessionMessageStore.findByClientCommandId(sourceId,commandId);
+        return record?.toConversationId===targetId && record.metaKind==="multi_agents.goal_revision" ? record.busMessageId:undefined;
+      },
+      cancelRevisions:(run,staleOnly)=>{
+        for(const t of run.tasks) for(const r of t.revisions??[]){
+          if(!t.threadId || r.state==="consumed" || staleOnly && t.specRevision===r.revision && t.status!=="cancelled")continue;
+          const commandId=`${run.id}:revision:${t.id}:v${r.revision}`;
+          const msg=r.busMessageId?sessionMessageStore.getMessage(r.busMessageId):sessionMessageStore.findByClientCommandId(run.sourceThreadId, commandId);
+          if(msg?.metaKind!=="multi_agents.goal_revision" || msg.clientCommandId!==commandId || msg.fromConversationId!==run.sourceThreadId || msg.toConversationId!==t.threadId)continue;
+          const v2Id=msg.v2MessageId ?? sessionMessageDb.prepare(`SELECT json_extract(result_json,'$.messageId') AS id FROM conversation_command_receipts_v2
+            WHERE principal_id='eco-session-bus' AND conversation_id=? AND client_command_id=?`).get(t.threadId,commandId)?.id;
+          const f=msg.followUpId?conversationStore.getThreadFollowUp(t.threadId,msg.followUpId):typeof v2Id==="string"?conversationStore.listThreadFollowUps(t.threadId).find(f=>f.conversationMessageId===v2Id):undefined;
+          if(f?.status!=="queued") continue;
+          const removed=conversationStore.cancelThreadFollowUp(t.threadId,f.id);
+          if(removed)emitThreadFollowUpEvent(removed,"thread.follow_up.cancelled","已取消未消费的旧目标修订。");
+        }
+      },
+      findNotification:(sourceId,commandId)=>{
+        const record=sessionMessageStore.findByClientCommandId("eco-multi-agents",commandId);
+        return record?.toConversationId===sourceId && record.metaKind==="multi_agents.member_lifecycle"?record.busMessageId:undefined;
+      },
+      notificationEvidence:(id)=>{
+        const m=sessionMessageStore.getMessage(id);
+        if (!m || !conversationStore.getThread(m.toConversationId)) return {state:"unknown",reason:"找不到原回投信息。"};
+        if (["blocked_muted","blocked_circuit_open","not_delivered","logged_only"].includes(m.status)) return {state:"not_delivered"};
+        const to=m.toConversationId, thread=conversationStore.getThread(to)!;
+        // The V2 receiver may have committed its receipt before the Bus writer crashed.
+        // Exact principal, conversation and original command only; never search by body or time.
+        const original=m.batchId && (m.coalescedCount??0)>1 ? m.batchId:m.clientCommandId??m.busMessageId;
+        const accepted=m.v2MessageId || sessionMessageDb.prepare(`SELECT json_extract(result_json,'$.messageId') AS id FROM conversation_command_receipts_v2
+          WHERE principal_id='eco-session-bus' AND conversation_id=? AND client_command_id=?`).get(to,original)?.id;
+        const messageId=typeof accepted==="string"?accepted:undefined;
+        const f=m.followUpId?conversationStore.getThreadFollowUp(to,m.followUpId):messageId?conversationStore.listThreadFollowUps(to).find(x=>x.conversationMessageId===messageId):undefined;
+        const nativeReceipt=sessionMessageStore.nativeInput(id,to);
+        if(nativeReceipt)return nativeReceipt;
+        if(f && (f.status==="failed"||f.status==="cancelled"||f.status==="superseded")) return {state:"unknown",reason:"原通知终态需要核对。"};
+        const msg=messageId?conversationStore.conversationV2().getMessage(to,messageId):undefined;
+        if (!msg && (m.status==="unknown" || m.status==="failed" || m.status==="accepted" || m.status==="coalescing"))
+          return {state:"unknown",reason:"尚无可核对的原生消费凭据。"};
+        // Codex V2 finalizes a streamed push on its matching user item. Pi's
+        // typed observer above is authoritative; legacy Pi/Claude/ACP applied
+        // alone is only acceptance and cannot be promoted to consumption.
+        if (f?.deliveryMode==="streaming_push")
+          return f.status==="applied" && thread.coreKind==="codex" && msg?.status==="final" ? {state:"consumed",...(f.sourceRunAttemptId?{attemptId:f.sourceRunAttemptId}:{})}:{state:"accepted"};
+        const run=msg?.runId?conversationStore.conversationV2().getRun(to,msg.runId):msg?.turnId?conversationStore.conversationV2().getRunForTurn(to,msg.turnId):undefined;
+        if(msg?.role==="user" && msg.status==="final" && run?.status==="completed")return {state:"consumed",attemptId:f?.targetRunAttemptId??run.runId};
+        return (m.status==="unknown" || m.status==="failed") ? {state:"unknown"}:{state:"accepted"};
+      },
       hasMemberReported: (memberThreadId, sourceThreadId, sinceMs) => {
         const page = sessionMessageBus.listMessages(sourceThreadId, {
           direction: "inbox",
@@ -5707,9 +5850,7 @@ app
         return page.items.some(
           (item) =>
             item.createdAtMs >= sinceMs &&
-            item.status !== "failed" &&
-            item.status !== "blocked_muted" &&
-            item.status !== "blocked_circuit_open",
+            ["steered","queued","started_turn"].includes(item.status),
         );
       },
       latestSourceWakeupAt: (memberThreadId, sourceThreadId) => {
@@ -5721,13 +5862,11 @@ app
         const latestWake = page.items.find(
           (item) =>
             item.delivery !== "log_only" &&
-            item.status !== "failed" &&
-            item.status !== "blocked_muted" &&
-            item.status !== "blocked_circuit_open",
+            ["steered","queued","started_turn"].includes(item.status),
         );
         return latestWake?.createdAtMs;
       },
-      notifySourceThread: async ({ sourceThreadId, clientCommandId, content, meta }) => {
+      notifySourceThread: async ({ sourceThreadId, memberThreadId, clientCommandId, content, meta }) => {
         const sourceThread = conversationStore.getThread(sourceThreadId);
         const liveState = getSessionThreadLiveState(sourceThreadId);
         const delivery = resolveMultiAgentsSourceNotificationDelivery({
@@ -5735,15 +5874,12 @@ app
           acpAgentId: sourceThread?.acpAgentId,
           awaitingUser: liveState.awaitingUser,
         });
-        const result = await sessionMessageBus.sendMessage("eco-multi-agents", {
-          toConversationId: sourceThreadId,
-          content,
-          delivery,
-          clientCommandId,
-          meta,
-        });
+        const result = await sessionMessageBus.sendLifecycleNotice("eco-multi-agents", {
+          toConversationId: sourceThreadId,content,delivery,clientCommandId,meta,
+        },memberThreadId);
         return {
           status: result.status,
+          busMessageId:result.busMessageId,
           ...(result.statusReason || result.error
             ? { reason: result.statusReason || result.error }
             : {}),
@@ -5786,22 +5922,15 @@ app
         throw new Error("仅限桌面主窗口和悬浮助手面板使用此操作。");
       }
     };
-    const publishPools = (pools: QuotaPoolsState) => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (win === getMainWindow() || getPersonalAssistantHost()?.windows.isPanelSender(win.webContents.id))
-          win.webContents.send(IPC_CHANNELS.quotaPoolsChanged, pools);
-      }
-      return pools;
-    };
     ipcMain.handle(IPC_CHANNELS.quotaPoolsRead, (event, legacy?: QuotaPoolsState) => {
       assertMainOrAssistantSender(event);
       if (legacy && event.sender === getMainWindow()?.webContents)
-        return publishPools(quotaPoolStore.snapshot(legacy));
+        return publishQuotaPools(quotaPoolStore.snapshot(legacy));
       return quotaPoolStore.snapshot();
     });
     ipcMain.handle(IPC_CHANNELS.quotaPoolsSetMember, (event, provider, id, enabled) => {
       assertMainOrAssistantSender(event);
-      return publishPools(quotaPoolStore.setMember(provider, id, enabled));
+      return publishQuotaPools(quotaPoolStore.setMember(provider, id, enabled));
     });
     const readSessionMessagingThreadId = (payload: unknown): string => {
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -5824,13 +5953,16 @@ app
       if (typeof muted !== "boolean") {
         throw new Error("muted 必须是布尔值。");
       }
+      if(!muted) void multiAgentsService.resumeNotifications(threadId===GLOBAL_SESSION_MESSAGE_CONTROL_ID?undefined:threadId);
       return threadId === GLOBAL_SESSION_MESSAGE_CONTROL_ID
         ? sessionMessageBus.setGlobalPaused(muted)
         : sessionMessageBus.setMuted(threadId, muted);
     });
     ipcMain.handle(IPC_CHANNELS.sessionMessagingResetCircuit, (event, payload) => {
       assertMainOrAssistantSender(event);
-      return sessionMessageBus.resetCircuit(readSessionMessagingThreadId(payload));
+      const id=readSessionMessagingThreadId(payload);
+      void multiAgentsService.resumeNotifications(id);
+      return sessionMessageBus.resetCircuit(id);
     });
     ipcMain.handle(IPC_CHANNELS.sessionMessagingListForThread, (event, payload) => {
       assertMainOrAssistantSender(event);
@@ -6072,8 +6204,8 @@ app
     });
     try {
       dialog.showErrorBox(
-        "Mori 启动失败",
-        `${startupError.message}\n\n详细日志：${getUpstreamLogFilePath()}`,
+        mainText("native.startupFailed"),
+        `${formatNativeUserError(startupError, { translate: key => mainText(key as Parameters<typeof mainText>[0]) })}\n\n${mainText("native.startupLog", { path: getUpstreamLogFilePath() })}`,
       );
     } finally {
       app.quit();
@@ -8328,9 +8460,9 @@ async function openThreadInMainWindow(threadId: string): Promise<void> {
 async function notifyMoriSchedule(threadId: string, target: import("../shared/mori-scheduled-action").MoriScheduledNotification, text: string, id: string): Promise<void> {
   if (target.channel === "feishu") {
     if (!target.feishu) throw new Error("飞书定时提醒缺少目标会话信息，无法发送。");
-    const owner = moriAssistantManager?.findBySessionThreadId(threadId) ?? moriAssistantManager?.personal;
-    if (!owner) throw new Error("未找到对应的 Mori 助理实例，无法发送飞书提醒。");
-    await owner.operator.sendFeishuScheduledNotification(target.feishu, text);
+    const owner = moriAssistantManager?.findBySessionThreadId(threadId);
+    if (!owner) throw new Error("原 Mori 助理会话归属待核对，未发送飞书提醒。");
+    await owner.operator.sendFeishuScheduledNotification(target.feishu, text, `schedule-notify:${id}`);
     return;
   }
   if (target.channel === "wechat") {
@@ -8341,12 +8473,12 @@ async function notifyMoriSchedule(threadId: string, target: import("../shared/mo
   }
   if (!isThreadActivelyViewedInAnyWindow(threadId)) {
     getPersonalAssistantHost()?.windows.showNotice(
-      { title: "Mori 定时提醒", body: text.slice(0, 240), threadId },
+      { title: mainText("native.scheduleReminder"), body: text.slice(0, 240), threadId },
       "reminder",
     );
   }
   if (!Notification.isSupported()) throw new Error("当前系统不支持桌面通知。");
-  const notification = new Notification({ title: "Mori 定时提醒", body: text, ...(appIcon ? { icon: appIcon } : {}) });
+  const notification = new Notification({ title: mainText("native.scheduleReminder"), body: text, ...(appIcon ? { icon: appIcon } : {}) });
   notification.on("click", () => { void openThreadFromDesktopNotification(threadId).catch(error => logEcoDiag("mori.schedule.open.failed", { error: errorMessage(error) })); });
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new MoriNotificationUncertainError("系统未确认桌面通知已展示，请检查通知权限；重发可能产生重复提醒。")), 8000);
@@ -9835,11 +9967,49 @@ async function registerIpcHandlers(): Promise<void> {
     };
   };
   let coreAvailabilityInFlight: ReturnType<typeof resolveCoreAvailability> | undefined;
-  registerDesktopCommand(IPC_CHANNELS.coreAvailabilityGet, async () => {
+  const getCoreAvailability = async () => {
     coreAvailabilityInFlight ??= resolveCoreAvailability().finally(() => {
       coreAvailabilityInFlight = undefined;
     });
     return coreAvailabilityInFlight;
+  };
+  registerDesktopCommand(IPC_CHANNELS.coreAvailabilityGet, getCoreAvailability);
+  registerMobileQuotaBridge(desktopEventCenter, {
+    store: quotaPoolStore,
+    listAccounts: async () => {
+      const [codex, antigravity] = await Promise.all([
+        getOpenAIAccountService().then(service => service.listAccounts()),
+        antigravityAccounts.list(),
+      ]);
+      const grok = grokApiKeyStore.list();
+      return {
+        codex, antigravity, grok,
+        antigravityRefreshFailures: new Set(antigravity.filter(a => a.loginGeneration && mobileAntigravityQuotaFailures.get(a.id) === a.loginGeneration).map(a => a.id)),
+        grokRefreshFailures: new Set(grok.filter(a => {
+          const failure = mobileGrokQuotaFailures.get(a.id);
+          return failure?.version === a.updatedAt && failure.fetchedAt === (a.quota?.fetchedAt ?? -1);
+        }).map(a => a.id)),
+      };
+    },
+    resolveContext: async request => {
+      // Probes only local Harness availability; no account quota/network refresh.
+      const availability = await getCoreAvailability();
+      const id = request.threadId;
+      const thread = id ? conversationStore.getThread(id) : undefined;
+      const moriOwned = Boolean(id && moriAssistantManager?.findBySessionThreadId(id));
+      const context: MobileQuotaContext = {
+        request, availability, moriOwned,
+        ...(thread ? {
+          thread,
+          runBusy: activeRunRuntimeState.hasRun(thread.id) || threadRunPreparations.has(thread.id) ||
+            thread.status === "running" || thread.status === "queued" || thread.cancelling === true,
+          pendingPlan: Boolean(conversationStore.getPendingPlan(thread.id)),
+          pendingClarification: hasPendingBlockingClarificationForThread(thread.id),
+        } : {}),
+      };
+      return context;
+    },
+    publish: publishQuotaPools,
   });
 
   ipcMain.handle(IPC_CHANNELS.appRendererReady, async (event) => {
@@ -10001,9 +10171,19 @@ async function registerIpcHandlers(): Promise<void> {
     return { mode: payload };
   });
 
+  // Not registered on the remote command bus and never callable by tray/iframe/embedded sites.
+  registerFirstRunHandlers((channel, handler) => ipcMain.handle(channel, handler), () => firstRunStore, value => {
+    const event = value as Electron.IpcMainInvokeEvent | undefined;
+    return !!event?.sender && event.sender === getMainWindow()?.webContents &&
+      event.senderFrame === event.sender.mainFrame && isLocalRendererUrl(event.sender.getURL());
+  });
+
   registerDesktopCommand(IPC_CHANNELS.appSetLocale, async (payload: unknown) => {
     appLocalePreference = normalizeLocalePreference(payload);
     openaiAccountAssistant?.refreshTitles();
+    if (currentShortcutBindings) applyApplicationShortcuts(currentShortcutBindings);
+    moriTrayController?.refreshLocale();
+    getPersonalAssistantHost()?.windows.refreshLocale();
     return { localePreference: appLocalePreference };
   });
 
@@ -11120,6 +11300,10 @@ async function registerIpcHandlers(): Promise<void> {
     };
   });
 
+  registerDesktopCommand(IPC_CHANNELS.composerDraftListLanding, () =>
+    conversationStore.listLandingComposerDrafts(),
+  );
+
   registerDesktopCommand(IPC_CHANNELS.composerDraftSave, async (payload: unknown) => {
     if (!payload || typeof payload !== "object") {
       throw new Error("Invalid composer draft save request.");
@@ -12073,7 +12257,7 @@ async function registerIpcHandlers(): Promise<void> {
     );
   });
 
-  registerDesktopCommand(IPC_CHANNELS.threadSwitchHarness, async (payload: unknown) => {
+  const switchThreadHarness = async (payload: unknown) => {
     if (!isRecord(payload)) {
       throw new Error("Invalid Harness switch command envelope.");
     }
@@ -12330,7 +12514,12 @@ async function registerIpcHandlers(): Promise<void> {
         },
       },
     );
+  };
+  registerDesktopCommand(IPC_CHANNELS.threadSwitchHarness, switchThreadHarness, async (origin, payload) => {
+    assertMobileHarnessSwitchTarget(origin, payload, id => Boolean(moriAssistantManager?.findBySessionThreadId(id)));
+    return switchThreadHarness(payload);
   });
+
 
   registerDesktopCommand(IPC_CHANNELS.threadUserMessageEditGet, async (payload: unknown) => {
     if (!payload || typeof payload !== "object") {
@@ -12795,6 +12984,12 @@ async function registerIpcHandlers(): Promise<void> {
         return antigravityAccounts.runtime(accountId, route.env, loginGeneration, colleagueHome ? { colleagueHome } : { processPerSession: true });
       },
       accountLabel: (id) => antigravityAccounts.accountLabel(id),
+      modelCatalog: async (id, generation, modelId) => {
+        await antigravityAccounts.assertThreadReady(id,generation);
+        const catalog=await antigravityAccounts.listModels(id,modelId);
+        await antigravityAccounts.assertThreadReady(id,generation);
+        return catalog;
+      },
       listAccounts: async () =>
         (await antigravityAccounts.list()).map((acc) => ({
           accountId: acc.id,
@@ -12902,10 +13097,11 @@ async function registerIpcHandlers(): Promise<void> {
       const all = providerStore.listCandidateModels(provider.id);
       const chat = permittedChatCandidates(provider, all);
       if (!chat.length && (all.length || !isChatApiCompat(provider.apiCompat))) return [];
-      const models = chat.map((candidate) => {
+      const models: import("../shared/mori-assistant").MoriAssistantCustomProvider["models"] = chat.map((candidate) => {
         const ambiguous = all.filter((other) => other.modelId === candidate.modelId).length > 1;
         return {
           id: ambiguous ? candidate.id : candidate.modelId,
+          modelId: candidate.modelId, candidateModelId: candidate.id,
           label: (candidate.displayName || candidate.modelId) + (ambiguous ? " · " + candidate.endpointId : ""),
         };
       });
@@ -12926,6 +13122,7 @@ async function registerIpcHandlers(): Promise<void> {
         providerId,
         apiCompat,
         gatewayBaseUrl: `${getGlobalEcoBridgeBaseUrl()}/v1`,
+        openSdkBinding:createAssistantSdkBindingFactory(providerStore,providerId,getGlobalEcoBridgeBaseUrl()),
         ...(provider.authMethod === "chatgpt_subscription" ? {} : {
           candidateModelIds: Object.fromEntries(chat.flatMap((candidate) => [
             [candidate.id, candidate.id],
@@ -12973,8 +13170,19 @@ async function registerIpcHandlers(): Promise<void> {
   }
 
   moriAssistantManager = new MoriAssistantManager({
+    isOwnerDesktopFrame: (value) => {
+      const event=value as Electron.IpcMainInvokeEvent|undefined;
+      return !!event?.sender && event.sender === getMainWindow()?.webContents && event.senderFrame === event.sender.mainFrame;
+    },
+    isOwnerTrayFrame:(value)=>{
+      const event=value as Electron.IpcMainInvokeEvent|undefined;
+      if(!event?.sender||event.senderFrame!==event.sender.mainFrame)return false;
+      const sender=BrowserWindow.fromWebContents(event.sender);
+      return !!sender&&!sender.isDestroyed()&&sender===moriTrayController?.currentWindow;
+    },
     dataDir: app.getPath("userData"),
     personalWorkspaceDir: assistantWorkspacePath,
+    ...(firstRunStore?.initialPersonalName ? { initialPersonalName: firstRunStore.initialPersonalName } : {}),
     mcpStore,
     ipcMain,
     createBaseAssistantDeps: sharedAssistantBaseDepsFactory,
@@ -12985,6 +13193,7 @@ async function registerIpcHandlers(): Promise<void> {
         moriShortcutConflict: (accelerator) => recordKeyboardShortcutConflict("mori-floating", accelerator),
         preload: path.join(__dirname, "../preload/index.cjs"),
         renderer: path.join(__dirname, "../renderer/index.html"),
+        getLocale: currentAppLocale,
         ...(appIcon ? { icon: appIcon } : {}),
         showMain: async () => {
           const window = getMainWindow() ?? (await createMainWindow());
@@ -13019,7 +13228,7 @@ async function registerIpcHandlers(): Promise<void> {
       },
       pickPetDirectory: async () => {
         const result = await dialog.showOpenDialog({
-          title: "选择 Codex Pets 宠物文件夹",
+          title: mainText("native.pickPets"),
           properties: ["openDirectory"],
         });
         return result.canceled ? undefined : result.filePaths[0];
@@ -13117,6 +13326,12 @@ async function registerIpcHandlers(): Promise<void> {
             ]);
             await antigravityAccounts.assertThreadReady(id, generation);
             return { quota, catalog };
+          },
+          agyModel: async (id, modelId) => {
+            const generation=await antigravityAccounts.assertReady(id);
+            const catalog=await antigravityAccounts.listModels(id,modelId);
+            await antigravityAccounts.assertThreadReady(id,generation);
+            return catalog;
           },
           defaultGrok: () => grokApiKeyStore.firstCredential()?.accountId,
           grok: async (id) => {
@@ -13423,6 +13638,12 @@ async function registerIpcHandlers(): Promise<void> {
         }
       }
     },
+    // Approval content belongs exclusively to the authenticated owner main
+    // window, unlike the generic changed notification sent to tray windows.
+    broadcastPendingActivityChanged: (event) => {
+      const win=getMainWindow();
+      if(win&&!win.isDestroyed())win.webContents.send(MORI_ASSISTANT_CHANNELS.pendingActivityChanged,event);
+    },
     broadcastOperatorChanged: (assistantId) => {
       for (const win of BrowserWindow.getAllWindows()) {
         if (!win.isDestroyed()) {
@@ -13439,7 +13660,7 @@ async function registerIpcHandlers(): Promise<void> {
       }
       broadcastMoriTrayChanged();
     },
-    openTrayChat: (assistantId: string) => openTrayChatInMainWindow(assistantId),
+    openTrayChat: (assistantId: string,historyThreadId?:string) => openTrayChatInMainWindow(assistantId,historyThreadId),
     reportError: (error) => logEcoDiag("mori-assistant.error", { error: errorMessage(error) }),
   });
 
@@ -13901,15 +14122,10 @@ async function registerIpcHandlers(): Promise<void> {
         throw new Error("无效的账号浏览器类型。");
     }
   });
-  registerDesktopCommand(IPC_CHANNELS.grokQuotaSnapshot, (threadId?: unknown) => {
-    if (threadId !== undefined && (typeof threadId !== "string" || !threadId.trim())) {
-      throw new Error("Grok 会话 ID 无效。");
-    }
-    return {
-      account: typeof threadId === "string"
-        ? grokApiKeyStore.quotaSnapshot(threadId, conversationStore.getThread(threadId)?.runtimeConfig?.grokAccountId)
-        : grokApiKeyStore.quotaSnapshot(),
-    };
+  registerDesktopCommand(IPC_CHANNELS.grokQuotaSnapshot, (threadId?: unknown, accountId?: unknown) => {
+    const target = resolveGrokQuotaReadTarget(threadId, accountId, id => conversationStore.getThread(id),
+      id => grokApiKeyStore.list().some(account => account.id === id));
+    return { account: grokApiKeyStore.quotaSnapshot(target.threadId, target.selectedId) };
   });
   registerDesktopCommand(IPC_CHANNELS.grokAccountQueryQuota, queryGrokQuota);
   registerDesktopCommand(IPC_CHANNELS.grokAccountOpenWeb, async (id: unknown, engine?: unknown) => {
@@ -14488,7 +14704,9 @@ async function registerIpcHandlers(): Promise<void> {
     accountId: string;
     mode?: "codex" | "external" | "web";
     engine?: AccountWebBrowserEngine;
+    showLoginAssistant?: boolean;
   }) => accountBrowser.run(payload.accountId, async () => {
+    if (payload.showLoginAssistant !== undefined && typeof payload.showLoginAssistant !== "boolean") throw new Error("登录助手设置无效。");
     if (payload.mode !== undefined && payload.mode !== "codex" && payload.mode !== "external" && payload.mode !== "web") throw new Error("登录方式无效。");
     if (payload.engine !== undefined && !isAccountWebBrowserEngine(payload.engine)) throw new Error("Codex 登录浏览器无效。");
     const svc = await getOpenAIAccountService();
@@ -14638,16 +14856,18 @@ async function registerIpcHandlers(): Promise<void> {
       return { success: false, message: "Failed to start login" };
     }
 
+    const publishLoginResult = bindCodexOAuthLoginResult(accountId, authInfo.loginId, result => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send("codex-oauth:login-result", result);
+      }
+    });
+
     if (payload.mode === "external") {
       void authInfo.result.catch((error: unknown) => ({
         success: false, message: `登录结果保存失败：${error instanceof Error ? error.message : String(error)}`,
       })).then((result) => {
         if (result.success) closeCodexTerminalAfterLogin(payload.accountId);
-        for (const win of BrowserWindow.getAllWindows()) {
-          if (!win.isDestroyed()) win.webContents.send("codex-oauth:login-result", {
-            ...result, accountId: payload.accountId, loginId: authInfo.loginId,
-          });
-        }
+        publishLoginResult(result);
       });
       return { success: true, message: "授权链接已生成", authUrl: authInfo.authUrl, loginId: authInfo.loginId, expiresAt: authInfo.expiresAt };
     }
@@ -14678,9 +14898,7 @@ async function registerIpcHandlers(): Promise<void> {
           } finally {
             codexCloakLogins.delete(accountId);
           }
-          for (const win of BrowserWindow.getAllWindows()) {
-            if (!win.isDestroyed()) win.webContents.send("codex-oauth:login-result", { ...res, accountId });
-          }
+          publishLoginResult(res);
         });
       } catch (error) {
         authInfo.cancel();
@@ -14706,22 +14924,17 @@ async function registerIpcHandlers(): Promise<void> {
       if (loginCancelled) return;
       loginCancelled = true;
       authInfo.cancel();
-      BrowserWindow.getAllWindows().forEach((win) => {
-        if (!win.isDestroyed()) {
-          win.webContents.send("codex-oauth:login-result", {
-            success: false,
-            message: "登录已取消",
-            accountId: payload.accountId,
-          });
-        }
-      });
+      publishLoginResult({ success: false, message: "登录已取消" });
     };
 
     const completionGuard = installCodexAuthCompletionGuard(authPage, cancelLogin);
     authPage.onClosed(() => { completionGuard.dispose(); cancelLogin(); });
     try {
       await prepareAccountLoginBrowser(authPage);
-      await requireAccountAssistant().open(payload.accountId, "codex");
+      // In the lightweight connection guide the account has not yet been
+      // named or provisioned with helper data. Keep the real sign-in browser
+      // and callback active, but do not raise the separate login assistant.
+      if (payload.showLoginAssistant !== false) await requireAccountAssistant().open(payload.accountId, "codex");
       await authPage.webContents.loadURL(authInfo.authUrl);
     } catch (error) {
       completionGuard.allowClose();
@@ -14742,11 +14955,7 @@ async function registerIpcHandlers(): Promise<void> {
         loginCancelled = true;
         completionGuard.allowClose();
         await authPage.close();
-        BrowserWindow.getAllWindows().forEach((win) => {
-          if (!win.isDestroyed()) {
-            win.webContents.send("codex-oauth:login-result", { ...res, accountId: payload.accountId });
-          }
-        });
+        publishLoginResult(res);
       })
       .catch(async (error) => {
         if (loginCancelled) return;
@@ -14757,14 +14966,9 @@ async function registerIpcHandlers(): Promise<void> {
         console.error(
           `[openai-accounts] Login failed: ${error instanceof Error ? error.message : String(error)}`,
         );
-        BrowserWindow.getAllWindows().forEach((win) => {
-          if (!win.isDestroyed()) {
-            win.webContents.send("codex-oauth:login-result", {
-              accountId: payload.accountId,
-              success: false,
-              message: `登录失败: ${error instanceof Error ? error.message : String(error)}`,
-            });
-          }
+        publishLoginResult({
+          success: false,
+          message: `登录失败: ${error instanceof Error ? error.message : String(error)}`,
         });
       });
 
@@ -14962,12 +15166,11 @@ async function registerIpcHandlers(): Promise<void> {
     const svc = await getOpenAIAccountService();
     const prevAccount = (await svc.listAccounts()).find((a: OpenAIAccount) => a.id === payload.accountId);
     const result = await svc.updateAccount(payload);
-    const nextProxyMode = payload.proxyMode ?? (
-      payload.proxyUrl !== undefined
-        ? payload.proxyUrl.trim() ? "manual" : "system"
-        : prevAccount?.proxyMode
-    );
-    const nextProxyUrl = nextProxyMode === "manual" ? payload.proxyUrl?.trim() ?? "" : "";
+    // Compare the actual stored route. A name-only update after OAuth must
+    // not treat an omitted proxyUrl as an instruction to clear the proxy.
+    const nextProxy = await svc.getAccountProxyConfig(payload.accountId);
+    const nextProxyMode = nextProxy.mode;
+    const nextProxyUrl = nextProxy.proxyUrl?.trim() ?? "";
     if (
       prevAccount &&
       (
@@ -15124,7 +15327,7 @@ async function registerIpcHandlers(): Promise<void> {
       throw new Error("没有可导出的 SubAgents 模板。");
     }
     const result = await dialog.showSaveDialog({
-      title: "导出 SubAgents 模板",
+      title: mainText("native.exportAgentTemplates"),
       defaultPath: `eco-agent-templates-${new Date().toISOString().slice(0, 10)}.json`,
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
@@ -15146,7 +15349,7 @@ async function registerIpcHandlers(): Promise<void> {
 
   registerDesktopCommand(IPC_CHANNELS.agentTemplateImport, async () => {
     const result = await dialog.showOpenDialog({
-      title: "导入 SubAgents 模板",
+      title: mainText("native.importAgentTemplates"),
       properties: ["openFile"],
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
@@ -15831,11 +16034,14 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.videoSettingsSave, (value: unknown) => videoGeneration.save(value));
   registerDesktopCommand(IPC_CHANNELS.videoPending, async (value: unknown) =>
     videoGeneration.pending((await generationContext(value)).threadId));
-  registerDesktopCommand(IPC_CHANNELS.videoCreate, async (value: unknown, input: unknown, candidateId: string) => {
-    const context = await generationContext(value);
-    if (videoGeneration.settings().candidateModelId !== candidateId) throw new Error("视频模型已更改，请刷新后重试。");
-    return videoGeneration.execute(context, { input }, new AbortController().signal, true);
-  });
+  registerDesktopCommand(IPC_CHANNELS.videoApprovalImage, (id: string, index: number) =>
+    videoGeneration.readApprovalImage(id, index));
+  registerDesktopCommand(IPC_CHANNELS.videoReview, async (value: unknown, input: unknown, candidateId: string, hashes: unknown) =>
+    videoGeneration.review(await generationContext(value), input, candidateId, hashes));
+  registerDesktopCommand(IPC_CHANNELS.videoReviewDiscard, async (value: unknown, id: string) =>
+    videoGeneration.discardReview((await generationContext(value)).threadId, id));
+  registerDesktopCommand(IPC_CHANNELS.videoCreate, async (value: unknown, reviewId: string) =>
+    videoGeneration.execute(await generationContext(value), { reviewId }, new AbortController().signal, true));
   registerDesktopCommand(IPC_CHANNELS.videoResume, async (value: unknown, taskId: string) =>
     videoGeneration.execute(await generationContext(value), { taskId }, new AbortController().signal, true));
   const directGenerationRequests = new Set<string>();
@@ -15861,13 +16067,13 @@ async function registerIpcHandlers(): Promise<void> {
   registerDesktopCommand(IPC_CHANNELS.ttsCreate, (payload: unknown) => runDirectGeneration("speech", payload));
   registerDesktopCommand(IPC_CHANNELS.imageGenerationPickInputs, async () => {
     const result = await dialog.showOpenDialog({
-      title: "选择参考图片",
+      title: mainText("native.pickReferenceImages"),
       properties: ["openFile", "multiSelections"],
-      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] }],
+      filters: [{ name: mainText("native.imageFilter"), extensions: ["png", "jpg", "jpeg", "webp"] }],
     });
     return result.canceled ? [] : result.filePaths;
   });
-  registerImageLibraryCommands(registerDesktopCommand, imageLibraryStore, id => conversationStore.getThread(id));
+  registerImageLibraryCommands(registerDesktopCommand, imageLibraryStore, id => conversationStore.getThread(id), currentAppLocale);
   registerDesktopCommand(IPC_CHANNELS.imageGenerationArtifactsList, async (payload: unknown) => {
     if (!isRecord(payload) || typeof payload.threadId !== "string") throw new Error("threadId 无效。");
     return imageGenerationStore.listArtifacts(payload.threadId);
@@ -18799,12 +19005,18 @@ function runThreadRequestOnce(
   retryIndex = 0,
   runtimeDispatch?: PreparedHistoryRuntimeDispatch,
 ): Promise<RequestAttemptResult> {
+  // Live project messages, restored queues and account-switched continuations all meet the
+  // same resource fence immediately before starting a native run, not just at task dispatch.
+  multiAgentsService?.assertCanStartAttempt(threadId);
   let planAttemptId: string | undefined;
   return runThreadRequestWithLifecycle({
     threadId,
     phase,
     runOnce: (context) => {
       planAttemptId = context.runAttemptId;
+      const input=nativeDispatchInputs.getStore();
+      if(input?.threadId===threadId&&input.messageIds.length)
+        conversationStore.conversationV2().bindNativeRunInputs(threadId,context.runAttemptId,input.messageIds);
       // Member turns launched from their own conversation use this same lifecycle.
       // The observer shares the dispatch lock, so do not await it from a host start.
       void multiAgentsService?.memberAttemptStarted(threadId, context.runAttemptId).catch((error) => {
@@ -18828,10 +19040,12 @@ function runThreadRequestOnce(
       : {}),
     ...(signal && { signal }),
   }).then((outcome) => {
+    if (planAttemptId) void multiAgentsService?.memberAttemptFinished(threadId,planAttemptId).catch(e=>console.warn("[multi-agents] observe terminal",errorMessage(e)));
     if (planAttemptId) conversationStore.settlePlanExecution(threadId, planAttemptId, outcome.ok ? "" : outcome.reason);
     publishPlanExecutionChanges(threadId);
     return outcome;
   }, (error: unknown) => {
+    if (planAttemptId) void multiAgentsService?.memberAttemptFinished(threadId,planAttemptId).catch(e=>console.warn("[multi-agents] observe terminal",errorMessage(e)));
     if (planAttemptId) conversationStore.settlePlanExecution(threadId, planAttemptId, errorMessage(error));
     publishPlanExecutionChanges(threadId);
     throw error;
@@ -22470,7 +22684,7 @@ async function runCodingThreadExecution(
 
 function recoverQueuedConversationV2Messages(): void {
   const v2 = conversationStore.conversationV2();
-  const queuedMessages = v2.listQueuedUserMessages();
+  const queuedMessages = ordinaryQueuedAcceptedPrompts(v2);
   // A queued acceptance whose queue row was cancelled or superseded is not pending
   // work: the queue never delivers it, and rescheduling it here is exactly how a
   // deleted follow-up came back as a brand-new run.
@@ -23066,10 +23280,11 @@ async function startNewThread(
         throw new Error("这条 Codex 发送请求已被用于另一份配置；不会改变原会话。");
       const existing = conversationStore.getThread(prior.threadId);
       if (!existing) throw new Error("原 Codex 请求对应的对话已删除；不会自动重发。");
-      return { thread: existing };
+      return { thread: existing, ...(prior.messageId?{messageId:prior.messageId}:{}) };
     }
   }
   let firstMessageId: string | undefined;
+  let initialMessageId:string|undefined;
   // One local transaction owns the new conversation, frozen project revision,
   // accepted text/imageRefs and the stable Codex turn intent. It does not send.
   conversationStore.saveThread(thread, (db) => {
@@ -23133,6 +23348,7 @@ async function startNewThread(
       firstMessageId ? [firstMessageId] : scheduledAccepted ? [scheduledAccepted.messageId] : undefined,
       { finalizeAcceptedMessages: !firstDispatchId, ...(options.origin ? { origin: options.origin } : {}) },
     );
+    initialMessageId=recorded.messageIds[0];
     const attachmentsForRuntime = await loadPromptAttachmentsForRuntime(
       recorded.storedAttachments ?? (firstDispatchId ? sealedInitialAttachments : attachmentsForHandOff),
     );
@@ -23159,7 +23375,7 @@ async function startNewThread(
       if (coreKind !== "acp" && !options.scheduled && !usesChatGptLogin(thread)) {
         scheduleThreadTitleSummary(thread.id);
       }
-      void threadRuntimeCoordinator
+      void nativeDispatchInputs.run({threadId:thread.id,messageIds:recorded.messageIds},()=>threadRuntimeCoordinator
         .start(coreKind, {
           ...(options.origin ? { deliveryHint: deliveryHint(options.origin, false) } : {}),
           thread,
@@ -23172,7 +23388,7 @@ async function startNewThread(
           ...(canAuthorizeSubagent ? { projectSubagentUserText: prompt,
             ...(projectSubagentPickedRoleId ? { projectSubagentPickedRoleId } : {}),
             ...(projectSubagentPickedRoleIds ? { projectSubagentPickedRoleIds } : {}) } : {}),
-        })
+        }))
         .catch((error) => {
           if (firstDispatchId) settleCodexLoginDispatch(firstDispatchId, thread.id);
           conversationStore.failQueuedPlanExecution(thread.id, errorMessage(error));
@@ -23181,7 +23397,7 @@ async function startNewThread(
         });
     }
 
-    return { thread };
+    return { thread, ...(initialMessageId?{messageId:initialMessageId}:{}) };
   } catch (error) {
     if (firstDispatchId) {
       settleCodexLoginDispatch(firstDispatchId, thread.id);
@@ -23190,7 +23406,8 @@ async function startNewThread(
       publishPlanExecutionChanges(thread.id);
       // After local acceptance the caller stays on this same conversation,
       // rather than restoring a landing draft and opening a second thread.
-      return { thread: conversationStore.getThread(thread.id) ?? thread };
+      const acceptedMessageId=initialMessageId??firstMessageId;
+      return { thread: conversationStore.getThread(thread.id) ?? thread, ...(acceptedMessageId?{messageId:acceptedMessageId}:{}) };
     }
     conversationStore.failQueuedPlanExecution(thread.id, errorMessage(error));
     updateThread(thread.id, { status: "failed", message: errorMessage(error) });
@@ -23388,11 +23605,11 @@ async function startPreparedThreadContinuation(
     }
     // Queue recovery and immediate dispatch both use the exact accepted message, never the latest thread source.
     const hint = threadDeliveryHint(thread.id, input.v2AcceptedMessageIds?.[0], input.deliveryOrigin);
-    return await threadRuntimeCoordinator.continue(thread.coreKind, {
+    return await nativeDispatchInputs.run({threadId:thread.id,messageIds:input.v2AcceptedMessageIds??[]},()=>threadRuntimeCoordinator.continue(thread.coreKind!, {
       ...input,
       ...(hint ? { deliveryHint: hint } : {}),
       ...(currentTarget ? { rewindTarget: currentTarget } : {}),
-    });
+    }));
   } catch (error) {
     armedHandoff?.markFailed({ error });
     throw error;
@@ -24063,6 +24280,12 @@ async function tryDeliverFollowUpViaMidTurn(
   }
 
   const finalizeWhenConsumed = finalizeCodexPrompt;
+  const origin=claimed.conversationMessageId?conversationStore.conversationV2().getMessage(thread.id,claimed.conversationMessageId)?.origin:undefined;
+  // Preserve ordinary Pi conversation input, skill/extension hooks and composition.
+  // The typed host-authored operations below need a native correlation id.
+  const tracked=origin?.kind==="session_message" &&
+    ["multi_agents.goal_revision","multi_agents.member_lifecycle"].includes(origin.metaKind??"") ? origin:undefined;
+  const sourceAttempt=tracked ? resolveCurrentRunAttemptId(thread.id):undefined;
   const push = isCodex
     ? await codexMidTurnPorts.tryPushUserText(thread.id, runtimePrompt, {
         clientUserMessageId: followUp.id,
@@ -24072,6 +24295,7 @@ async function tryDeliverFollowUpViaMidTurn(
             onConsumed: (observedAt) => {
               try {
                 finalizeWhenConsumed(observedAt);
+                if(tracked && sourceAttempt) sessionMessageStore.recordNativeInput(tracked.busMessageId,thread.id,sourceAttempt,"consumed",claimed.id);
                 const applied = conversationStore.markThreadFollowUpStreamingPushApplied(thread.id, claimed.id);
                 if (!applied) throw new Error("Codex user item could not be committed to the follow-up.");
                 emitThreadFollowUpEvent(applied, "thread.follow_up.applied", "已注入当前 Codex 回合。");
@@ -24087,7 +24311,7 @@ async function tryDeliverFollowUpViaMidTurn(
         } : {}),
       })
     : isPi
-      ? await pushPiMidTurnSteer(thread.id, runtimePrompt)
+      ? tracked ? await pushPiBusInput(thread.id,runtimePrompt,tracked.busMessageId,sourceAttempt) : await pushPiMidTurnSteer(thread.id, runtimePrompt)
       : isAntigravityAcp
         ? await steerAntigravityAcpMidTurn(thread.id, runtimePrompt, acpAttachments)
         : await claudeMidTurnPorts.tryPushUserText(thread.id, runtimePrompt, {
@@ -24250,6 +24474,19 @@ function markMidTurnFollowUpDeliveryUnknown(
  * no longer accepting, so the caller requeues the row instead of pretending it landed.
  * PI steering is always recoverable in-process, so failures are never `deliveryUnknown`.
  */
+async function pushPiBusInput(threadId:string,prompt:string,id:string,attempt:string|undefined):
+  Promise<{ok:true}|{ok:false;reason:string;retriable:boolean;deliveryUnknown:boolean}> {
+  if(!attempt)return {ok:false,reason:"缺少原生执行绑定，保留为下一轮。",retriable:true,deliveryUnknown:false};
+  const result=await steerPiThreadCommand(threadId,prompt,{
+    commandId:id,
+    onConsumed:ref=>{sessionMessageStore.recordNativeInput(id,threadId,attempt,"consumed",ref);},
+    onUnconfirmed:()=>{sessionMessageStore.recordNativeInput(id,threadId,attempt,"unknown");},
+  });
+  if(result==="accepted")return {ok:true};
+  return {ok:false,reason:result==="unknown"?"未取得 PI 收件回执，不自动重投。":"PI 当前不支持带凭证的插话，已保留下一轮。",
+    retriable:result==="not_delivered",deliveryUnknown:result==="unknown"};
+}
+
 async function pushPiMidTurnSteer(
   threadId: string,
   prompt: string,
@@ -29186,7 +29423,7 @@ function emitThreadEvent(
     payload.bashApproval = extras.bashApproval;
     if (type === "bash_approval.requested" && moriAssistantManager) {
       const req = extras.bashApproval;
-      const toolName = req.kind === "video_generation" ? "Seedance 视频生成" : req.filesystemTool ?? "Bash";
+      const toolName = req.kind === "video_generation" ? "视频生成" : req.filesystemTool ?? "Bash";
       const detail = req.filesystemPath ?? req.command ?? message;
       void moriAssistantManager
         .onThreadApprovalRequested({
@@ -29647,6 +29884,7 @@ function scheduleThreadRunProjectionUpdated(threadId: string, options?: { stream
 interface RecordedUserPromptResult {
   line?: ThreadActivityLine;
   storedAttachments?: PromptImageAttachment[];
+  messageIds: readonly string[];
 }
 
 async function recordUserPrompt(
@@ -29811,6 +30049,7 @@ async function recordUserPrompt(
   return {
     ...(resolvedLine ? { line: resolvedLine } : {}),
     ...(storedAttachments?.length ? { storedAttachments } : {}),
+    messageIds: acceptedIds.length?acceptedIds:precomputedV2MessageId?[precomputedV2MessageId]:[],
   };
 }
 
@@ -30442,19 +30681,11 @@ function createWebSearchToolPermissionHandler(
   };
 }
 
-async function approveVideoGeneration({ context, command, description, reason, direct, signal }: VideoApproval) {
+async function approveVideoGeneration({ context, command, description, reason, signal, videoReview }: VideoApproval) {
   signal.throwIfAborted();
-  if (direct) {
-    const { response } = await dialog.showMessageBox({
-      type: "warning", title: "确认视频生成费用", message: command, detail: description + "\n" + reason,
-      buttons: ["取消", "确认付费生成"], defaultId: 0, cancelId: 0, signal,
-    });
-    if (response !== 1) throw new Error("已取消，未提交视频任务。");
-    return;
-  }
   const { threadId, generationRoot } = context;
   await confirmGeneration({
-    threadId, toolUseId: "video-approval-" + randomUUID(),
+    threadId, toolUseId: videoReview.id, videoReview,
     agentId: agentLifecycle.usagePlannerAgentId(threadId) ?? `${threadId}:main`,
     command, description, reason, cwd: generationRoot, riskScore: 75, riskLevel: "high",
     kind: "video_generation", defaultToNo: true, suppressAlwaysAllowRule: true,

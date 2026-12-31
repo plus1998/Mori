@@ -1,4 +1,4 @@
-.image-library-backdrop { position: fixed; inset: 0; z-index: 1400; display: flex; align-items: center; justify-content: center; padding: 28px; background: rgb(0 0 0 / 40%); }
+.image-library-backdrop { position: fixed; inset: 0; z-index: 1400; display: flex; align-items: center; justify-content: center; padding: 28px; background: var(--bg-overlay); }
 .image-library-panel { display: flex; flex-direction: column; width: min(1200px, 100%); height: min(900px, 92vh); min-height: 0; background: var(--bg-main); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 14px; box-shadow: 0 24px 80px rgb(0 0 0 / 25%); overflow: hidden; }
 .image-library-panel button, .image-library-panel input, .image-library-panel select { font: inherit; color: inherit; }
 .image-library-panel button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-input); cursor: pointer; }

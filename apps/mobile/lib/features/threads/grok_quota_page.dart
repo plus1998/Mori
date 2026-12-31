@@ -28,6 +28,10 @@ final grokQuotaProvider = FutureProvider.autoDispose
       if (remote == null || !await ensureDesktopBindReady(ref)) {
         throw StateError('disconnected');
       }
+      final draftAccountId = ref.watch(runtimeConfigProvider.select((value) => value?.grokAccountId));
+      if (threadId.isEmpty && draftAccountId != null && draftAccountId.isNotEmpty) {
+        return remote.grokDraftQuotaSnapshotForAccount(draftAccountId);
+      }
       return remote.grokQuotaSnapshot(threadId);
     });
 

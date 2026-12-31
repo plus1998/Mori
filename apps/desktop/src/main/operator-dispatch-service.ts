@@ -88,6 +88,8 @@ export interface OperatorDispatchServiceDeps {
     updateStatus(todoId: string, status: ProjectTodoStatus): void;
     appendReference?(prompt: string, todoId: string): string;
   };
+  /** Reviewed legacy output must use a durable original-scope Outbox receipt. */
+  deliverReviewedReply?(job:DispatchJobRecord,text:string):Promise<{messageId:string}>;
   /** Optional owner alert notifier (e.g. when a job awaits draft review or fails). */
   notifyOwner?(payload: {
     originChannelId: string;
@@ -135,6 +137,7 @@ function shortProjectName(projectPath: string, profile?: ProjectProfileRecord): 
  */
 export class OperatorDispatchService {
   private readonly handlingThreads = new Set<string>();
+  private readonly reviewingDrafts = new Set<string>();
   private draining = false;
 
   constructor(private readonly deps: OperatorDispatchServiceDeps) {}
@@ -167,15 +170,9 @@ export class OperatorDispatchService {
 
     const profile = this.requireEnabledProject(input.projectPath);
     const policy = this.deps.getPolicy();
-    const isGroup = input.originAddress.chatType === "group";
-    const defaultAutoDeliver =
-      input.principal.role === "owner"
-        ? true
-        : input.principal.autoDeliverReply &&
-          !(isGroup && policy.operatorGuidance.defaultRequireReplyReviewForGroup) &&
-          !(input.mode === "execute" && policy.operatorGuidance.defaultRequireReplyReviewForDelivery);
-
-    const autoDeliverReply = input.autoDeliverReply ?? defaultAutoDeliver;
+    // Actual execution completion never implies business acceptance or authorization
+    // to publish raw worker output. A historical flag is retained for audit only.
+    const autoDeliverReply=false;
     const now = nowIso();
     const job: DispatchJobRecord = {
       id: `job_${randomUUID()}`,
@@ -554,66 +551,14 @@ export class OperatorDispatchService {
             thread.message.trim() ||
             `工作会话「${thread.title}」已完成，请在 Mori 桌面端查看完整记录。`;
 
-          if (fresh.todoId && this.deps.projectTodos) {
-            try {
-              this.deps.projectTodos.updateStatus(fresh.todoId, "completed");
-            } catch (error) {
-              this.deps.reportError?.(error);
-            }
-          }
-
-          if (fresh.autoDeliverReply) {
-            const doneJob: DispatchJobRecord = {
-              ...fresh,
-              ...(thread.worktreePath ? { worktreePath: thread.worktreePath } : {}),
-              status: "completed",
-              resultSummary: summary.slice(0, 4000),
-              progressText: "任务已完成并回推结果",
-              completedAt: now,
-              updatedAt: now,
-            };
-            this.deps.store.saveDispatchJob(doneJob);
-            if (doneJob.batchId) {
-              this.deps.store.appendTraceStep({
-                batchId: doneJob.batchId,
-                stage: "outbox",
-                status: "ok",
-                summary: `项目任务完成并已直发回原通道（${doneJob.originChannelId}）`,
-                detail: {
-                  jobId: doneJob.id,
-                  threadId,
-                  worktreePath: doneJob.worktreePath,
-                },
-              });
-            }
-            await this.sendTerminalUpdate(
-              doneJob,
-              projectName,
-              "green",
-              [
-                summary.slice(0, 3500),
-                doneJob.worktreePath ? `\n> 隔离工作树：\`${doneJob.worktreePath}\`` : "",
-              ]
-                .filter(Boolean)
-                .join("\n"),
-            );
-            if (doneJob.originAddress.replyToMessageId) {
-              await this.safeChannelCall(() =>
-                this.deps.registry.addReactionIfSupported(
-                  doneJob.originChannelId,
-                  doneJob.originAddress.replyToMessageId!,
-                  "done",
-                ),
-              );
-            }
-          } else {
+          {
             // Requires owner draft review before sending to external requester/group
             const reviewJob: DispatchJobRecord = {
               ...fresh,
               ...(thread.worktreePath ? { worktreePath: thread.worktreePath } : {}),
               status: "awaiting_reply_review",
               resultSummary: summary.slice(0, 4000),
-              progressText: "项目任务已完成，等待主人审核回复草稿",
+              progressText: "项目执行结束，等待业务验收与回复审核",
               updatedAt: now,
             };
             this.deps.store.saveDispatchJob(reviewJob);
@@ -622,7 +567,7 @@ export class OperatorDispatchService {
                 batchId: reviewJob.batchId,
                 stage: "outbox",
                 status: "waiting",
-                summary: "项目任务已完成，已生成草稿等待主人审核后再对外发送",
+                summary: "项目执行结束，待业务验收及审核后对外发送",
                 detail: { jobId: reviewJob.id, threadId },
               });
             }
@@ -861,6 +806,12 @@ export class OperatorDispatchService {
   }
 
   async resolveDraftReply(input: OperatorResolveDraftReplyInput): Promise<DispatchJobRecord> {
+    if(this.reviewingDrafts.has(input.jobId))throw new Error("该回复正在核对发送，请勿重复操作。");
+    this.reviewingDrafts.add(input.jobId);
+    try{return await this.resolveDraftReplyOnce(input);}
+    finally{this.reviewingDrafts.delete(input.jobId);}
+  }
+  private async resolveDraftReplyOnce(input: OperatorResolveDraftReplyInput): Promise<DispatchJobRecord> {
     const job = this.deps.store.getDispatchJob(input.jobId);
     if (!job) {
       throw new Error(`未找到调度任务：${input.jobId}`);
@@ -874,6 +825,8 @@ export class OperatorDispatchService {
     const now = nowIso();
 
     if (input.action === "discard") {
+      if(job.progressText==="回复意图已提交，等待平台回执核对")
+        throw new Error("已有发送意图待核验，不能当作尚未发送的草稿丢弃。");
       const updated: DispatchJobRecord = {
         ...job,
         status: "cancelled",
@@ -900,6 +853,14 @@ export class OperatorDispatchService {
       throw new Error("发送给请求方的回复内容不能为空。");
     }
 
+    if(!this.deps.deliverReviewedReply)throw new Error("缺少原地址可靠发送能力，保留待审核状态。");
+    if(job.progressText==="回复意图已提交，等待平台回执核对" && job.resultSummary!==finalReply)
+      throw new Error("已有发送意图待核验，不能改正文后重复发送。");
+    const pending:DispatchJobRecord={...job,resultSummary:finalReply,progressText:"回复意图已提交，等待平台回执核对",updatedAt:now};
+    this.deps.store.saveDispatchJob(pending);
+    this.deps.onChanged?.();
+    const receipt=await this.deps.deliverReviewedReply(pending,finalReply);
+    if(!receipt.messageId)throw new Error("尚无平台送达回执，保留待审核状态。");
     const doneJob: DispatchJobRecord = {
       ...job,
       status: "completed",
@@ -910,7 +871,8 @@ export class OperatorDispatchService {
     };
     this.deps.store.saveDispatchJob(doneJob);
 
-    await this.sendTerminalUpdate(doneJob, projectName, "green", finalReply.slice(0, 3500));
+    if(doneJob.todoId)this.deps.projectTodos?.updateStatus(doneJob.todoId,"completed");
+    if(doneJob.statusCardMessageId)await this.sendTerminalUpdate(doneJob, projectName, "green", "负责人已验收，最终回复已送达原会话。");
     if (doneJob.originAddress.replyToMessageId) {
       await this.safeChannelCall(() =>
         this.deps.registry.addReactionIfSupported(
@@ -927,7 +889,7 @@ export class OperatorDispatchService {
         stage: "outbox",
         status: "ok",
         summary: `主人已审核确认，回复已发送至原通道（${doneJob.originChannelId}）`,
-        detail: { jobId: doneJob.id, replyLength: finalReply.length },
+        detail: { jobId: doneJob.id, replyLength: finalReply.length, messageId:receipt.messageId },
       });
     }
     this.deps.onChanged?.();

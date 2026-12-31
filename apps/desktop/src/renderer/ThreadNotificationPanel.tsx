@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Switch } from "./components/Switch";
 import { ArrowLeftRight, AudioLines, Bell, MessageCircle, X } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
@@ -141,7 +142,7 @@ export function ThreadNotificationPanel({
         <p className="read-aloud-help thread-notification-scope">{t("thread.wechatScopeHint")}</p>
         {error ? (
           <div className="read-aloud-error" role="alert">
-            <p>{error}</p>
+            <p><UserFacingErrorText error={error} /></p>
           </div>
         ) : null}
       </div>
@@ -185,7 +186,7 @@ export function ThreadNotificationPanel({
           </p>
           {wakeupsError ? (
             <div className="read-aloud-error" role="alert">
-              <p>{wakeupsError}</p>
+              <p><UserFacingErrorText error={wakeupsError} /></p>
             </div>
           ) : null}
         </div>

@@ -2,6 +2,7 @@ import i18next, { type i18n as I18nInstance } from "i18next";
 import { initReactI18next } from "react-i18next";
 import { i18nCatalogs } from "../shared/i18n-catalogs";
 import {
+  APP_LOCALE_STORAGE_KEY,
   type AppLocale,
   type AppLocalePreference,
   persistLocalePreference,
@@ -41,7 +42,10 @@ let translationRevision = 0;
 const advanceTranslationRevision = () => {
   translationRevision += 1;
 };
-i18n.on("languageChanged", advanceTranslationRevision);
+i18n.on("languageChanged", (locale: string) => {
+  advanceTranslationRevision();
+  if (typeof document !== "undefined" && document.documentElement) document.documentElement.lang = locale;
+});
 i18n.store.on("added", advanceTranslationRevision);
 i18n.store.on("removed", advanceTranslationRevision);
 
@@ -50,14 +54,32 @@ export function getRendererTranslationRevision(): number {
   return translationRevision;
 }
 
+/** Keep already-open tray, pet, floating and other renderer windows in step.
+ * Only the preferences writer invokes the main-process IPC; readers never
+ * rewrite storage or echo a locale change back to the owner window. */
+export async function syncRendererLocalePreference(preference: AppLocalePreference): Promise<AppLocale> {
+  const locale = getResolvedRendererLocale(preference);
+  if (i18n.resolvedLanguage !== locale) await i18n.changeLanguage(locale);
+  if (typeof document !== "undefined" && document.documentElement) document.documentElement.lang = i18n.resolvedLanguage ?? locale;
+  return locale;
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  const syncFromStorage = (event: StorageEvent) => {
+    if (event.key !== APP_LOCALE_STORAGE_KEY && event.key !== null) return;
+    if (event.storageArea && event.storageArea !== window.localStorage) return;
+    void syncRendererLocalePreference(readStoredLocalePreference(window.localStorage));
+  };
+  window.addEventListener("storage", syncFromStorage);
+  if (typeof document !== "undefined" && document.documentElement) document.documentElement.lang = i18n.resolvedLanguage ?? getResolvedRendererLocale(initialLocalePreference);
+  const hot = (import.meta as { hot?: { dispose?(callback: () => void): void } }).hot;
+  hot?.dispose?.(() => window.removeEventListener?.("storage", syncFromStorage));
+}
+
 export async function applyLocalePreference(preference: AppLocalePreference): Promise<AppLocale> {
   persistLocalePreference(preference, typeof window === "undefined" ? undefined : window.localStorage);
-  const locale = getResolvedRendererLocale(preference);
-  await i18n.changeLanguage(locale);
-  if (typeof document !== "undefined") {
-    document.documentElement.lang = locale;
-  }
-  await window.eco?.setLocalePreference?.(preference);
+  const locale = await syncRendererLocalePreference(preference);
+  if (typeof window !== "undefined") await window.eco?.setLocalePreference?.(preference);
   return locale;
 }
 

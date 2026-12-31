@@ -18,6 +18,18 @@ export interface IMChannelCapabilities {
   richAttachments: boolean;
   /** Recall / delete a message previously sent by the bot. */
   recallMessage: boolean;
+  /** Send an urgent / buzz notification for a message previously sent by the bot. */
+  urgentMessage: boolean;
+}
+
+export type UrgentMessageType = "app" | "sms" | "phone";
+
+export interface UrgentMessageResult {
+  urgentType: UrgentMessageType;
+  /** Platform user IDs accepted for the urgent notification. */
+  notifiedUserIds: string[];
+  /** Platform user IDs rejected by the platform (invalid or not in chat). */
+  invalidUserIds: string[];
 }
 
 export type OutboundMention =
@@ -27,6 +39,12 @@ export type OutboundMention =
 export interface OutboundSendOptions {
   replyInThread?: boolean;
   mentions?: OutboundMention[];
+  /** Stable platform UUID for retries of the same outbox delivery intent. */
+  deliveryUuid?: string;
+  /** Host-only synchronous fence, rechecked immediately before transport; never serialized. */
+  assertBeforeSend?: () => void;
+  /** Digest of exact local bytes authorized for this outbound intent. */
+  approvedAttachmentSha256?:string;
 }
 
 export interface ChannelAddress {
@@ -90,6 +108,15 @@ export interface NormalizedInboundMessage {
   attachments: NormalizedInboundAttachment[];
   occurredAt: string;
   rawMeta: Record<string, unknown>;
+}
+
+export interface NormalizedInboundRecall {
+  channelId: string;
+  platform: IMPlatform;
+  platformMessageId: string;
+  chatId: string;
+  occurredAt: string;
+  recallType: "message_owner" | "group_owner" | "group_manager" | "enterprise_manager" | "unknown";
 }
 
 export interface NormalizedCardAction {
@@ -190,6 +217,7 @@ export type ReactionEmoji = "get" | "eyes" | "ok" | "done";
 
 export interface IMChannelHandlers {
   onMessage(message: NormalizedInboundMessage): Promise<void>;
+  onRecall?(recall: NormalizedInboundRecall): Promise<void>;
   onCardAction?(action: NormalizedCardAction): Promise<CardActionResponse>;
   onStatusChanged(status: ChannelRuntimeStatus): void;
 }
@@ -241,9 +269,14 @@ export interface IMChannelAdapter {
   ): Promise<{ messageId: string; fileKey?: string; fileName?: string }>;
   patchCard?(cardMessageId: string, card: OutboundCardSpec): Promise<void>;
   recallMessage?(messageId: string): Promise<void>;
+  urgentMessage?(
+    messageId: string,
+    userIds: readonly string[],
+    urgentType?: UrgentMessageType,
+  ): Promise<UrgentMessageResult>;
   sendDirectToUser?(
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource },
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string; assertBeforeSend?:()=>void; approvedAttachmentSha256?:string },
   ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }>;
   syncMembers?(): Promise<MemberSyncResult>;
   listChats?(): Promise<ChannelChatSummary[]>;

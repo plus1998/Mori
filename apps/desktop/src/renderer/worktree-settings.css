@@ -405,7 +405,7 @@
   flex-direction: column;
 }
 .worktrees-dialog::backdrop {
-  background: var(--bg-overlay, rgb(0 0 0 / 36%));
+  background: var(--bg-overlay);
 }
 .worktrees-dialog-header,
 .worktrees-dialog-body,

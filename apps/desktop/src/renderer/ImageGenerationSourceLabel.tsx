@@ -14,12 +14,12 @@ export function ImageGenerationSourceLabel({
   profileName?: string | undefined;
   accounts?: ImageGenerationAccount[] | undefined;
 }) {
-  const { t } = useTranslation();
+  const { t,i18n } = useTranslation();
   if (!isImageGenerationLoginProvider(provider))
     return <>{profileName || t("imageLibrary.sourceUnrecorded")}</>;
   return (
     <>
-      ChatGPT Login ·{" "}
+      {t("settings.imageGeneration.providerCodexShort")} ·{" "}
       {accounts?.length
         ? accounts
             .map((account) =>
@@ -27,7 +27,7 @@ export function ImageGenerationSourceLabel({
                 ? `${account.name} (${account.email})`
                 : account.name,
             )
-            .join("、")
+            .join(i18n.language.startsWith("zh")?"、":", ")
         : t("imageLibrary.accountUnrecorded")}
     </>
   );

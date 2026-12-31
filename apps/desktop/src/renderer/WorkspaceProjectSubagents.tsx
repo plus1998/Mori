@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useTranslation } from "react-i18next";
 import type { ModelRef } from "../shared/agent-orchestration";
 import { formatModelDisplayName } from "../shared/model-id";
@@ -16,7 +17,7 @@ export interface WorkspaceProjectSubagentsProps {
 export function WorkspaceProjectSubagents({ view, mainModel, issues, error }: WorkspaceProjectSubagentsProps) {
   const { t } = useTranslation();
   const key = "workspaceCards.projectSubagents.";
-  if (error && !view) return <p className="workspace-project-subagent-note" role="alert">{error}</p>;
+  if (error && !view) return <p className="workspace-project-subagent-note" role="alert"><UserFacingErrorText error={error} /></p>;
   if (!view) return <p className="workspace-project-subagent-note" role="status">{t(key + "loading")}</p>;
   const enabled = view.roles.filter(role => role.enabled);
   const byId = new Map(view.definitions.map(def => [def.roleId, def]));

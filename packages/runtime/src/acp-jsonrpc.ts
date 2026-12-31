@@ -115,6 +115,15 @@ export class AcpJsonRpcPeer {
   private toolActiveHardCeilingMs: number | undefined;
   private readonly pending = new Map<JsonRpcId, PendingRequest>();
   private readonly pendingIncoming = new Map<JsonRpcId, PendingIncomingRequest>();
+  // A cancelled local waiter can disappear before the peer's actual RPC result.
+  // Retain only the request IDs and a metadata-only observer; never keep the prompt/body.
+  private readonly lateResults = new Map<JsonRpcId,(result:unknown)=>void>();
+
+  observePendingResults(method:string,observe:(result:unknown)=>void):{count:number;dispose:()=>void} {
+    const ids=[...this.pending.entries()].filter(([,p])=>p.method===method).map(([id])=>id);
+    for(const id of ids)this.lateResults.set(id,observe);
+    return {count:ids.length,dispose:()=>{for(const id of ids)if(this.lateResults.get(id)===observe)this.lateResults.delete(id);}};
+  }
   private readonly notificationHandlers = new Map<string, Set<(params: unknown) => void>>();
   private requestHandler: AcpIncomingRequestHandler | undefined;
 
@@ -210,6 +219,7 @@ export class AcpJsonRpcPeer {
     this.rejectPending(error);
     this.abortIncomingRequests(error);
     this.notificationHandlers.clear();
+    this.lateResults.clear();
   }
 
   /**
@@ -320,6 +330,11 @@ export class AcpJsonRpcPeer {
     this.noteInboundActivity();
 
     if (isJsonRpcResponse(message)) {
+      const observer=this.lateResults.get(message.id);
+      if (observer) {
+        this.lateResults.delete(message.id);
+        try {observer("result" in message ? message.result : undefined);} catch { /* Evidence sink cannot break RPC handling. */ }
+      }
       const pending = this.pending.get(message.id);
       if (!pending) {
         return;

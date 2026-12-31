@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -189,7 +190,7 @@ export function AntigravityQuotaPopoverBody({
             value={t("antigravityQuota.sharedPool")}
           />
         ))}
-        {error ? <p className="codex-quota-reminder-error" role="alert">{error}</p> : !hasAnyTabEntry ? <p>{tabEmptyStatus}</p> : null}
+        {error ? <p className="codex-quota-reminder-error" role="alert"><UserFacingErrorText error={error} /></p> : !hasAnyTabEntry ? <p>{tabEmptyStatus}</p> : null}
         <div className="codex-quota-reminder-actions">
           <button type="button" disabled={loading} onClick={onRefresh}>
             {loading && <LoaderCircle size={12} className="mcp-spin" aria-hidden="true" />}

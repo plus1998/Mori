@@ -21,6 +21,7 @@ export const MEDIA_PROTOCOLS = {
   gemini_interactions: { label: "Gemini Interactions", type: "tts", transport: "json" },
   doubao_tts_sse: { label: "Doubao TTS · SSE", type: "tts", transport: "sse" },
   doubao_tts_v3: { label: "Doubao TTS · 3.0", type: "tts", transport: "stream" },
+  gemini_interactions_video: { label: "Gemini Interactions · Omni", type: "video_generation", transport: "poll" },
   ark_seedance: { label: "Volcengine Ark · Seedance", type: "video_generation", transport: "poll" },
   openai_images: { label: "OpenAI Images", type: "image_generation", transport: "images" },
   openai_compatible_images: {

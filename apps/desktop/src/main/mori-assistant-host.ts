@@ -1,9 +1,13 @@
+import { translateCatalog } from "../shared/i18n-catalogs";
+import type { AppLocale } from "../shared/locale";
+import { currentAssistantSettingsInput } from "./mori-retired-settings";
+import { readQueueControl, readQueueEdit, readQueueReorder } from "../shared/mori-queue-control";
 import { isPromptImageAttachmentRecord, PromptImageFileStore } from "./prompt-image-file-store";
 import path from "node:path";
 import { BrowserWindow, dialog, ipcMain, type NativeImage } from "electron";
 import { MORI_ASSISTANT_CHANNELS as C, type MoriAssistantNotice } from "../shared/mori-assistant";
 import type { MoriPetHitMap } from "../shared/mori-pet";
-import { type MoriAssistantDeps, MoriAssistantService } from "./mori-assistant-service";
+import { type MoriAssistantDeps, MoriAssistantService, isWechatDecisionReply } from "./mori-assistant-service";
 import type { WechatNotification } from "./mori-assistant-wechat";
 import { MoriAssistantWechat } from "./mori-assistant-wechat";
 import { MoriAssistantWindows } from "./mori-assistant-windows";
@@ -25,6 +29,7 @@ export class MoriAssistantHost {
       moriShortcutConflict(accelerator: string): void;
       preload: string;
       renderer: string;
+      getLocale?(): AppLocale;
       icon?: NativeImage;
       showMain(): Promise<void>;
       subscribeTasks(callback: (threadId: string) => void): () => void;
@@ -43,7 +48,7 @@ export class MoriAssistantHost {
     const changed = () => {
       if (this.closed) return;
       this.service?.scheduledActions.reconcileWechatNotifications(id => this.wechat.hasSentNotification(id));
-      this.wechat.setWaitingForInput(this.service.isWaitingForInput);
+      this.wechat.setWaitingForInput(this.service.topicStore?this.service.isWaitingForWechatInput:this.service.isWaitingForInput);
       this.service.wechatStatus = this.wechat.status;
       const wechatStatus = this.wechat.status.status;
       const retryWechat =
@@ -79,16 +84,12 @@ export class MoriAssistantHost {
         appendUpstreamLogLine(
           `[mori-wechat-typing] ${JSON.stringify({ time: new Date().toISOString(), pid: process.pid, event, ...fields })}\n`,
         ),
-      receive: async (text, id, images) => {
-        const before = await this.service.snapshot();
-        if (before.pendingInput && !images.length) {
-          if (before.pendingInput.kind === "vault_save") {
-            return "请回到电脑端 Mori 窗口安全录入密码箱条目，切勿在微信中直接发送密码或密钥。";
-          }
-          await this.service.respond(before.pendingInput.id, text, "wechat");
-          return "已收到回答，Mori 将继续处理。";
-        }
-        const result = await this.service.sendWechat(text, id, images);
+      scopedQueue:()=>!!this.service.topicStore,
+      resumeMessage: (id,pairingKey,signal)=>this.service.resumeWechatReceipt(id,pairingKey,signal),
+      receive: async (text, id, images, pairingKey) => {
+        if(this.service.topicStore&&isWechatDecisionReply(text)&&!images.length)
+          return "这项确认已结束、未送达或不属于当前微信请求，未执行任何操作。";
+        const result = await this.service.sendWechat(text, id, images,pairingKey);
         return {
           reply: result.reply,
           ...(result.unconfirmedSteerCommandIds.length
@@ -96,7 +97,11 @@ export class MoriAssistantHost {
             : {}),
         };
       },
-      respondIfPending: async (text) => {
+      respondIfPending: async (text,_id,originalId,pairingKey) => {
+        if(this.service.topicStore){
+          if(!originalId||!pairingKey)return false;
+          return this.service.respondWechatPending(text,originalId,pairingKey);
+        }
         const snapshot = await this.service.snapshot();
         if (!snapshot.pendingInput) return false;
         if (snapshot.pendingInput.kind === "vault_save") {
@@ -106,6 +111,7 @@ export class MoriAssistantHost {
         return true;
       },
       steerIfRunning: async (text, id, images) => {
+        if(this.service.topicStore)return {status:"not_steerable"};
         const result = await this.service.trySteerWechat(text, id, images);
         if (result.status === "steered") return { status: "steered" };
         if (result.status === "duplicate") return { status: "duplicate" };
@@ -116,6 +122,7 @@ export class MoriAssistantHost {
     this.windows = new MoriAssistantWindows({
       preload: deps.preload,
       renderer: deps.renderer,
+      ...(deps.getLocale ? { getLocale: deps.getLocale } : {}),
       ...(deps.icon ? { icon: deps.icon } : {}),
       store: this.service.store,
       showMain: deps.showMain,
@@ -124,11 +131,11 @@ export class MoriAssistantHost {
     });
     this.service.canNotifyWechat = () => this.wechat.canNotify;
     this.service.onWechatReply = (text, messageId, id) => {
-      this.wechat.setWaitingForInput(this.service.isWaitingForInput);
+      this.wechat.setWaitingForInput(this.service.topicStore?this.service.isWaitingForWechatInput:this.service.isWaitingForInput);
       return this.wechat.enqueueNotification(text, messageId, id);
     };
     this.service.onWechatNotification = (notification, messageId, id) => {
-      this.wechat.setWaitingForInput(this.service.isWaitingForInput);
+      this.wechat.setWaitingForInput(this.service.topicStore?this.service.isWaitingForWechatInput:this.service.isWaitingForInput);
       return this.wechat.enqueueMediaNotification(notification, messageId, id);
     };
     const initialThreads = deps.conversations.listThreads();
@@ -179,7 +186,7 @@ export class MoriAssistantHost {
     };
     handle(C.snapshot, (cursor?: string, includeFeed?: boolean) => this.service.snapshot(cursor, includeFeed === true));
     handle(C.saveSettings, async (value) => {
-      await this.service.saveSettings(value);
+      await this.service.saveSettings(currentAssistantSettingsInput(value, this.service.settings));
       return this.service.snapshot();
     });
     const promptImages = new PromptImageFileStore(deps.dataDir);
@@ -204,31 +211,33 @@ export class MoriAssistantHost {
       return { accepted: true, delivery: accepted.delivery };
     });
     handle(C.cancel, () => this.service.cancel());
-    handle(C.followUpCancel, (followUpId: string) => {
-      if (typeof followUpId !== "string" || !followUpId.trim()) throw new Error("排队消息 ID 无效。");
-      this.service.cancelFollowUp(followUpId);
+    handle(C.followUpCancel, (raw: unknown) => {
+      const req = readQueueControl(raw);
+      return this.service.cancelFollowUp(req.followUpId, req.expectedContentVersion);
     });
-    handle(C.followUpEdit, (request: { followUpId: string; prompt: string }) => {
-      if (!request || typeof request.followUpId !== "string" || !request.followUpId.trim())
-        throw new Error("排队消息 ID 无效。");
-      this.service.editFollowUp(request.followUpId, request.prompt);
+    handle(C.followUpEdit, (raw: unknown) => {
+      const req = readQueueEdit(raw);
+      return this.service.editFollowUp(req.followUpId, req.prompt, req.expectedContentVersion);
     });
-    handle(C.followUpReorder, (followUpIds: unknown) => {
-      if (!Array.isArray(followUpIds) || followUpIds.some((id) => typeof id !== "string"))
-        throw new Error("排队顺序参数无效。");
-      this.service.reorderFollowUps(followUpIds);
+    handle(C.followUpReorder, (raw: unknown) => {
+      const req = readQueueReorder(raw);
+      return this.service.reorderFollowUps(req.followUpIds, req.expectedVersions);
     });
     handle(C.followUpPause, (paused: unknown) => {
       if (typeof paused !== "boolean") throw new Error("队列暂停参数无效。");
       this.service.setFollowUpQueuePaused(paused);
     });
-    handle(C.followUpEscalate, async (followUpId: string) => {
-      if (typeof followUpId !== "string" || !followUpId.trim()) throw new Error("排队消息 ID 无效。");
-      await this.service.escalateFollowUp(followUpId);
+    handle(C.followUpEscalate, (raw: unknown) => {
+      const req = readQueueControl(raw);
+      return this.service.escalateFollowUp(req.followUpId, req.expectedContentVersion);
     });
     handle(C.draft, (value) => this.service.setDraft(value));
-    handle(C.newSession, () => this.service.newSession());
-    handle(C.selectSession, (id: string) => this.service.selectSession(id));
+    handle(C.newSession, () => this.service.openMainDesktopConversation());
+    handle(C.openMainConversation, () => this.service.openMainDesktopConversation());
+    handle(C.selectSession, (id:string)=>{
+      if(this.service.primaryDesktopThreadId()!==id)throw Error("请在活动中查看原会话。");
+      return this.service.openMainDesktopConversation();
+    });
     handle(C.respond, (request: { id: string; answer: string }) =>
       this.service.respond(request.id, request.answer),
     );
@@ -297,7 +306,7 @@ export class MoriAssistantHost {
     handle(C.petAsset, (key: string) => this.pets.asset(key));
     handle(C.petImport, async () => {
       const result = await dialog.showOpenDialog({
-        title: "选择 Codex Pets 宠物文件夹",
+        title: translateCatalog(deps.getLocale?.() ?? "en-US", "native.pickPets"),
         properties: ["openDirectory"],
       });
       if (result.canceled || !result.filePaths[0]) return undefined;

@@ -1,10 +1,13 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { moriOperatorUiText } from "./mori-ui-copy";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import {
   isBuiltinMascotKey,
+  isCustomAvatarImage,
+  defaultBuiltinMascotForAssistant,
   moriAvatarCrop,
-  type BuiltinMascotKey,
-  type MoriAvatarSettings,
+  type AssistantPortrait,
 } from "../shared/mori-avatar";
 import { MORI_PET_CELL_HEIGHT, MORI_PET_CELL_WIDTH } from "../shared/mori-pet";
 import { MoriIcon, type MoriIconMood } from "./MoriIcon";
@@ -21,11 +24,11 @@ export function MoriAssistantAvatar({ size }: { size: number }) {
   const { avatar, error } = useSyncExternalStore(subscribeMoriAvatar, getMoriAvatarSnapshot);
   if (error) return (
     <span className="mori-avatar" style={{ width: size, height: size }}
-      role="img" aria-label={t("moriAvatar.settingsFailed", { message: error })} title={error}>
+      role="img" aria-label={t("moriAvatar.settingsFailed", { message: formatUserFacingError(error, { translate: t }) })} title={error ? formatUserFacingError(error, { translate: t }) : undefined}>
       <MoriIcon size={size} />
     </span>
   );
-  return <MoriAvatar avatar={avatar} size={size} />;
+  return <MoriAvatar avatar={avatar ?? defaultBuiltinMascotForAssistant("personal")} size={size} />;
 }
 
 function loadAtlas(key: string) {
@@ -40,7 +43,7 @@ function loadAtlas(key: string) {
     canvas.width = image.naturalWidth;
     canvas.height = image.naturalHeight;
     const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) throw new Error("无法读取头像素材。");
+    if (!context) throw new Error(moriOperatorUiText("无法读取头像素材。"));
     context.drawImage(image, 0, 0);
     return { image, pixels: context.getImageData(0, 0, canvas.width, canvas.height).data };
   })();
@@ -59,7 +62,7 @@ export function MoriAvatar({
   fallback,
 }: {
   fallback?: ReactNode;
-  avatar?: MoriAvatarSettings | BuiltinMascotKey | null | undefined;
+  avatar?: AssistantPortrait | null | undefined;
   size?: number;
   mood?: MoriIconMood;
   animated?: boolean;
@@ -67,6 +70,7 @@ export function MoriAvatar({
 }) {
   const { t } = useTranslation();
   const [result, setResult] = useState<{ key: string; image?: string; error?: string }>();
+  const [failedImage,setFailedImage]=useState<string>();
   const petSettings = avatar && typeof avatar === "object" ? avatar : null;
   const petKey = petSettings?.petKey;
   const animation = petSettings?.animation ?? "idle";
@@ -81,7 +85,7 @@ export function MoriAvatar({
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 256;
       const context = canvas.getContext("2d");
-      if (!context) throw new Error("无法绘制头像。");
+      if (!context) throw new Error(moriOperatorUiText("无法绘制头像。"));
       // Draw only this cell, including when the crop extends outside its edges.
       context.drawImage(image, crop.originX, crop.originY, MORI_PET_CELL_WIDTH, MORI_PET_CELL_HEIGHT,
         (crop.originX - crop.x) * 256 / crop.size, (crop.originY - crop.y) * 256 / crop.size,
@@ -103,6 +107,13 @@ export function MoriAvatar({
       />
     );
   }
+  if (isCustomAvatarImage(avatar)) {
+    if (failedImage === avatar && fallback) return fallback;
+    return <span className="mori-avatar" style={{width:size,height:size}} role="img" aria-label={t("moriUi.moriAssistant.assistantAvatar")}>
+      {failedImage === avatar ? <MoriIcon size={size} mood={mood}/> :
+        <img src={avatar} alt="" onError={()=>setFailedImage(avatar)}/>}
+    </span>;
+  }
   if (!avatar) {
     return gazeTracking ? (
       <MoriMascot mascot="builtin:bud" size={size} mood={mood} animated={animated} gazeTracking />
@@ -114,8 +125,8 @@ export function MoriAvatar({
   if (current?.error && fallback) return fallback;
   return (
     <span className="mori-avatar" style={{ width: size, height: size }}
-      role="img" aria-label={current?.error ? t("moriAvatar.loadFailed", { message: current.error }) : t("moriUi.moriAssistant.assistantAvatar")}
-      title={current?.error}>
+      role="img" aria-label={current?.error ? t("moriAvatar.loadFailed", { message: formatUserFacingError(current.error, { translate: t }) }) : t("moriUi.moriAssistant.assistantAvatar")}
+      title={current?.error ? formatUserFacingError(current?.error, { translate: t }) : undefined}>
       {current?.image ? <img src={current.image} alt="" /> : current?.error ? <MoriIcon size={size} mood={mood} animated={animated} /> : null}
     </span>
   );

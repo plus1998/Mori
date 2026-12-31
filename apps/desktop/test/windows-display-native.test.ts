@@ -1,8 +1,13 @@
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { describe, expect, test } from "bun:test";
 import {
   createWindowsActivityAssertion,
   createWindowsBrightnessApi,
+  WindowsDisplayWorker,
   type DisplayWorker,
+  type SpawnDisplayWorkerProcess,
 } from "../src/main/windows-display-native";
 import { WINDOWS_DISPLAY_SCRIPT } from "../src/main/windows-display-worker";
 
@@ -163,4 +168,60 @@ test("Windows worker script wires session-scoped CCD power APIs", () => {
   expect(codeWithoutComments).toContain("'isOnline'");
   expect(codeWithoutComments).not.toContain("SDC_SAVE_TO_DATABASE");
   expect(codeWithoutComments).not.toContain("0x00000200");
+  expect(codeWithoutComments).toContain("[Console]::InputEncoding.CodePage -ne 65001");
+});
+
+test("WindowsDisplayWorker stays under Windows command-line limit and streams the worker script via stdin", async () => {
+  let spawnedArgs: readonly string[] = [];
+  let spawnCount = 0;
+  let stdinBuffer = "";
+  const stdinLines: string[] = [];
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const stdin = new PassThrough();
+  const child = Object.assign(new EventEmitter(), {
+    stdin,
+    stdout,
+    stderr,
+    kill() {
+      return true;
+    },
+  }) as unknown as ChildProcessWithoutNullStreams;
+
+  stdin.setEncoding("utf8").on("data", (chunk: string) => {
+    stdinBuffer += chunk;
+    let end: number;
+    while ((end = stdinBuffer.indexOf("\n")) >= 0) {
+      const line = stdinBuffer.slice(0, end);
+      stdinBuffer = stdinBuffer.slice(end + 1);
+      stdinLines.push(line);
+      if (stdinLines.length >= 2) {
+        const request = JSON.parse(line) as { operation: string };
+        stdout.write(`${JSON.stringify({ result: request.operation === "list" ? [] : true })}\n`);
+      }
+    }
+  });
+
+  const mockSpawn = ((_command: string, args: readonly string[] = []) => {
+    spawnCount += 1;
+    spawnedArgs = args;
+    return child;
+  }) as unknown as SpawnDisplayWorkerProcess;
+
+  const worker = new WindowsDisplayWorker(mockSpawn);
+  try {
+    expect(await worker.request("list")).toEqual([]);
+    expect(await worker.request("isOnline", "ddc:test:0")).toBe(true);
+  } finally {
+    worker.dispose();
+  }
+
+  expect(spawnCount).toBe(1);
+  // Windows CreateProcessW rejects command lines above 32,767 characters with ENAMETOOLONG.
+  const totalArgLength = spawnedArgs.reduce((sum, arg) => sum + arg.length + 1, 0);
+  expect(totalArgLength).toBeLessThan(2048);
+  expect(stdinLines).toHaveLength(3);
+  expect(Buffer.from(stdinLines[0]!, "base64").toString("utf8")).toBe(WINDOWS_DISPLAY_SCRIPT);
+  expect(JSON.parse(stdinLines[1]!)).toEqual({ operation: "list" });
+  expect(JSON.parse(stdinLines[2]!)).toEqual({ operation: "isOnline", key: "ddc:test:0" });
 });

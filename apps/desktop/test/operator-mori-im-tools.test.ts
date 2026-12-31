@@ -15,6 +15,8 @@ import type {
   OutboundImageSource,
   OutboundSendOptions,
   ReactionEmoji,
+  UrgentMessageResult,
+  UrgentMessageType,
 } from "../src/shared/im-channel";
 import {
   DEFAULT_FEISHU_CHANNEL_CONFIG,
@@ -59,6 +61,7 @@ class MockActiveFeishuAdapter implements IMChannelAdapter {
   readonly sentDirects: Array<{ platformUserId: string; payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource } }> = [];
   readonly patchedCards: Array<{ cardMessageId: string; card: OutboundCardSpec }> = [];
   readonly recalledMessageIds: string[] = [];
+  readonly urgentCalls: Array<{ messageId: string; userIds: string[]; urgentType: UrgentMessageType }> = [];
   readonly downloadedFiles: Array<{ messageId: string; fileKey: string; resourceType?: string; fileName?: string; saveToDir: string }> = [];
   private handlers?: IMChannelHandlers;
   private seq = 0;
@@ -142,6 +145,17 @@ class MockActiveFeishuAdapter implements IMChannelAdapter {
   }
   async recallMessage(messageId: string): Promise<void> {
     this.recalledMessageIds.push(messageId);
+  }
+  async urgentMessage(
+    messageId: string,
+    userIds: readonly string[],
+    urgentType: UrgentMessageType = "app",
+  ): Promise<UrgentMessageResult> {
+    const list = [...userIds];
+    this.urgentCalls.push({ messageId, userIds: list, urgentType });
+    const invalidUserIds = list.filter((id) => id === "ou_outside");
+    const notifiedUserIds = list.filter((id) => id !== "ou_outside");
+    return { urgentType, notifiedUserIds, invalidUserIds };
   }
   async downloadInboundFile(
     messageId: string,
@@ -430,20 +444,22 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
       expect(mockAdapter.patchedCards.length).toBe(1);
       expect(mockAdapter.patchedCards[0]!.card.tone).toBe("green");
 
+      const chartPath=path.join(dataDir,"release-chart.png"), filePath=path.join(dataDir,"q4-summary.xlsx"), reportPath=path.join(dataDir,"report.csv");
+      fs.writeFileSync(chartPath,"fake png bytes");fs.writeFileSync(filePath,"fake xlsx bytes");fs.writeFileSync(reportPath,"fake CSV bytes");
       // Send image to group reply (inherits topic flag from inbound message) and direct DM
       const imgRes = (await host.executeMoriImTool("mori_im_send_image", {
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
         chatId: "oc_dev_group",
         chatType: "group",
         replyToMessageId: "om_topic_msg_1",
-        imagePath: "/tmp/release-chart.png",
+        imagePath: chartPath,
       })) as { sent: boolean; messageId: string; imageKey?: string };
       expect(imgRes.sent).toBe(true);
       expect(imgRes.messageId).toBe("om_bot_img_4");
       expect(imgRes.imageKey).toBe("img_v3_4");
       expect(mockAdapter.sentImages[0]).toMatchObject({
         address: { chatId: "oc_dev_group", replyToMessageId: "om_topic_msg_1" },
-        image: { path: "/tmp/release-chart.png" },
+        image: { path: chartPath },
         opts: { replyInThread: true },
       });
 
@@ -454,7 +470,7 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
       })) as { sent: boolean; messageId: string; imageKey?: string };
       expect(dmImgRes.sent).toBe(true);
       expect(dmImgRes.imageKey).toBe("img_v3_dm_5");
-      expect(mockAdapter.sentDirects[0]).toEqual({
+      expect(mockAdapter.sentDirects[0]).toMatchObject({
         platformUserId: "ou_alice",
         payload: { image: { url: "https://example.com/report.png" } },
       });
@@ -474,7 +490,7 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
         chatId: "oc_dev_group",
         chatType: "group",
         replyToMessageId: "om_topic_msg_1",
-        filePath: "/tmp/q4-summary.xlsx",
+        filePath: filePath,
         fileName: "Q4汇总表.xlsx",
       })) as { sent: boolean; messageId: string; fileKey?: string; fileName?: string };
       expect(fileRes.sent).toBe(true);
@@ -483,21 +499,21 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
       expect(fileRes.fileName).toBe("Q4汇总表.xlsx");
       expect(mockAdapter.sentFiles[0]).toMatchObject({
         address: { chatId: "oc_dev_group", replyToMessageId: "om_topic_msg_1" },
-        file: { path: "/tmp/q4-summary.xlsx", fileName: "Q4汇总表.xlsx" },
+        file: { path: filePath, fileName: "Q4汇总表.xlsx" },
         opts: { replyInThread: true },
       });
 
       const dmFileRes = (await host.executeMoriImTool("mori_im_send_file", {
         channelId: DEFAULT_FEISHU_CHANNEL_ID,
         platformUserId: "ou_alice",
-        filePath: "/tmp/report.csv",
+        filePath: reportPath,
       })) as { sent: boolean; messageId: string; fileKey?: string; fileName?: string };
       expect(dmFileRes.sent).toBe(true);
       expect(dmFileRes.fileKey).toBe("file_v3_dm_7");
       expect(dmFileRes.fileName).toBe("report.csv");
-      expect(mockAdapter.sentDirects[1]).toEqual({
+      expect(mockAdapter.sentDirects[1]).toMatchObject({
         platformUserId: "ou_alice",
-        payload: { file: { path: "/tmp/report.csv" } },
+        payload: { file: { path: reportPath } },
       });
 
       await expect(
@@ -514,6 +530,114 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
       })) as { recalled: boolean };
       expect(recallRes.recalled).toBe(true);
       expect(mockAdapter.recalledMessageIds).toEqual(["om_bot_txt_1"]);
+
+      // Urgent-notify on an existing bot message (supports principalId resolution + direct open_id + sms/phone)
+      const channels = (await host.executeMoriImTool("mori_im_list_channels", {})) as Array<{
+        channelId: string;
+        capabilities: { urgentMessage?: boolean };
+      }>;
+      expect(channels.find((c) => c.channelId === DEFAULT_FEISHU_CHANNEL_ID)?.capabilities.urgentMessage).toBe(true);
+
+      const urgentRes = (await host.executeMoriImTool("mori_im_urgent_message", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        messageId: cardRes.cardMessageId,
+        recipients: [{ principalId: alice.id }, { platformUserId: "ou_outside" }],
+      })) as {
+        urgentSent: boolean;
+        urgentType: UrgentMessageType;
+        notifiedUserIds: string[];
+        invalidUserIds: string[];
+      };
+      expect(urgentRes).toMatchObject({
+        urgentSent: true,
+        urgentType: "app",
+        notifiedUserIds: ["ou_alice"],
+        invalidUserIds: ["ou_outside"],
+      });
+      expect(mockAdapter.urgentCalls[0]).toEqual({
+        messageId: cardRes.cardMessageId,
+        userIds: ["ou_alice", "ou_outside"],
+        urgentType: "app",
+      });
+
+      const urgentSmsRes = (await host.executeMoriImTool("mori_im_urgent_message", {
+        channelId: DEFAULT_FEISHU_CHANNEL_ID,
+        messageId: cardRes.cardMessageId,
+        urgentType: "sms",
+        recipients: [{ platformUserId: "ou_alice" }],
+      })) as { urgentSent: boolean; urgentType: UrgentMessageType };
+      expect(urgentSmsRes).toMatchObject({ urgentSent: true, urgentType: "sms" });
+
+      // Agent can also trigger urgent freely during ambientReview (non-@ group follow-up)
+      const ownerPrincipal = host.store.findPrincipalByIdentity(DEFAULT_FEISHU_CHANNEL_ID, "ou_owner")!;
+      const ambientAuth = host.topicAuthority(
+        {
+          channelId: DEFAULT_FEISHU_CHANNEL_ID,
+          platform: "feishu",
+          platformEventId: "evt_ambient_urgent",
+          platformMessageId: "om_owner_ambient",
+          address: {
+            channelId: DEFAULT_FEISHU_CHANNEL_ID,
+            platform: "feishu",
+            chatType: "group",
+            chatId: "oc_dev_group",
+            threadKey: "om_owner_ambient",
+          },
+          senderPlatformId: "ou_owner",
+          mentionedBot: false,
+          text: "你再试试",
+          attachments: [],
+          occurredAt: new Date().toISOString(),
+          rawMeta: {},
+        },
+        ownerPrincipal,
+      );
+      const ambientUrgentRes = (await host.executeMoriImTool(
+        "mori_im_urgent_message",
+        {
+          channelId: DEFAULT_FEISHU_CHANNEL_ID,
+          messageId: cardRes.cardMessageId,
+          recipients: [{ platformUserId: "ou_alice" }],
+        },
+        {
+          platform: "feishu",
+          channelId: DEFAULT_FEISHU_CHANNEL_ID,
+          chatType: "group",
+          chatId: "oc_dev_group",
+          platformMessageId: "om_owner_ambient",
+          senderPlatformId: "ou_owner",
+          senderIsOwner: true,
+          mentionedBot: false,
+          ambientReview: true,
+        },
+        ambientAuth,
+      )) as { urgentSent: boolean; urgentType: UrgentMessageType };
+      expect(ambientUrgentRes).toMatchObject({ urgentSent: true, urgentType: "app" });
+
+      await expect(
+        host.executeMoriImTool("mori_im_urgent_message", {
+          channelId: DEFAULT_FEISHU_CHANNEL_ID,
+          messageId: cardRes.cardMessageId,
+          recipients: [{ all: true }],
+        }),
+      ).rejects.toThrow(/不支持直接指定全员/);
+
+      await expect(
+        host.executeMoriImTool("mori_im_urgent_message", {
+          channelId: DEFAULT_FEISHU_CHANNEL_ID,
+          messageId: cardRes.cardMessageId,
+          recipients: [],
+        }),
+      ).rejects.toThrow(/recipients 不能为空/);
+
+      await expect(
+        host.executeMoriImTool("mori_im_urgent_message", {
+          channelId: DEFAULT_FEISHU_CHANNEL_ID,
+          messageId: cardRes.cardMessageId,
+          urgentType: "email",
+          recipients: [{ platformUserId: "ou_alice" }],
+        }),
+      ).rejects.toThrow(/urgentType/);
 
       // On-demand download tool works for inbound files and recent messages expose attachment metadata
       host.store.recordInboundEvent({
@@ -609,6 +733,13 @@ describe("Mori active IM bot tools (reply, @mentions, cards, recall, no program 
         host.executeMoriImTool("mori_im_send_message", {
           chatId: "oc_dev_group",
           text: "hello",
+        }),
+      ).rejects.toThrow(/仅观察模式/);
+
+      await expect(
+        host.executeMoriImTool("mori_im_urgent_message", {
+          messageId: "om_bot_1",
+          recipients: [{ platformUserId: "ou_alice" }],
         }),
       ).rejects.toThrow(/仅观察模式/);
     } finally {

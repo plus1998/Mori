@@ -74,6 +74,10 @@ export interface OperatorDispatchCandidate {
   modelId?: string;
   /** Optional Codex ChatGPT Login accountId when coreKind === "codex". */
   accountId?: string;
+  /** Explicit native ACP Harness selector, not a gateway provider ID. */
+  acpAgentId?: "antigravity" | "grok";
+  /** Optional Antigravity model-specific native thinking option. */
+  antigravityThinkingLevel?: string;
   /** Optional Antigravity accountId when coreKind === "acp". */
   antigravityAccountId?: string;
   /** Optional Grok ACP accountId when coreKind === "acp". */
@@ -81,8 +85,10 @@ export interface OperatorDispatchCandidate {
 }
 
 export function hasCompatibleDispatchAccount(c: OperatorDispatchCandidate): boolean {
-  if (c.coreKind === "acp") return !c.providerId && !c.accountId && !(c.antigravityAccountId && c.grokAccountId);
-  return !c.antigravityAccountId && !c.grokAccountId &&
+  if (c.coreKind === "acp") return !c.providerId && !c.accountId && !(c.antigravityAccountId && c.grokAccountId) &&
+    !(c.acpAgentId==="antigravity"&&c.grokAccountId) && !(c.acpAgentId==="grok"&&c.antigravityAccountId) &&
+    !(c.antigravityThinkingLevel&&(c.acpAgentId==="grok"||c.grokAccountId||!c.modelId));
+  return !c.acpAgentId && !c.antigravityThinkingLevel && !c.antigravityAccountId && !c.grokAccountId &&
     (!c.accountId || (c.coreKind === "codex" && (!c.providerId || c.providerId === "openai")));
 }
 
@@ -241,8 +247,9 @@ export interface TriageDecision {
 
 export interface OperatorPolicyBundle {
   version: 1;
-  /** Mandatory first-gate model before enabling IM channels (SystemOne/Jev or LLM). */
+  /** Optional lightweight JEV signals. Neither a requirement for enabling a channel nor a business router. */
   triageModel: ApprovalModelSelection | null;
+  /** Historical v1 templates/thresholds, read-only for persisted traces and pending legacy records. */
   llmPrompt: {
     systemTemplate: string;
     userTemplate: string;
@@ -350,6 +357,8 @@ export const DEFAULT_FEISHU_CHANNEL_CONFIG: FeishuChannelConfig = {
 };
 
 export type InboundEventIngestStatus =
+  | "received"
+  | "ignored_duplicate"
   | "accepted"
   | "ignored_chat_not_allowed"
   | "ignored_dm_not_allowed"
@@ -496,13 +505,17 @@ export interface DispatchJobRecord {
   completedAt?: string;
 }
 
-export type OutboxOpType = "reaction" | "send_message" | "send_card" | "patch_card";
-export type OutboxStatus = "pending" | "sending" | "sent" | "failed";
+export type OutboxOpType = "reaction" | "send_message" | "send_card" | "send_image" | "send_file" | "send_direct" | "patch_card";
+export type OutboxStatus = "pending" | "sending" | "sent" | "failed" | "unknown";
 
 export interface OutboxRecord {
   id: string;
   channelId: string;
   coalesceKey?: string;
+  intentKey?: string;
+  messageId?: string;
+  receipt?: Record<string,unknown>;
+  firstAttemptAt?: string;
   opType: OutboxOpType;
   payload: Record<string, unknown>;
   status: OutboxStatus;
@@ -611,8 +624,9 @@ export const MORI_OPERATOR_CHANNELS = {
   savePolicyDraft: "mori-operator:save-policy-draft",
   publishPolicy: "mori-operator:publish-policy",
   rollbackPolicy: "mori-operator:rollback-policy",
-  dryRunTriage: "mori-operator:dry-run-triage",
-  replayTriageDiff: "mori-operator:replay-triage-diff",
+  classifyMessage: "mori-operator:classify-message",
+  listTopicShareApprovals: "mori-operator:list-topic-share-approvals",
+  approveAndSendTopicShare: "mori-operator:approve-and-send-topic-share",
   listRequestCards: "mori-operator:list-request-cards",
   resolveRequestCard: "mori-operator:resolve-request-card",
   resolveDraftReply: "mori-operator:resolve-draft-reply",
@@ -702,6 +716,9 @@ export const WORK_ITEM_LOG_EVENT_TYPES = [
 export type WorkItemLogEventType = (typeof WORK_ITEM_LOG_EVENT_TYPES)[number];
 
 export interface AssistantWorkItemRecord {
+  topicId?: string;
+  specRevision?: number;
+  topicBusinessState?: import("./mori-topic").TopicBusinessState;
   executions?: import("./work-automation").WorkExecution[];
   id: string;
   /** Human-friendly short code (e.g. "W-001") for concise conversation reference. */

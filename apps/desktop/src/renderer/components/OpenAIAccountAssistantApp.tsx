@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { isOpenAIAccountAssistantTarget, type OpenAIAccountAssistantAction, type OpenAIAccountAssistantState } from "../../shared/openai-account";
@@ -98,6 +99,6 @@ export function OpenAIAccountAssistantApp() {
   };
   if (!eco || !accountId) return <div className="assistant-load-error">{t("assistant.missingAccount")}</div>;
   if (!target) return <div className="assistant-load-error" role="alert">{t("assistant.invalidTarget")}</div>;
-  if (!state) return <div className="assistant-load-error" role={loadError ? "alert" : "status"}>{loadError || t("assistant.loadingProfile")}</div>;
+  if (!state) return <div className="assistant-load-error" role={loadError ? "alert" : "status"}><UserFacingErrorText error={loadError || t("assistant.loadingProfile")} /></div>;
   return <OpenAIAccountAssistantView state={state} busy={busy} password={password} notice={notice} error={error} onAction={(action) => void run(action)} onHidePassword={() => setPassword("")} onLogin={() => void login()} />;
 }

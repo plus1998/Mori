@@ -1,3 +1,6 @@
+import { i18n } from "./i18n";
+import { shortcutDisplayText } from "../shared/keyboard-shortcuts-i18n";
+import { SHORTCUT_DEFINITIONS } from "../shared/keyboard-shortcuts";
 import { useEffect, useSyncExternalStore } from "react";
 import {
   defaultShortcutBindings,
@@ -46,7 +49,7 @@ export function useKeyboardShortcuts() {
           snapshot = {
             ...snapshot,
             loaded: false,
-            error: `无法读取快捷键设置：${error instanceof Error ? error.message : String(error)}`,
+            error: error instanceof Error ? error.message : String(error),
           };
           listeners.forEach((listener) => {
             listener();
@@ -67,4 +70,26 @@ export async function saveKeyboardShortcuts(bindings: ShortcutBindings) {
   const saved = await window.eco.saveKeyboardShortcuts(bindings);
   update(saved);
   return saved;
+}
+
+/** Electron serializes main-process validation errors as strings. Translate
+ * only the exact application-owned messages, not arbitrary upstream text. */
+export function localizedShortcutError(error:unknown):string {
+  const raw=error instanceof Error?error.message:String(error);
+  const message=raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,"");
+  switch(message){
+    case "快捷键修饰键无效。":return i18n.t("moriUi.keyboardShortcutsSettings.invalidModifier");
+    case "请按下有效的快捷键。":return i18n.t("moriUi.keyboardShortcutsSettings.invalidKey");
+    case "快捷键配置无效。":return i18n.t("moriUi.keyboardShortcutsSettings.invalidConfiguration");
+    case "应用快捷键需要搭配修饰键，或使用 F1–F24。":return i18n.t("moriUi.keyboardShortcutsSettings.requiresModifier");
+    case "桌面快捷键服务未连接，请重启应用。":return i18n.t("moriUi.keyboardShortcutsSettings.serviceUnavailable");
+  }
+  const conflict=/^与「(.+)」的快捷键冲突。$/.exec(message);
+  if(conflict){
+    const def=SHORTCUT_DEFINITIONS.find(d=>d.label===conflict[1]);
+    return i18n.t("moriUi.keyboardShortcutsSettings.conflictWith",{label:def?shortcutDisplayText(def.id,i18n.language).label:conflict[1]});
+  }
+  const config=/^快捷键 (.+) 配置无效。$/.exec(message);
+  if(config)return i18n.t("moriUi.keyboardShortcutsSettings.invalidBinding",{label:shortcutDisplayText(config[1]!,i18n.language).label});
+  return raw;
 }

@@ -26,6 +26,9 @@ import {
   toPublicSessionMessageRecord,
 } from "./session-message-store";
 
+import type { SessionEndpointCommand, SessionEndpointAdapter, SessionEndpointAck, SessionEndpointReceipt, SessionEndpointAttempt } from "./session-endpoint";
+import {sessionEndpointControlId, stableEndpointJson, sessionCollaborationOwner, SESSION_COLLABORATION_PREFIX, type EndpointRecord} from "./session-endpoint-record";
+
 export const SESSION_MESSAGE_MIN_CONTENT_LENGTH = 1;
 export const SESSION_MESSAGE_MAX_CONTENT_LENGTH = 64_000;
 export const SESSION_MESSAGE_MAX_META_BYTES = 4 * 1024;
@@ -87,7 +90,7 @@ export interface SessionDeliverToThreadRequest {
 }
 
 export interface SessionDeliverToThreadResult {
-  status: "steered" | "started_turn" | "queued" | "failed";
+  status: "steered" | "started_turn" | "queued" | "failed" | "unknown" | "not_delivered";
   reason?: string;
   v2MessageId?: string;
   followUpId?: string;
@@ -494,6 +497,9 @@ export class SessionMessageBus {
   private readonly immediateDeliveries = new Map<string, Promise<void>>();
   private readonly listeners = new Set<SessionMessageListener>();
   private disposed = false;
+  private readonly adapters = new Map<string, SessionEndpointAdapter>();
+  private readonly endpointTimers = new Map<string, TimerHandle>();
+  private readonly endpointBusy = new Set<string>();
 
   constructor(
     private readonly store: SessionMessageStore,
@@ -734,9 +740,26 @@ export class SessionMessageBus {
     });
   }
 
-  async sendMessage(
-    fromThreadId: string,
-    args: SessionSendMessageArgs,
+  sendMessage(fromThreadId: string,args:SessionSendMessageArgs):Promise<SessionMessageBusSendResult> {
+    return this.sendProjectMessage(fromThreadId,args);
+  }
+
+  /** Trusted MultiAgents lifecycle only. Reopen a *known* unattempted message, preserving
+   * its original command, envelope and Bus identity. Never retry a generic failure/timeout. */
+  sendLifecycleNotice(fromThreadId:string,args:SessionSendMessageArgs,logicalMemberId:string):Promise<SessionMessageBusSendResult> {
+    if (!args.clientCommandId || args.meta?.kind!=="multi_agents.member_lifecycle") throw new Error("缺少结果通知逻辑键。");
+    return this.sendProjectMessage(fromThreadId,args,logicalMemberId);
+  }
+
+  /** A typed revision from the already authenticated project Main to its own bound member.
+   * The host validates the run relation; ordinary free conversation never edits a goal. */
+  sendMemberRevision(from:string,args:SessionSendMessageArgs):Promise<SessionMessageBusSendResult> {
+    if(!args.clientCommandId || args.meta?.kind!=="multi_agents.goal_revision") throw new Error("缺少目标修订动作键。");
+    return this.sendProjectMessage(from,args,from);
+  }
+
+  private async sendProjectMessage(
+    fromThreadId: string, args: SessionSendMessageArgs, lifecycleMember?:string,
   ): Promise<SessionMessageBusSendResult> {
     if (this.disposed) {
       throw new Error("SessionMessageBus 已关闭，无法发送消息。");
@@ -775,6 +798,9 @@ export class SessionMessageBus {
         ? validateNonEmptyText(args.clientCommandId, "clientCommandId", SESSION_MESSAGE_MAX_ID_LENGTH)
         : undefined;
     const { metaJson, metaKind } = validateMeta(args.meta);
+    if (metaKind==="multi_agents.goal_revision" && !lifecycleMember) throw new Error("目标修订只能从经校验的主会话动作提交。");
+    if (metaKind==="multi_agents.member_lifecycle" && !lifecycleMember && !(sender.deliverable===false && sender.conversationId==="eco-multi-agents"))
+      throw new Error("成员状态通知只能从经校验的协作生命周期提交。");
 
     if (delivery !== "log_only" && recipient.deliverable === false) {
       throw new Error(`目标会话 ${toConversationId} 为只读虚拟通道，仅支持 log_only，不支持 ${delivery} 唤醒。`);
@@ -805,6 +831,19 @@ export class SessionMessageBus {
       if (clientCommandId !== undefined) {
         const existing = this.store.findByClientCommandId(sender.conversationId, clientCommandId);
         if (existing) {
+          if (existing.toConversationId !== toConversationId || existing.body !== body ||
+              existing.replyTo !== replyTo || (!lifecycleMember && existing.delivery !== delivery) ||
+              stableEndpointJson(existing.metaJson ? JSON.parse(existing.metaJson) : null) !== stableEndpointJson(args.meta ?? null))
+            throw new Error("同一跨会话指令的目标、内容或投递参数冲突。");
+          const now=this.now();
+          const retryable=["blocked_muted","blocked_circuit_open","not_delivered"].includes(existing.status);
+          if (lifecycleMember && retryable && !this.isGlobalPaused(now) && !this.store.getControl(toConversationId,now).muted &&
+              !this.store.getPairControl(lifecycleMember,toConversationId,now).circuitOpen &&
+              this.store.claimUndeliveredNotice(existing.busMessageId,now)) {
+            // The original record, never a new wake/effect. Queue mode does not interrupt a running Main.
+            return {kind:"deliver_immediate",accepted:existing,delivery:"queue",targetBusyState:existing.targetBusyState??"idle",
+              ...(args.meta?{meta:args.meta}:{})};
+          }
           return { kind: "done", result: buildSendResult(existing) };
         }
       }
@@ -860,6 +899,11 @@ export class SessionMessageBus {
         return { kind: "done", result: buildSendResult(stored) };
       }
 
+      if (lifecycleMember && this.store.getPairControl(lifecycleMember,toConversationId,nowMs).circuitOpen) {
+        const stored=this.store.createMessage({...baseInput,status:"blocked_circuit_open",statusReason:"成员与主会话的通讯熔断，暂缓通知。",countsForWake:false});
+        this.emitMessage(stored);
+        return {kind:"done",result:buildSendResult(stored)};
+      }
       // One-way non-deliverable virtual channels (e.g. eco-multi-agents host notices)
       // cannot form bidirectional ping-pong loops, so exempt them from pair circuit breaking.
       if (!exemptFromCircuit) {
@@ -941,7 +985,7 @@ export class SessionMessageBus {
         }
         const targetBusyState = toBusyState(liveState);
 
-        if (liveState.awaitingUser && delivery === "steer") {
+        if (liveState.awaitingUser && delivery === "steer" && !lifecycleMember) {
           const reasonDetail = liveState.awaitingReason ? `（${liveState.awaitingReason}）` : "";
           const stored = this.store.createMessage({
             ...baseInput,
@@ -968,7 +1012,7 @@ export class SessionMessageBus {
           this.emitControl(toConversationId, updatedControl);
         }
 
-        if (delivery === "queue") {
+        if (delivery === "queue" || lifecycleMember && liveState.awaitingUser) {
           const accepted = this.store.createMessage({
             ...baseInput,
             status: "accepted",
@@ -986,6 +1030,14 @@ export class SessionMessageBus {
           };
         }
 
+        // Persist the exact typed command at the receiver. Never hide a business goal/result
+        // in a mixed in-memory steer batch: a crash cannot later attribute batch consumption
+        // to the exact revision, and the synthetic sender must not obscure a member's mute.
+        if(lifecycleMember) {
+          const accepted=this.store.createMessage({...baseInput,status:"accepted",targetBusyState,countsForWake:true});
+          this.emitMessage(accepted);
+          return {kind:"deliver_immediate",accepted,delivery:throttled || this.pendingBatches.has(toConversationId) || this.immediateDeliveries.has(toConversationId)?"queue":"steer",targetBusyState,...(args.meta?{meta:args.meta}:{})};
+        }
         // delivery === "steer"
         const existingBatch = this.pendingBatches.get(toConversationId);
         const immediateInFlight = this.immediateDeliveries.has(toConversationId);
@@ -1075,13 +1127,13 @@ export class SessionMessageBus {
       });
     } catch (error) {
       deliveryResult = {
-        status: "failed",
+        status: "unknown",
         reason: `投递异常：${errorToText(error)}`,
       };
     }
 
     const updatedAtMs = this.now();
-    const isFailure = deliveryResult.status === "failed";
+    const isFailure = ["failed","not_delivered","unknown"].includes(deliveryResult.status);
     const statusReason = isFailure
       ? (deliveryResult.reason ?? "投递失败")
       : (deliveryResult.reason ?? null);
@@ -1341,13 +1393,13 @@ export class SessionMessageBus {
         });
       } catch (error) {
         deliveryResult = {
-          status: "failed",
+          status: "unknown",
           reason: `合批投递异常：${errorToText(error)}`,
         };
       }
 
       const updatedAtMs = this.now();
-      const isFailure = deliveryResult.status === "failed";
+      const isFailure = ["failed","not_delivered","unknown"].includes(deliveryResult.status);
       const statusReason = isFailure
         ? (deliveryResult.reason ?? "投递失败")
         : (deliveryResult.reason ?? null);
@@ -1400,6 +1452,233 @@ export class SessionMessageBus {
     }
   }
 
+  get executionResources() { return this.store.executionResources; }
+
+  /** Private host API. Existing project MCP tools cannot enumerate, send to or read these endpoints. */
+  registerEndpointAdapter(owner: string, adapter: SessionEndpointAdapter): () => void {
+    if (owner.startsWith(SESSION_COLLABORATION_PREFIX)) throw new Error("协作路由不能替换助理端点。");
+    return this.installAdapter(owner,adapter);
+  }
+
+  /** A narrow host-to-host bridge on the existing Bus. A route is NOT a trust grant:
+   * the manager's adapter must validate its persisted original-human grant, both identities,
+   * authorities, scope, allowlist and causal budget anew at each call and native effect. */
+  registerCollaborationAdapter(source:string,target:string,adapter:SessionEndpointAdapter):()=>void {
+    const owner=sessionCollaborationOwner(source,target);
+    return this.installAdapter(owner,{
+      authorize:c=>c.assistantId===owner && c.from.kind==="assistant" && c.from.id===source &&
+        c.to.kind==="assistant" && c.to.id===target && (c.operation==="append" || c.operation==="result") && adapter.authorize(c),
+      probe:c=>adapter.probe(c),deliver:(c,attempt)=>adapter.deliver(c,attempt),
+      ...(adapter.reconcile?{reconcile:(c,attempt)=>adapter.reconcile!(c,attempt)}:{}),
+      ...(adapter.onReceipt?{onReceipt:(c,receipt)=>adapter.onReceipt!(c,receipt)}:{}),
+    });
+  }
+
+  dispatchCollaboration(source:string,target:string,c:Omit<SessionEndpointCommand,"assistantId"|"from"|"to">):Promise<SessionEndpointReceipt>{
+    return this.dispatchEndpoint({...c,assistantId:sessionCollaborationOwner(source,target),
+      from:{kind:"assistant",id:source},to:{kind:"assistant",id:target}});
+  }
+  private installAdapter(owner:string,adapter:SessionEndpointAdapter):()=>void {
+    validateNonEmptyText(owner, "助理", SESSION_MESSAGE_MAX_ID_LENGTH);
+    if (this.disposed || this.adapters.has(owner)) throw new Error("助理端点已注册或总线已关闭。");
+    this.adapters.set(owner, adapter);
+    this.store.resumeEndpointWakes(owner);
+    this.scheduleEndpointDrain(owner);
+    return () => {
+      if (this.adapters.get(owner) !== adapter) return;
+      this.adapters.delete(owner);
+      const timer = this.endpointTimers.get(owner);
+      if (timer) this.clearTimeoutFn(timer);
+      this.endpointTimers.delete(owner);
+    };
+  }
+
+  private scheduleEndpointDrain(owner: string): void {
+    if (this.disposed || !this.adapters.has(owner) || this.endpointTimers.has(owner)) return;
+    this.endpointTimers.set(owner,this.setTimeoutFn(() => {
+      this.endpointTimers.delete(owner);
+      void this.drainEndpoints(owner).catch(e => console.warn("[session-message-bus] endpoint drain",errorToText(e)))
+        .finally(() => this.scheduleEndpointDrain(owner));
+    }, 2000));
+  }
+
+  async dispatchEndpoint(input: SessionEndpointCommand): Promise<SessionEndpointReceipt> {
+    const c = structuredClone(input);
+    c.delivery ??= "steer";
+    for (const s of [c.assistantId,c.scopeId,c.subjectId,c.permissionKey,c.sourceKey,c.actionKey,c.from?.id,c.to?.id])
+      validateNonEmptyText(s,"会话动作标识",2048);
+    if (!["start","append","cancel","resume","result"].includes(c.operation) ||
+      ![c.from.kind,c.to.kind].every(k => ["assistant","subtask","project"].includes(k)) ||
+      !["steer","queue","log_only"].includes(c.delivery) || !Number.isSafeInteger(c.revision) || c.revision<0)
+      throw new Error("无效的会话操作、端点或目标版本。");
+    if (c.from.kind===c.to.kind && c.from.id===c.to.id) throw new Error("不允许向同一端点回环。");
+    validateContent(c.body);
+    const adapter=this.adapters.get(c.assistantId);
+    if (this.disposed || !adapter?.authorize(c)) throw new Error("无权访问会话端点或当前目标版本。");
+    const record=this.store.reserveEndpoint(c,`smsg_${randomUUID()}`,this.now(),()=>adapter.validateFresh?.(structuredClone(c)));
+    // A retried call reads its own durable receipt. Only an explicit read-only reconcile
+    // may resolve an unknown; a fresh physical sender/turn never generates another effect.
+    return record.fresh ? this.pumpEndpoint(record) : record.receipt;
+  }
+
+  private acknowledgeEndpoint(record: EndpointRecord, next: Omit<SessionEndpointReceipt,"busMessageId">,
+    options: {attempt?:boolean; nextTurn?:boolean; hold?:boolean; afterMs?:number; countsForWake?:boolean} = {}) {
+    const change=this.store.advanceEndpoint(record,{...next,busMessageId:record.receipt.busMessageId},this.now(),options);
+    const adapter=this.adapters.get(record.command.assistantId);
+    if (change.applied && !options.attempt && adapter?.onReceipt && adapter.authorize(record.command)) {
+      try { adapter.onReceipt(structuredClone(record.command),structuredClone(change.receipt)); }
+      catch { console.warn("[session-message-bus] endpoint receipt projection unavailable"); }
+    }
+    return change;
+  }
+
+  private finishEndpoint(record: EndpointRecord, ack: SessionEndpointAck): SessionEndpointReceipt {
+    const previous=record.receipt;
+    if (!ack || !["accepted","consumed","not_delivered","unknown","stopped"].includes(ack.state) ||
+      (ack.state==="stopped" && record.command.operation!=="cancel")) throw new Error("无效的原生回执。");
+    if ((previous.nativeId && ack.nativeId && previous.nativeId!==ack.nativeId) ||
+        (previous.turnId && ack.turnId && previous.turnId!==ack.turnId)) throw new Error("原生回执标识不符，须核对。");
+    if(previous.state==="consumed" || previous.state==="stopped" || previous.state==="not_delivered"){
+      if(["consumed","stopped","not_delivered"].includes(ack.state) && ack.state!==previous.state)throw new Error("原生终态回执冲突，须核对。");
+      return previous;
+    }
+    if (!["unknown","accepted"].includes(previous.state)) throw new Error("动作尚未进入原生投递。");
+    // A provider can accept a queue and later report a lost consumption receipt.
+    // Record that fact explicitly; neither state is a license to resubmit.
+    const merged={...previous,...ack};
+    if(!ack.detail && (ack.state==="accepted"||ack.state==="stopped"||ack.state==="consumed"))delete merged.detail;
+    if(!ack.detail && ack.state==="unknown")merged.detail="原生消费状态待核对，不自动重投。";
+    // Persist a derived business obligation before a verified consumed receipt
+    // becomes terminal. The hook is synchronous/idempotent, not native dispatch.
+    const adapter=this.adapters.get(record.command.assistantId);
+    if(ack.state==="consumed"&&adapter?.prepareReceipt&&adapter.authorize(record.command))
+      adapter.prepareReceipt(structuredClone(record.command),{...structuredClone(merged),busMessageId:previous.busMessageId});
+    if (ack.state==="not_delivered") {
+      // Known non-delivery, including a steer race: preserve the same message and its text
+      // for a later native turn; unknown dispatch must never fall through to this branch.
+      const hold=record.attempts>=3;
+      return this.acknowledgeEndpoint(record,{...merged,state:hold?"deferred":"queued",detail:ack.detail ?? "原生端点未收件，保留待投递。"},
+        {nextTurn:true,hold,afterMs:this.now()+Math.min(30_000,1000*record.attempts)}).receipt;
+    }
+    return this.acknowledgeEndpoint(record,merged,{afterMs:this.now()+2000}).receipt;
+  }
+
+  /** Host-only reconciliation: exact trusted endpoint id, no delivery or wake. */
+  readEndpointReceipt(owner:string,id:string):SessionEndpointReceipt|undefined {
+    const record=this.store.getEndpoint(owner,id);
+    const adapter=this.adapters.get(owner);
+    return record&&adapter?.authorize(record.command)?structuredClone(record.receipt):undefined;
+  }
+
+  /** Host-only exact result lookup for a current WorkItem. No queue or wake is
+   * created: this reads the original authorized logical action and receipt. */
+  readEndpointResult(owner:string,scopeId:string,subjectId:string,sourceKey:string,actionKey:string):
+    {command:SessionEndpointCommand;receipt:SessionEndpointReceipt}|undefined {
+    const record=this.store.getEndpointBySource(owner,scopeId,sourceKey,actionKey);
+    if(!record||record.command.subjectId!==subjectId||record.command.operation!=="result"||
+      !this.adapters.get(owner)?.authorize(record.command))return;
+    return {command:structuredClone(record.command),receipt:structuredClone(record.receipt)};
+  }
+
+  /** Asynchronous, actual native acknowledgement. Not an MCP/IPC method. */
+  recordEndpointReceipt(owner: string, id: string, ack: SessionEndpointAck): SessionEndpointReceipt {
+    const record=this.store.getEndpoint(owner,id);
+    if (!record || !this.adapters.has(owner)) throw new Error("找不到该助理的原生投递。");
+    return this.finishEndpoint(record,ack);
+  }
+
+  /** Explicit owner resume after a log-only instruction or retry budget holds a result. */
+  async continueEndpoint(owner: string, id: string): Promise<SessionEndpointReceipt> {
+    const record=this.store.getEndpoint(owner,id);
+    if (!record || !this.adapters.get(owner)?.authorize(record.command)) throw new Error("端点权限已失效。");
+    if (!record.held || record.receipt.state!=="deferred") return record.receipt;
+    const next=this.acknowledgeEndpoint(record,{state:"queued"},{hold:false,nextTurn:true});
+    return this.pumpEndpoint(next);
+  }
+
+  private pumpEndpoint(input: EndpointRecord, allowReconcile=false): Promise<SessionEndpointReceipt> {
+    if (input.command.operation==="cancel") return this.pumpEndpointLocked(input,allowReconcile);
+    return this.withTargetLock(sessionEndpointControlId(input.command,input.command.to),()=>this.pumpEndpointLocked(input,allowReconcile));
+  }
+
+  private async pumpEndpointLocked(input: EndpointRecord, allowReconcile=false): Promise<SessionEndpointReceipt> {
+    const id=input.receipt.busMessageId, owner=input.command.assistantId;
+    // Never queue a new control behind an in-flight long model call. Claims serialize
+    // the individual operation only, and the native adapter returns once accepted.
+    if (this.endpointBusy.has(id)) return (this.store.getEndpoint(owner,id) ?? input).receipt;
+    this.endpointBusy.add(id);
+    try {
+      const record=this.store.getEndpoint(owner,id)!;
+      const {command:c,receipt:r}=record;
+      const adapter=this.adapters.get(owner);
+      if (!adapter || this.disposed || record.held) return r;
+      if (!adapter.authorize(c)) {
+        this.store.delayEndpointInspection(record,this.now()+10000);
+        if (["queued","deferred"].includes(r.state)) return this.acknowledgeEndpoint(record,{state:"not_delivered",detail:"权限、代次或目标版本已变更；未再投递。"}).receipt;
+        return r;
+      }
+      if (r.state==="accepted" || r.state==="unknown") {
+        if (allowReconcile && adapter.reconcile) {
+          const evidence=await adapter.reconcile(structuredClone(c),{busMessageId:id,receipt:structuredClone(r)});
+          if (evidence) return this.finishEndpoint(record,evidence);
+        }
+        this.store.delayEndpointInspection(record,this.now()+5000);
+        return r;
+      }
+      if (r.state!=="queued" && r.state!=="deferred") return r;
+      const now=this.now();
+      const to=sessionEndpointControlId(c,c.to), from=sessionEndpointControlId(c,c.from);
+      const hold=(detail:string,held=false,afterMs=now+2000) => {
+        if (r.state==="deferred" && r.detail===detail && record.held===held) {this.store.delayEndpointInspection(record,afterMs);return r;}
+        return this.acknowledgeEndpoint(record,{state:"deferred",detail},{hold:held,afterMs}).receipt;
+      };
+      if (c.delivery==="log_only" && !record.nextTurn) return hold("仅记录，待原负责人恢复。",true);
+      // A user-initiated stop is a control, not an inter-agent wake. Mute must never
+      // turn a real requested stop into an unreported continuing worker.
+      if (c.operation!=="cancel") {
+        if (this.isGlobalPaused(now) || this.store.getControl(to,now).muted) return hold("通知暂缓：会话通讯已暂停。");
+        const pair=this.store.getPairControl(from,to,now);
+        if (pair.circuitOpen) return hold("通知暂缓：会话对熔断。",false,pair.circuitOpenUntilMs ?? now+2000);
+        const since=Math.max(now-this.circuitWindowMs,pair.windowStartedAtMs ?? 0);
+        const n=this.store.countPairExchangesSince(from,to,since);
+        if (n>=this.circuitMaxExchanges) {
+          this.store.openPairCircuit({threadA:from,threadB:to,untilMs:now+this.circuitCooldownMs,
+            reason:"端点双向唤醒超过保护限额。",recentExchangeCount:n,windowStartedAtMs:since,nowMs:now});
+          return hold("通知暂缓：会话对熔断。",false,now+this.circuitCooldownMs);
+        }
+        if (this.store.countTargetMessagesSince(to,now-this.throttleWindowMs)>=this.throttleSoftLimit) {
+          this.store.setThrottledUntil(to,now+this.throttleCoalesceMs,now);
+          return hold("通知暂缓：目标会话限流。",false,now+this.throttleCoalesceMs);
+        }
+      }
+      let live: ReturnType<SessionEndpointAdapter["probe"]>;
+      try { live=adapter.probe(c); } catch {return hold("无法确认原生端点状态，未投递。");}
+      const control=c.operation==="cancel";
+      const canSteer=!record.nextTurn && c.delivery!=="queue" && live.canSteer && c.operation!=="start" && c.operation!=="resume";
+      if (!control && (live.awaitingUser || (live.busy && !canSteer))) {
+        const detail=live.awaitingUser?"原端点等待用户，已保留下一轮。":"原端点不接受本轮插话，已保留下一轮。";
+        if (r.state==="queued"&&r.detail===detail) {this.store.delayEndpointInspection(record,now+1000);return r;}
+        return this.acknowledgeEndpoint(record,{state:"queued",detail},{nextTurn:true,afterMs:now+1000}).receipt;
+      }
+      const mode:SessionEndpointAttempt["mode"]=control?"control":live.busy?"steer":"next_turn";
+      if (this.adapters.get(owner)!==adapter || !adapter.authorize(c)) return hold("端点绑定已变更。");
+      const claimed=this.acknowledgeEndpoint(record,{state:"unknown",detail:"原生投递待核对。"},{attempt:true,countsForWake:true,afterMs:now+2000});
+      if (!claimed.applied) return claimed.receipt;
+      let ack: SessionEndpointAck;
+      try { ack=await adapter.deliver(structuredClone(c),{busMessageId:id,mode,previousReceipt:structuredClone(r)}); }
+      catch {ack={state:"unknown",detail:"未收到原生回执，须核对；未自动重投。"};}
+      return this.finishEndpoint(claimed,ack);
+    } finally {this.endpointBusy.delete(id);}
+  }
+
+  async drainEndpoints(owner: string): Promise<void> {
+    const adapter=this.adapters.get(owner);
+    if (!adapter || this.disposed) return;
+    const ready=this.store.readyEndpointIds(owner,this.now(),!!adapter.reconcile);
+    await Promise.all(ready.map(id=>this.pumpEndpoint(this.store.getEndpoint(owner,id)!,true)));
+  }
+
+
   listMessages(
     currentThreadId: string,
     args: Omit<ListSessionMessagesQuery, "threadId"> = {},
@@ -1421,20 +1700,24 @@ export class SessionMessageBus {
   setMuted(threadId: string, muted: boolean): SessionMessageControlState {
     const control = this.store.setMuted(threadId, muted, this.now());
     this.emitControl(threadId, control);
+    if(!muted) for (const owner of this.adapters.keys()) this.store.resumeEndpointWakes(owner,threadId);
     return control;
   }
 
   setGlobalPaused(paused: boolean): SessionMessageControlState {
     const control = this.store.setGlobalPaused(paused, this.now());
     this.emitControl(GLOBAL_SESSION_MESSAGE_CONTROL_ID, control);
+    if(!paused) for (const owner of this.adapters.keys()) this.store.resumeEndpointWakes(owner);
     return control;
   }
 
   resetCircuit(threadId: string): SessionMessageControlState {
     const { control, affectedPeers } = this.store.resetCircuit(threadId, this.now());
     this.emitControl(threadId, control);
-    for (const peer of affectedPeers) {
-      this.emitControl(peer.conversationId, peer);
+    for (const peer of affectedPeers) this.emitControl(peer.conversationId, peer);
+    for (const owner of this.adapters.keys()) {
+      this.store.resumeEndpointWakes(owner,threadId);
+      for(const peer of affectedPeers)this.store.resumeEndpointWakes(owner,peer.conversationId);
     }
     return control;
   }
@@ -1452,6 +1735,9 @@ export class SessionMessageBus {
         nowMs,
       );
     }
+    for (const timer of this.endpointTimers.values()) this.clearTimeoutFn(timer);
+    this.endpointTimers.clear();
+    this.adapters.clear();
     this.pendingBatches.clear();
     this.listeners.clear();
   }

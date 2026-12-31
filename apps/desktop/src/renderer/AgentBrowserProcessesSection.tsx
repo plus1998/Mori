@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Cpu, Loader2, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -70,7 +72,7 @@ export function AgentBrowserProcessesSection({
       </h3>
       {error ? (
         <p className="running-resources-error" role="alert">
-          {t("app.running.loadFailed", { detail: error })}
+          {t("app.running.loadFailed", { detail: formatUserFacingError(error, { translate: t }) })}
         </p>
       ) : null}
       {loading ? <p className="running-resources-empty">{t("app.running.loading")}</p> : null}
@@ -100,7 +102,7 @@ export function AgentBrowserProcessesSection({
                     PID {resource.pid} · {t(`app.running.agentProcess.${resource.state}`)}
                   </span>
                 </span>
-                {resource.error ? <span className="running-resources-error">{resource.error}</span> : null}
+                {resource.error ? <span className="running-resources-error"><UserFacingErrorText error={resource.error} /></span> : null}
               </div>
               <button
                 type="button"

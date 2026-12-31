@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Copy, Pencil, Plus, Trash2 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -135,7 +136,7 @@ export function AgentCompositionResourcesSection({
 
   return (
     <div className="composition-resources-panel">
-      {error && <p className="settings-form-error mcp-list-error">{error}</p>}
+      {error && <p className="settings-form-error mcp-list-error"><UserFacingErrorText error={error} /></p>}
 
         <section className="mcp-list-section composition-resources-block">
           <div className="mcp-list-toolbar">

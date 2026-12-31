@@ -1,3 +1,5 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
+import {i18n} from "./i18n";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   AlertTriangle,
@@ -36,7 +38,7 @@ import { Switch } from "./components/Switch";
 const FEISHU_CHANNEL_ID = "feishu:default";
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -52,7 +54,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 /** Imperative handle so the shared settings save bar can drive this tab's form. */
 export interface FeishuSettingsHandle {
-  save: () => Promise<void>;
+  save: () => Promise<boolean>;
   discard: () => void;
 }
 
@@ -197,10 +199,12 @@ export const MoriOperatorFeishuSettings = forwardRef<
       }, assistantId);
       setAppSecret("");
       markDirty(false);
-      setNotice("飞书配置已保存。");
+      setNotice(moriOperatorUiText("飞书配置已保存。"));
       await loadSnapshot(true);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -297,7 +301,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
         channelId,
         enabled: nextEnabled,
       }, assistantId);
-      setNotice(nextEnabled ? "飞书通道已启动。" : "飞书通道已停用。");
+      setNotice(nextEnabled ? moriOperatorUiText("飞书通道已启动。") : moriOperatorUiText("飞书通道已停用。"));
       await loadSnapshot(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -325,11 +329,11 @@ export const MoriOperatorFeishuSettings = forwardRef<
     >
       <SettingsSection
         className="mori-settings-section"
-        title={isPersonal ? "个人飞书私聊" : "工作伙伴飞书应用"}
+        title={isPersonal ? moriOperatorUiText("个人飞书私聊") : moriOperatorUiText("工作伙伴飞书应用")}
         description={
           isPersonal
-            ? "绑定你的个人飞书应用后，可在飞书里直接私聊个人助理。仅回复你本人发来的私聊消息，不接收群聊和他人消息（请使用与工作伙伴不同的飞书应用）。"
-            : "通过飞书长连接收发消息，无需公网地址。每个工作伙伴需绑定各自独立的飞书应用，可拉入同一个飞书群协作。"
+            ? moriOperatorUiText("绑定你的个人飞书应用后，可在飞书里直接私聊个人助理。仅回复你本人发来的私聊消息，不接收群聊和他人消息（请使用与工作伙伴不同的飞书应用）。")
+            : moriOperatorUiText("通过飞书长连接收发消息，无需公网地址。每个工作伙伴需绑定各自独立的飞书应用，可拉入同一个飞书群协作。")
         }
       >
         {snapshot && !snapshot.secretStorageAvailable ? (
@@ -358,11 +362,11 @@ export const MoriOperatorFeishuSettings = forwardRef<
               <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                 <span className={`mori-status-pill ${status === "connected" ? "is-ready" : ""}`}>
                   {status === "connected" ? <Wifi size={12} /> : <WifiOff size={12} />}
-                  <span style={{ marginLeft: 4 }}>{STATUS_LABELS[status] ?? status}</span>
+                  <span style={{ marginLeft: 4 }}>{moriOperatorUiText(STATUS_LABELS[status] ?? status)}</span>
                 </span>
                 {feishuChannel?.lastConnectedAt ? (
                   <small className="mori-muted">
-                    {moriOperatorUiText("最近连接：")}{new Date(feishuChannel.lastConnectedAt).toLocaleString("zh-CN")}
+                    {moriOperatorUiText("最近连接：")}{new Date(feishuChannel.lastConnectedAt).toLocaleString(i18n.language)}
                   </small>
                 ) : null}
               </span>
@@ -398,7 +402,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
                 type="password"
                 autoComplete="off"
                 value={appSecret}
-                placeholder={hasSavedSecret ? "已加密保存，留空保持不变" : "请输入 App Secret"}
+                placeholder={hasSavedSecret ? moriOperatorUiText("已加密保存，留空保持不变") : moriOperatorUiText("请输入 App Secret")}
                 onChange={(event) => {
                   resetChatList();
                   setAppSecret(event.target.value);
@@ -432,7 +436,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
               description={
                 snapshot?.activePipelineReady
                   ? undefined
-                  : "自动回复功能尚未就绪，当前仅记录消息。"
+                  : moriOperatorUiText("自动回复功能尚未就绪，当前仅记录消息。")
               }
               control={(controlProps) => (
                 <SettingsSelect
@@ -458,7 +462,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
         </p>
         {isPersonal ? (
           <p className="mori-muted" style={{ margin: 0 }}>
-            {moriOperatorUiText("隐私说明：个人飞书仅响应你本人发来的私聊消息，所有群聊与陌生人私聊都会自动忽略。开启连接后，请在「成员与权限」中将你的飞书账号设为本人。")}
+            {moriOperatorUiText("隐私说明：个人飞书仅响应你本人发来的私聊消息，所有群聊与陌生人私聊都会自动忽略。开启连接后，请在「成员权限」中将你的飞书账号设为本人。")}
           </p>
         ) : null}
       </SettingsSection>
@@ -534,7 +538,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
                 onClick={() => void handleLoadChats()}
               >
                 {loadingChats ? <LoaderCircle size={14} className="spinning" /> : <RefreshCw size={14} />}
-                <span>{loadingChats ? "拉取中…" : "加载群列表"}</span>
+                <span>{loadingChats ? moriOperatorUiText("拉取中…") : moriOperatorUiText("加载群列表")}</span>
               </SettingsButton>
             </div>
 
@@ -563,15 +567,15 @@ export const MoriOperatorFeishuSettings = forwardRef<
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleAllowedChat(chat.chatId, chat.name)}
-                          aria-label={`白名单群 ${chat.name || chat.chatId}`}
+                          aria-label={moriOperatorUiText("白名单群 {{v0}}", {v0: chat.name || chat.chatId})}
                         />
-                        <span className="mori-feishu-chat-name">{chat.name || "未命名群"}</span>
+                        <span className="mori-feishu-chat-name">{chat.name || moriOperatorUiText("未命名群")}</span>
                         <span
                           className={["mori-feishu-chat-tag", chat.isExternal ? "is-external" : ""]
                             .filter(Boolean)
                             .join(" ")}
                         >
-                          {chat.isExternal ? "外部群" : "内部群"}
+                          {chat.isExternal ? moriOperatorUiText("外部群") : moriOperatorUiText("内部群")}
                         </span>
                         {chat.memberCount !== undefined ? (
                           <span className="mori-feishu-chat-count">{chat.memberCount} {moriOperatorUiText("人")}</span>
@@ -599,7 +603,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
                       <button
                         type="button"
                         onClick={() => toggleAllowedChat(chatId)}
-                        aria-label={`移除白名单群 ${label}`}
+                        aria-label={moriOperatorUiText("移除白名单群 {{v0}}", {v0: label})}
                       >
                         ×
                       </button>
@@ -648,7 +652,7 @@ export const MoriOperatorFeishuSettings = forwardRef<
           onClick={() => void handleTestConnection()}
         >
           {testing ? <LoaderCircle size={14} className="spinning" /> : <ShieldCheck size={14} />}
-          <span>{testing ? "正在测试…" : "测试连接"}</span>
+          <span>{testing ? moriOperatorUiText("正在测试…") : moriOperatorUiText("测试连接")}</span>
         </SettingsButton>
         {testResult?.ok ? (
           <span
@@ -657,8 +661,8 @@ export const MoriOperatorFeishuSettings = forwardRef<
           >
             <CheckCircle2 size={15} />
             <span>
-              {testResult.detail ?? "连接成功"}
-              {testResult.botName ? ` · 机器人：${testResult.botName}` : ""}
+              {testResult.detail ?? moriOperatorUiText("连接成功")}
+              {testResult.botName ? " " + moriOperatorUiText("· 机器人：{{v0}}", {v0: testResult.botName}) : ""}
               {testResult.botOpenId ? `（${testResult.botOpenId}）` : ""}
             </span>
           </span>
@@ -667,12 +671,12 @@ export const MoriOperatorFeishuSettings = forwardRef<
 
       {feishuChannel?.lastError ? (
         <p role="alert" className="mori-error">
-          {moriOperatorUiText("连接失败原因：")}{feishuChannel.lastError}
+          {moriOperatorUiText("连接失败原因：")}<UserFacingErrorText error={feishuChannel.lastError} />
         </p>
       ) : null}
       {error ? (
         <p role="alert" className="mori-error">
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
       {notice ? (

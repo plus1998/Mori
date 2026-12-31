@@ -91,6 +91,7 @@ function makeFeishuChannel(
       sharedChatMembers: true,
       richAttachments: true,
       recallMessage: true,
+      urgentMessage: true,
     },
     status: "connected",
     updatedAt: "2026-01-01T00:00:00.000Z",
@@ -154,7 +155,7 @@ function makeOperatorSnapshot(overrides?: Partial<OperatorSnapshot>): OperatorSn
           ...DEFAULT_OPERATOR_POLICY_BUNDLE,
           triageModel: {
             providerId: "prov-1",
-            modelId: "gpt-5-mini",
+            modelId: "jev",
             candidateModelId: "cand-1",
           },
         },
@@ -175,11 +176,11 @@ function makeOperatorSnapshot(overrides?: Partial<OperatorSnapshot>): OperatorSn
     triageModelOptions: [
       {
         providerId: "prov-1",
-        providerName: "OpenRouter",
-        modelId: "gpt-5-mini",
-        displayName: "GPT-5 Mini",
+        providerName: "SystemOne",
+        modelId: "jev",
+        displayName: "Jev",
         candidateModelId: "cand-1",
-        backend: "llm",
+        backend: "system_one",
       },
     ],
     externalChatModel: { modelId: "chat-model" },
@@ -444,7 +445,7 @@ describe("evaluatePersonalSetupReadiness", () => {
     expect(readiness.checks.find((c) => c.id === "wechat_channel")?.status).toBe("done");
   });
 
-  test("personal triage mode blocks when triage model is missing", () => {
+  test("legacy routing preference does not block an authorized request without a classifier", () => {
     const asst = makeAssistantSnapshot({
       wechat: { status: "connected" },
       settings: {
@@ -468,9 +469,9 @@ describe("evaluatePersonalSetupReadiness", () => {
     });
 
     const readiness = evaluatePersonalSetupReadiness(asst, op);
-    expect(readiness.hasBlockingIssues).toBe(true);
-    expect(readiness.firstIncompleteStepId).toBe("identity_model");
-    expect(readiness.blockingItems.map((i) => i.id)).toContain("personal_routing_triage");
+    expect(readiness.hasBlockingIssues).toBe(false);
+    expect(readiness.blockingItems.map((i) => i.id)).not.toContain("personal_classifier");
+    expect(readiness.checks.find(c => c.id === "personal_classifier")?.severity).toBe("optional");
   });
 
   test("personal Feishu warns honestly when connected without owner binding", () => {

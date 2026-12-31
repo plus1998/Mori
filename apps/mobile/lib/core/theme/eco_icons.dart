@@ -119,6 +119,7 @@ abstract final class EcoIcons {
 
   // ── 用量 / 状态 ───────────────────────────────────────
   static const IconData contextMemory = LucideIcons.cpu;
+  static const IconData quotaPool = LucideIcons.gauge;
   static const IconData error = LucideIcons.alertCircle;
   static const IconData blocked = LucideIcons.ban;
   static const IconData pending = LucideIcons.circle;

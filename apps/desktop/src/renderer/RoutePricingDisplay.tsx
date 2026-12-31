@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { formatRatePerMillion } from "@eco/runtime/models-dev-pricing";
 import type { RoutePricingRates } from "../shared/ipc";
 
@@ -7,6 +8,7 @@ interface RoutePricingDisplayProps {
 }
 
 export function RoutePricingDisplay({ rates, title }: RoutePricingDisplayProps) {
+  const { t } = useTranslation();
   const hasCache = rates.cacheReadPerM !== undefined || rates.cacheWritePerM !== undefined;
 
   return (
@@ -30,7 +32,7 @@ export function RoutePricingDisplay({ rates, title }: RoutePricingDisplayProps) 
           {rates.cacheReadPerM !== undefined ? (
             <span className="models-route-pricing-chip models-route-pricing-chip-cache">
               <span className="models-route-pricing-key" aria-hidden>
-                ⊙读
+                {t("desktopGlobal.pricing.cacheReadShort")}
               </span>
               <span className="models-route-pricing-val">{formatRatePerMillion(rates.cacheReadPerM)}/M</span>
             </span>
@@ -38,7 +40,7 @@ export function RoutePricingDisplay({ rates, title }: RoutePricingDisplayProps) 
           {rates.cacheWritePerM !== undefined ? (
             <span className="models-route-pricing-chip models-route-pricing-chip-cache">
               <span className="models-route-pricing-key" aria-hidden>
-                ⊙写
+                {t("desktopGlobal.pricing.cacheWriteShort")}
               </span>
               <span className="models-route-pricing-val">{formatRatePerMillion(rates.cacheWritePerM)}/M</span>
             </span>

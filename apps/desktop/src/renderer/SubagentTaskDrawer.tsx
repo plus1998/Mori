@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { VideoGenerationToolPanel } from "./VideoGenerationToolPanel";
 import { readSubagentModelBadge } from "./subagent-observed-model";
 import { ImageGenerationArtifactDetail } from "./ImageGenerationArtifactDetail";
@@ -657,6 +658,28 @@ function PlanDetailPanel({ plan }: { plan: ThreadPendingPlan }) {
   );
 }
 
+const IMAGE_DISPLAY_AUTO_FOCUS_GUARD_SELECTOR =
+  'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="dialog"], [role="alertdialog"], [role="menu"]';
+
+export function shouldAutoFocusImageDisplayDetail({
+  canNavigate,
+  surfaceActive,
+  lightboxOpen,
+  detail,
+  activeElement,
+}: {
+  canNavigate: boolean;
+  surfaceActive: boolean;
+  lightboxOpen: boolean;
+  detail: HTMLElement | null;
+  activeElement: Element | null;
+}): boolean {
+  if (!canNavigate || !surfaceActive || lightboxOpen || !detail) return false;
+  if (activeElement && detail.contains(activeElement)) return false;
+  if (activeElement?.closest(IMAGE_DISPLAY_AUTO_FOCUS_GUARD_SELECTOR)) return false;
+  return true;
+}
+
 function isImageDisplayLightboxItem(artifact: ImageDisplayArtifact): boolean {
   return !artifact.mimeType.startsWith("video/") && !artifact.mimeType.startsWith("audio/");
 }
@@ -666,11 +689,15 @@ export function ImageDisplayArtifactDetail({
   artifacts = [artifact],
   onNavigate,
   onDelete,
+  surfaceActive = true,
+  focusRequestId,
 }: {
   artifact: ImageDisplayArtifact;
   artifacts?: readonly ImageDisplayArtifact[];
   onNavigate?: (toArtifactId: string) => void;
   onDelete?: (artifactId: string) => Promise<void>;
+  surfaceActive?: boolean;
+  focusRequestId?: number;
 }) {
   const { t } = useTranslation();
   const detailRef = useRef<HTMLElement>(null);
@@ -706,6 +733,30 @@ export function ImageDisplayArtifactDetail({
   useEffect(() => {
     if (!isLightboxable) setLightboxOpen(false);
   }, [isLightboxable]);
+
+  const focusKey = `${artifact.id}:${focusRequestId ?? 0}`;
+  const lastFocusedKeyRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!canNavigate || !surfaceActive || lightboxOpen) {
+      lastFocusedKeyRef.current = undefined;
+      return;
+    }
+    if (lastFocusedKeyRef.current === focusKey) return;
+    lastFocusedKeyRef.current = focusKey;
+    const detail = detailRef.current;
+    if (
+      !shouldAutoFocusImageDisplayDetail({
+        canNavigate,
+        surfaceActive,
+        lightboxOpen,
+        detail,
+        activeElement: typeof document === "undefined" ? null : document.activeElement,
+      })
+    ) {
+      return;
+    }
+    detail?.focus({ preventScroll: true });
+  }, [canNavigate, surfaceActive, lightboxOpen, focusKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -837,7 +888,7 @@ export function ImageDisplayArtifactDetail({
         </span>
         {onDelete ? <ImageDisplayDeleteButton artifactId={artifact.id} title={title} onDelete={onDelete} /> : null}
       </header>
-      {loadError ? <p className="image-artifact-error" role="alert">{loadError}</p> : null}
+      {loadError ? <p className="image-artifact-error" role="alert"><UserFacingErrorText error={loadError} /></p> : null}
       {!src && !loadError ? (
         <div className="media-workspace-state" role="status">
           <LoaderCircle size={24} className="media-workspace-spinner" />
@@ -977,6 +1028,7 @@ export function SubagentTaskDrawer({
   imageArtifactFocusNonce,
   onSelectImageDisplayArtifact,
   onNavigateImageDisplayArtifact,
+  imageDisplayArtifactFocusNonce,
   sshBookmarks = [],
   onSelectSshBookmarks,
   onSelectStartupScripts,
@@ -1061,6 +1113,7 @@ export function SubagentTaskDrawer({
   imageArtifactFocusNonce?: number;
   onSelectImageDisplayArtifact: (artifactId: string) => void;
   onNavigateImageDisplayArtifact?: (fromArtifactId: string, toArtifactId: string) => void;
+  imageDisplayArtifactFocusNonce?: number;
   sshBookmarks?: readonly SshBookmarkView[];
   onSelectSshBookmarks: () => void;
   onSelectStartupScripts: () => void;
@@ -1850,6 +1903,10 @@ export function SubagentTaskDrawer({
             <ImageDisplayArtifactDetail
               artifact={activeImageDisplayArtifact}
               artifacts={imageDisplayArtifacts}
+              surfaceActive={surfaceActive}
+              {...(imageDisplayArtifactFocusNonce !== undefined
+                ? { focusRequestId: imageDisplayArtifactFocusNonce }
+                : {})}
               {...(onNavigateImageDisplayArtifact
                 ? {
                     onNavigate: (toArtifactId: string) =>

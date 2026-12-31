@@ -32,18 +32,11 @@
   display: none;
 }
 
-.mori-panel.has-collapsed-assistant-dock .activity-messages {
-  padding-top: 92px;
-}
-
-.mori-panel.has-collapsed-assistant-dock .feishu-rooms.is-chat-only > section > header {
-  padding-top: 84px;
-}
-
-.mori-panel.has-collapsed-assistant-dock .mori-approval-detail-view,
-.mori-panel.has-collapsed-assistant-dock .mori-approval-detail-empty,
-.mori-panel.has-collapsed-assistant-dock .mori-work-home {
-  padding-top: 88px;
+/* Reserve the floating dock outside the scroll viewport. Feed padding is overridden
+ * by the shared conversation stylesheet and scrolls away; it cannot protect the
+ * welcome portrait (or messages) from passing behind the dock and its name pill. */
+.mori-panel.has-collapsed-assistant-dock .activity-messages-shell {
+  margin-top: 96px;
 }
 
 .mori-panel.has-collapsed-assistant-dock .mori-panel-header {
@@ -157,6 +150,22 @@
   white-space: nowrap;
 }
 
+.mori-add-assistant-placeholder {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 50%;
+  color: var(--text-muted);
+  background: var(--bg-main);
+}
+.mori-dock-add:hover .mori-add-assistant-placeholder,
+.mori-header-switcher-add:hover .mori-add-assistant-placeholder {
+  color: var(--text-primary);
+  border-color: var(--text-muted);
+}
+.mori-header-switcher-add .mori-add-assistant-placeholder { width: 26px; height: 26px; }
 .mori-header-switcher {
   display: inline-flex;
   align-items: center;
@@ -214,10 +223,21 @@
 .mori-codex-sidebar {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   gap: 14px;
   padding: 6px 10px 10px;
   min-height: 0;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-primary);
+}
+
+.mori-sidebar-header {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
+  gap: 14px;
 }
 
 .mori-sidebar-hero {
@@ -334,25 +354,23 @@
   background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 
-.mori-sidebar-tab-badge {
-  min-width: 15px;
-  height: 15px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: #26cfa0;
-  color: #ffffff;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 15px;
-  text-align: center;
-}
-
 .mori-sidebar-body {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
   gap: 16px;
-  padding: 2px 0 0;
+  padding: 2px 0 2px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--workspace-panel-scrollbar-thumb) transparent;
 }
+.mori-sidebar-body > * { flex: 0 0 auto; min-width: 0; }
+.mori-sidebar-body:focus-visible { outline: 1px solid var(--border-subtle); outline-offset: -1px; }
+
 
 .mori-sidebar-activity,
 .mori-sidebar-chat {
@@ -469,14 +487,6 @@
   background: color-mix(in srgb, var(--text-primary) 5%, transparent);
 }
 
-.mori-sidebar-link.is-primary {
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
-}
-
-.mori-sidebar-link.is-primary:hover {
-  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
-}
-
 .mori-sidebar-session-item.is-active {
   background: color-mix(in srgb, var(--text-primary) 7%, transparent);
   font-weight: 600;
@@ -490,26 +500,6 @@
   white-space: nowrap;
 }
 
-.mori-sidebar-search {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 10px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--text-primary) 4.5%, transparent);
-  color: var(--text-muted);
-}
-
-.mori-sidebar-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: 12.5px;
-  outline: none;
-}
-
 .mori-sidebar-empty {
   margin: 0;
   padding: 8px 6px;
@@ -518,422 +508,83 @@
   color: var(--text-muted);
 }
 
-/* Unified Approvals sidebar list + left focused detail view */
-.mori-approvals-sidebar {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
+/* Activity home is a compact, navigable list. The same sidebar owns the
+ * detail page; the native main conversation remains mounted and unchanged. */
+.mori-topic-sidebar-home {display:flex;flex-direction:column;gap:14px;min-width:0}
+.mori-topic-sidebar-home[hidden] {display:none}
+.mori-topic-list-group {gap:2px}
+.mori-topic-list-group > .mori-sidebar-group-title {margin-bottom:5px}
+.mori-topic-sidebar-row {align-items:center;gap:9px;padding:8px 6px;min-height:48px}
+.mori-topic-status-icon {display:inline-flex;align-items:center;justify-content:center;flex:none;width:18px;height:18px;color:var(--text-muted)}
+.mori-topic-status-icon[data-stage="running"] {color:var(--accent,var(--text-primary))}
+.mori-topic-status-icon[data-stage="done"],.mori-topic-status-icon[data-stage="finished"] {color:var(--status-allow-text,#25825a)}
+.mori-topic-status-icon:is([data-stage="decision"],[data-stage="user_review"],[data-stage="blocked"],[data-stage="reconcile"],[data-stage="review_pending"]) {color:var(--text-secondary)}
+.mori-topic-status-spinner {animation:mori-topic-status-spin 1.2s linear infinite}
+@keyframes mori-topic-status-spin {to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.mori-topic-status-spinner{animation:none}}
+.mori-topic-row-arrow {flex:none;color:var(--text-muted);opacity:.7}
+.mori-topic-sidebar-row:focus-visible,.mori-topic-detail-back:focus-visible,.mori-topic-timeline-row:focus-visible {outline:2px solid var(--accent,var(--text-primary));outline-offset:-2px}
+.mori-topic-detail-page {display:flex;flex-direction:column;gap:16px;min-width:0}
+.mori-codex-sidebar.is-topic-detail {gap:10px}
+.mori-topic-detail-nav {flex:none;display:flex;align-items:center;min-height:34px;padding:1px 0 5px;border-bottom:1px solid var(--border-subtle)}
+.mori-topic-detail-back {display:flex;align-items:center;gap:5px;border:0;background:none;color:var(--text-secondary);font:inherit;font-size:12px;padding:6px;border-radius:7px;cursor:pointer}
+.mori-topic-detail-back:hover {background:var(--nav-hover);color:var(--text-primary)}
+.mori-topic-detail-heading {display:flex;flex-direction:column;gap:6px;min-width:0;padding:0 5px}
+.mori-topic-detail-title {display:flex;align-items:flex-start;gap:7px}
+.mori-topic-detail-title h3 {margin:0;font-size:15px;line-height:1.45;font-weight:600;min-width:0;overflow-wrap:anywhere;color:var(--text-primary)}
+.mori-topic-detail-title .mori-topic-status-icon{margin-top:2px}
+.mori-topic-detail-status {font-size:12px;color:var(--text-muted);padding-inline-start:25px}
+.mori-sidebar-topic-summary {margin:4px 0 0;font-size:12px;line-height:1.55;color:var(--text-secondary);white-space:pre-wrap;overflow-wrap:anywhere}
+.mori-topic-detail-warning {margin:4px 0 0;color:var(--text-secondary);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.mori-topic-timeline {list-style:none;display:flex;flex-direction:column;margin:0;padding:0;min-width:0}
+.mori-topic-timeline > li {position:relative;min-width:0}
+.mori-topic-timeline > li:not(:last-child)::before {content:"";position:absolute;top:27px;bottom:-14px;left:15px;width:1px;background:var(--border-subtle);pointer-events:none}
+.mori-topic-timeline-row {width:100%;display:flex;align-items:flex-start;gap:8px;position:relative;padding:7px 6px 9px;border:0;border-radius:8px;background:none;color:var(--text-primary);font:inherit;text-align:left;cursor:pointer;min-width:0}
+.mori-topic-timeline-row:hover {background:var(--nav-hover)}
+.mori-topic-timeline-row > .mori-topic-status-icon {margin-top:2px}
+.mori-topic-timeline-row > .mori-topic-row-arrow {margin-top:3px}
+.mori-topic-timeline-copy {display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.mori-topic-timeline-copy > strong {font-size:13px;font-weight:550;line-height:1.4;overflow-wrap:anywhere}
+.mori-topic-timeline-status {font-size:11px;color:var(--text-secondary);overflow-wrap:anywhere}
+.mori-topic-timeline-preview {font-size:12px;line-height:1.45;color:var(--text-muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.mori-topic-sidebar-state {flex:none;font-size:11px;color:var(--text-muted)}
 
-.mori-approvals-sidebar-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 4px;
-}
-
-.mori-approvals-sidebar-head strong {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-muted);
-}
-
-.mori-approvals-sidebar-head small {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.mori-approvals-filter-pill {
-  margin-left: auto;
-  border: 0;
-  border-radius: 999px;
-  padding: 3px 8px;
-  font-size: 11px;
-  font-weight: 500;
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.mori-approvals-filter-pill.is-active {
-  background: color-mix(in srgb, #26cfa0 18%, transparent);
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.mori-approvals-refresh-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.mori-approvals-refresh-btn:hover {
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
-  color: var(--text-primary);
-}
-
-.mori-approval-list-item {
+/* Customizations remain in the assistant sidebar, independent of the main conversation. */
+.mori-sidebar-tabs { flex-wrap: wrap; }
+.mori-sidebar-tab { padding-inline: 8px; }
+.mori-sidebar-customizations { display: flex; flex-direction: column; gap: 20px; }
+.mori-sidebar-customization { min-height: 36px; }
+.mori-sidebar-customization > span:first-of-type { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mori-sidebar-customization-state { flex: none; font-size: 11px; color: var(--text-muted); }
+.mori-customization-remove { display: flex; flex-direction: column; gap: 5px; align-items: center; padding: 10px 3px 4px; border-top: 1px solid var(--border-subtle); }
+.mori-customization-remove-button {
   width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 9px 10px;
-  border: 0;
-  border-radius: 10px;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--status-deny-text, #dc2626) 35%, transparent);
+  border-radius: 9px;
   background: transparent;
-  color: var(--text-primary);
-  text-align: left;
+  color: var(--status-deny-text, #dc2626);
   cursor: pointer;
-  transition: background 140ms ease;
+  font: inherit;
 }
+.mori-customization-remove-button:not(:disabled):hover { background: color-mix(in srgb, var(--status-deny-text, #dc2626) 9%, transparent); }
+.mori-customization-remove-button:disabled { opacity: .5; cursor: not-allowed; }
+.mori-customization-remove small { font-size: 11px; color: var(--text-muted); text-align: center; line-height: 1.4; }
+.mori-customization-chevron { flex: none; color: var(--text-muted); }
 
-.mori-approval-list-item:hover {
-  background: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
-}
-
-.mori-approval-list-item.is-active {
-  background: color-mix(in srgb, var(--text-primary) 5.5%, transparent);
-}
-
-.mori-approval-list-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.mori-approval-list-top strong {
-  font-size: 13px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mori-approval-list-preview {
-  font-size: 12px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mori-approval-badge {
-  flex: none;
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 999px;
-}
-
-.mori-approval-badge.is-pending {
-  color: #b45309;
-  background: rgba(245, 158, 11, 0.16);
-}
-
-.mori-approval-detail-view {
-  width: min(760px, 100%);
-  margin: 0 auto;
-  padding: 24px 28px 36px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.mori-approval-detail-empty {
-  height: 100%;
-  min-height: 280px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 32px;
-  color: var(--text-muted);
-  text-align: center;
-}
-
-.mori-approval-detail-empty strong {
-  color: var(--text-primary);
-  font-size: 15px;
-}
-
-.mori-approval-detail-empty p {
-  margin: 0;
-  max-width: 360px;
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.mori-approval-detail-notice {
-  margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: #16a34a;
-}
-
-.mori-approval-detail-card {
-  padding: 18px 20px;
-  border-radius: 14px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-main);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.mori-approval-detail-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.mori-approval-detail-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 14px;
-}
-
-.mori-approval-detail-message {
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--text-primary) 4.5%, transparent);
-  font-size: 13.5px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.mori-approval-detail-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.mori-approval-detail-form {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.mori-approval-detail-fields {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.mori-approval-detail-actions {
-  display: flex;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-/* Codex-style Identity & Avatar Modal (screenshot 3) */
-.mori-identity-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgba(15, 20, 26, 0.34);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-}
-
-.mori-identity-modal {
-  position: relative;
-  width: min(440px, 100%);
-  max-height: min(82vh, 620px);
-  overflow-y: auto;
-  padding: 24px 22px 22px;
-  border-radius: 22px;
-  background: var(--bg-main, #ffffff);
-  color: var(--text-primary);
-  border: 1px solid var(--border-subtle);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.20);
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.mori-identity-close {
-  position: absolute;
-  top: 14px;
-  right: 14px;
-  width: 30px;
-  height: 30px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.mori-identity-close:hover {
-  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
-  color: var(--text-primary);
-}
-
-.mori-identity-hero {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding-top: 4px;
-}
-
-.mori-identity-preview {
-  width: 88px;
-  height: 88px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.mori-identity-name-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  max-width: 260px;
-}
-
-.mori-identity-name-input {
-  width: 100%;
-  min-width: 96px;
-  padding: 4px 26px 4px 12px;
-  border: 1px solid transparent;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: 20px;
-  font-weight: 650;
-  text-align: center;
-  outline: none;
-  transition: background 140ms ease, border-color 140ms ease;
-}
-
-.mori-identity-name-input:hover {
-  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
-}
-
-.mori-identity-name-input:focus {
-  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
-  border-color: var(--border-subtle);
-}
-
-.mori-identity-name-icon {
-  position: absolute;
-  right: 8px;
-  color: var(--text-muted);
-  opacity: 0.55;
-  pointer-events: none;
-}
-
-.mori-identity-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.mori-identity-section-title {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-  padding-left: 2px;
-}
-
-.mori-identity-grid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
-}
-
-@media (max-width: 440px) {
-  .mori-identity-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-.mori-identity-tile {
-  position: relative;
-  aspect-ratio: 1;
-  padding: 6px;
-  border-radius: 16px;
-  border: 1.5px solid transparent;
-  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
-  color: var(--text-primary);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
-}
-
-.mori-identity-tile:hover {
-  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
-  transform: translateY(-1px);
-}
-
-.mori-identity-tile.is-selected {
-  border-color: var(--text-primary);
-  background: color-mix(in srgb, var(--text-primary) 6%, var(--bg-main));
-}
-
-.mori-identity-tile.is-import {
-  color: var(--text-muted);
-}
-
-.mori-identity-tile-label {
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  bottom: 3px;
-  font-size: 9.5px;
-  line-height: 1.1;
-  color: var(--text-muted);
-  text-align: center;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-.mori-identity-empty {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--text-muted);
-  padding: 4px 2px;
-}
-
-.mori-identity-error {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--danger, #dc2626);
-  text-align: center;
-}
+.mori-sidebar-web{display:flex;flex-direction:column;gap:18px;min-width:0}
+.mori-sidebar-web-open{width:100%;min-height:38px;gap:8px;border:1px solid var(--border-subtle);border-radius:9px;padding:9px 10px;text-align:left}
+.mori-sidebar-web-open>span{flex:1;min-width:0;overflow-wrap:anywhere;font-weight:550}
+.mori-sidebar-web-open>svg{flex:none;color:var(--text-secondary)}
+.mori-sidebar-web-open:disabled{opacity:.55;cursor:default}
+.mori-sidebar-web-count{margin-inline-start:7px;color:var(--text-muted);font-size:11px}
+.mori-sidebar-web-list{display:flex;flex-direction:column;gap:3px;list-style:none;margin:0;padding:0}
+.mori-sidebar-web-page{display:flex;align-items:center;width:100%;gap:8px;padding:8px 6px;min-width:0;background:transparent;border:0;border-radius:8px;text-align:left;color:var(--text-primary);cursor:pointer}
+.mori-sidebar-web-page:hover{background:var(--nav-hover)}
+.mori-sidebar-web-open:focus-visible,.mori-sidebar-web-page:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.mori-sidebar-web-page>svg{flex:none;color:var(--text-secondary)}
+.mori-sidebar-web-copy{display:grid;gap:3px;flex:1;min-width:0}
+.mori-sidebar-web-copy>strong{font-size:12px;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mori-sidebar-web-copy>small,.mori-sidebar-web-status{font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mori-sidebar-web-status{flex:none}

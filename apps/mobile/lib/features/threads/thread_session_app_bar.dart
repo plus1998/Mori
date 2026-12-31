@@ -163,6 +163,7 @@ PreferredSizeWidget buildThreadSessionAppBar(
   GitWorkingTreeStatus? gitStatus,
   bool showNewThreadAction = true,
   VoidCallback? onRevealImageDisplay,
+  VoidCallback? onOpenAccountQuotaPool,
 }) {
   final desktopLabel = ref.watch(selectedDesktopLabelProvider);
   final subtitle = threadSessionSubtitleLabel(
@@ -300,6 +301,7 @@ PreferredSizeWidget buildThreadSessionAppBar(
                 isRunning: isRunning,
                 gitStatus: gitStatus,
                 onRevealImageDisplay: onRevealImageDisplay,
+                onOpenAccountQuotaPool: onOpenAccountQuotaPool,
               ),
             ],
           ),

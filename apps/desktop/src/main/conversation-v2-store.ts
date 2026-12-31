@@ -4153,6 +4153,17 @@ export class ConversationV2Store {
     ).get(conversationId, excludeMessageId ?? "", source));
   }
 
+  /** Identity-only read for assistant desktop anchoring. No prompt or answer
+   * body is needed to distinguish genuine desktop entry from task wakeups. */
+  listUserMessageIdentities(conversationId: string): Array<{messageId:string;turnId:string;remote:boolean}> {
+    this.ensureInitialized();
+    const rows=this.db.prepare(`SELECT message_id,turn_id,
+      CASE WHEN json_extract(origin_json,'$.kind')='remote_message' THEN 1 ELSE 0 END AS remote
+      FROM conversation_messages_v2 WHERE conversation_id=? AND role='user' AND is_deleted=0
+      ORDER BY created_seq,message_id`).all(conversationId) as unknown as {message_id:string;turn_id:string;remote:number}[];
+    return rows.map(r=>({messageId:r.message_id,turnId:r.turn_id,remote:r.remote===1}));
+  }
+
   /** Read the durable user-message projection without consulting the legacy tables. */
   listUserMessages(conversationId: string): ConversationMessage[] {
     return this.readTransaction(() => {
@@ -4363,6 +4374,97 @@ export class ConversationV2Store {
         acpMessageIds,
       };
     });
+  }
+
+  /** The original internal command receipt owns a Mori body prompt. A prefix
+   * alone is never ownership (generic project commands may also use a Mori principal). */
+  private moriBodyAcceptance(message:ConversationMessage):{commandId:string;receipt:ReceiptRow}|undefined{
+    if(message.role!=="user" || !message.messageId.startsWith("mori-user-"))return;
+    const commandId=message.messageId.slice("mori-user-".length);
+    if(!commandId || message.turnId!=="mori-run-"+commandId)return;
+    const receipt=this.db.prepare(`SELECT request_hash,result_json,accepted_seq FROM conversation_command_receipts_v2
+      WHERE principal_id='mori-assistant' AND conversation_id=? AND client_command_id=?`).get(message.conversationId,commandId) as ReceiptRow|undefined;
+    if(receipt)return {commandId,receipt};
+  }
+
+  isMoriBodyOwnedPrompt(message:ConversationMessage):boolean{
+    const owned=this.moriBodyAcceptance(message);
+    if(!owned)return false;
+    // Even an inconsistent internal receipt is not grounds to pass the message
+    // to an unrelated project executor. The body will fail closed on proof.
+    return true;
+  }
+
+  hasVerifiedMoriBodyReceipt(message:ConversationMessage):boolean {
+    const owned=this.moriBodyAcceptance(message);
+    if(!owned)return false;
+    try {
+      const receipt=this.validateStoredSendMessageReceipt(owned.receipt,message.conversationId,owned.commandId);
+      return receipt.messageId===message.messageId&&receipt.turnId===message.turnId;
+    }catch{return false;}
+  }
+
+  /** Recovery evidence for the exact Mori body turn that owns a semantic
+   * Topic lease. A projected thread status, a local failed/cancelled run or a
+   * nearby terminal is not native completion. Never infer it from text/time. */
+  moriBodyLeaseEvidence(conversationId:string,messageId:string,runId:string):
+    {kind:"body_completed"|"pre_native_unstarted";evidenceRef:string}|undefined {
+    return this.readTransaction(()=>{
+      const m=this.getMessage(conversationId,messageId);
+      if(!m||m.isDeleted||m.turnId!==runId||!this.hasVerifiedMoriBodyReceipt(m))return;
+      const owned=this.moriBodyAcceptance(m)!;
+      const events=this.db.prepare(`SELECT seq,event_id,type,payload_json,run_id,turn_id,message_id FROM conversation_events_v2
+        WHERE conversation_id=? AND (message_id=? OR turn_id=? OR run_id=?) ORDER BY seq`)
+        .all(conversationId,messageId,runId,runId) as Array<{seq:number;event_id:string;type:string;payload_json:string;run_id:string|null;turn_id:string|null;message_id:string|null}>;
+      const accepted=events.filter(e=>e.type==="message.accepted"&&e.message_id===messageId&&e.turn_id===runId);
+      if(accepted.length!==1||accepted[0]!.seq!==owned.receipt.accepted_seq)return;
+      const runs=this.db.prepare("SELECT run_id,turn_id,status FROM conversation_runs_v2 WHERE conversation_id=? AND (run_id=? OR turn_id=?)")
+        .all(conversationId,runId,runId) as Array<{run_id:string;turn_id:string;status:string}>;
+      const terminal=events.filter(e=>["run.completed","run.failed","run.cancelled","run.interrupted"].includes(e.type)&&e.run_id===runId&&e.turn_id===runId);
+      const started=events.filter(e=>e.type==="run.started"&&e.run_id===runId&&e.turn_id===runId);
+      if(m.status==="final"&&runs.length===1&&runs[0]!.run_id===runId&&runs[0]!.turn_id===runId&&runs[0]!.status==="completed"&&
+        started.length===1&&terminal.length===1&&terminal[0]!.type==="run.completed"&&terminal[0]!.seq>started[0]!.seq){
+        try{if(JSON.parse(terminal[0]!.payload_json).status==="completed")return {kind:"body_completed",evidenceRef:terminal[0]!.event_id};}catch{}
+        return;
+      }
+      // The normal body writes run.started BEFORE any native call. A pre-start
+      // receipt has just one exact accepted event and no provider input, linked
+      // dispatch, run, history target or work event of its own.
+      if(m.status!=="queued"||m.runId||m.historyTarget||runs.length||events.length!==1||this.runForAcceptedInput(conversationId,messageId))return;
+      if(this.db.prepare(`SELECT 1 FROM conversation_provider_inputs_v2 WHERE conversation_id=? AND
+        (message_id=? OR json_extract(source_json,'$.metadata.conversationV2MessageId')=? OR json_extract(source_json,'$.runAttemptId')=?) LIMIT 1`)
+        .get(conversationId,messageId,messageId,runId))return;
+      return {kind:"pre_native_unstarted",evidenceRef:accepted[0]!.event_id};
+    });
+  }
+
+  /** Narrow append-only proof of the historic startup bug: the generic project
+   * recovery tried an assistant body prompt before its handoff service existed.
+   * That exact failure precedes all native dispatch. A normal failed attempt,
+   * provider input, changed/deleted message, or another run is not recoverable. */
+  hasMoriResultStartupFailure(message:ConversationMessage):boolean{
+    if(message.status!=="failed" || message.isDeleted || message.runId || message.historyTarget ||
+       !message.messageId.startsWith("mori-user-smsg_"))return false;
+    const owned=this.moriBodyAcceptance(message);
+    if(!owned)return false;
+    try {
+      const receipt=this.validateStoredSendMessageReceipt(owned.receipt,message.conversationId,owned.commandId);
+      if(receipt.messageId!==message.messageId||receipt.turnId!==message.turnId)return false;
+    }catch{return false;}
+    if(this.db.prepare("SELECT 1 FROM conversation_runs_v2 WHERE conversation_id=? AND (run_id=? OR turn_id=?) LIMIT 1")
+      .get(message.conversationId,message.turnId,message.turnId))return false;
+    const events=this.db.prepare(`SELECT type,source_event_key,payload_json,seq FROM conversation_events_v2
+      WHERE conversation_id=? AND (message_id=? OR turn_id=?) ORDER BY seq LIMIT 3`)
+      .all(message.conversationId,message.messageId,message.turnId) as Array<{type:string;source_event_key:string|null;payload_json:string;seq:number}>;
+    if(events.length!==2 || events[0]?.type!=="message.accepted" || events[0].seq!==owned.receipt.accepted_seq)return false;
+    const failed=events[1]!;
+    if(failed.type!=="message.finalized" || failed.seq!==message.versionSeq ||
+       failed.source_event_key!==`desktop:user:accepted-failed:${message.conversationId}:${message.messageId}`)return false;
+    try {
+      const p=JSON.parse(failed.payload_json);
+      return p.status==="failed"&&p.reason==="Cannot read properties of undefined (reading 'clearArmedHandoff')"&&
+        Object.keys(p).every(k=>k==="status"||k==="reason");
+    }catch{return false;}
   }
 
   /** Accepted user messages that have not yet been handed to a runtime. */
@@ -5199,6 +5301,41 @@ export class ConversationV2Store {
       )
       .get(id, runId) as RunRow | undefined;
     return row ? rowToRun(row) : undefined;
+  }
+
+  /**
+   * The host has selected these exact durable user messages as the inputs for
+   * this physical run attempt. This is dispatch identity, not native steer
+   * consumption. Never infer it from the latest prompt or a later callback.
+   */
+  bindNativeRunInputs(conversationId:string,runId:string,messageIds:readonly string[]):void {
+    const run=this.getRun(conversationId,runId);
+    if(!run||run.status!=="running")throw new Error("Native input binding requires the current running attempt.");
+    for(const messageId of new Set(messageIds)){
+      const message=this.getMessage(conversationId,messageId);
+      if(!message||message.isDeleted||message.role!=="user"||message.status==="cancelled"||message.status==="failed")
+        throw new Error("Native input binding requires an accepted user message.");
+      const key="runtime:dispatch-input:"+stableHash([conversationId,runId,messageId]);
+      this.appendRuntime({conversationId,eventId:key,sourceEventKey:key,type:"run.input_appended",
+        runId,turnId:run.turnId,messageId,occurredAt:run.startedAt??new Date().toISOString(),
+        payload:{reason:"native.dispatch.input",messageId}});
+    }
+  }
+
+  /** A physical run can use its own turn_id. Resolve by the explicit immutable
+   * input receipt, not by timestamp, text, adjacency, or latest thread run. Each
+   * retry/phase records its own actual dispatch. An unrelated later run cannot
+   * replace the previously bound input's identity. */
+  runForAcceptedInput(conversationId:string,messageId:string):ConversationRun|undefined {
+    const message=this.getMessage(conversationId,messageId);
+    if(!message||message.isDeleted||message.role!=="user"||message.status==="cancelled"||message.status==="failed")return;
+    const row=this.db.prepare(`SELECT e.run_id FROM conversation_events_v2 e
+      JOIN conversation_runs_v2 r ON r.conversation_id=e.conversation_id AND r.run_id=e.run_id
+      WHERE e.conversation_id=? AND e.message_id=? AND e.type='run.input_appended'
+        AND json_extract(e.payload_json,'$.reason')='native.dispatch.input'
+        AND json_extract(e.payload_json,'$.messageId')=?
+      ORDER BY e.seq DESC LIMIT 1`).get(conversationId,messageId,messageId) as {run_id:string}|undefined;
+    return row?this.getRun(conversationId,row.run_id):this.getRunForTurn(conversationId,message.turnId);
   }
 
   /**
@@ -7228,6 +7365,34 @@ export class ConversationV2Store {
            version_seq = excluded.version_seq`,
       )
       .run(turnId, conversationId, createdSeq, activeRunId ?? null, versionSeq);
+  }
+
+  /** Exact original tracker creation receipt, not a textual match or a later
+   * item lookup. The caller still has to verify this assistant's owner input. */
+  legacyPersonalReminderCreation(itemId:string,createdAt:string):{threadId:string;runId:string}|undefined {
+    const created=Date.parse(createdAt);
+    if(!Number.isFinite(created))return;
+    const rows=this.db.prepare(`SELECT conversation_id,run_id,tool_call_id FROM conversation_tool_calls_v2
+      WHERE name='mori_work_upsert' AND status='completed' AND occurred_at BETWEEN ? AND ?
+      AND json_extract(output_json,'$.saved')=1 AND json_extract(output_json,'$.item.id')=?
+      AND json_extract(output_json,'$.item.createdAt')=?
+      AND coalesce(json_extract(input_json,'$.id'),'')=''
+      AND json_extract(input_json,'$.visibilityScope')='owner_only'
+      AND json_extract(input_json,'$.followUpPolicy')='remind_owner'
+      AND json_extract(input_json,'$.notifyChannel')='wechat'
+      AND json_extract(output_json,'$.item.visibilityScope')='owner_only'
+      AND json_extract(output_json,'$.item.followUpPolicy')='remind_owner'
+      AND json_extract(output_json,'$.item.notifyChannel')='wechat'
+      AND coalesce(json_extract(output_json,'$.item.notifyTarget'),'{}')='{}'`)
+      .all(new Date(created-300000).toISOString(),new Date(created+300000).toISOString(),itemId,createdAt) as
+      {conversation_id:string;run_id:string;tool_call_id:string}[];
+    if(rows.length!==1)return;
+    const r=rows[0]!,run=this.getRun(r.conversation_id,r.run_id);
+    if(run?.status!=='completed'||!r.run_id.startsWith('mori-run-'))return;
+    const message=this.getMessage(r.conversation_id,'mori-user-'+r.run_id.slice('mori-run-'.length));
+    if(!message||message.isDeleted||message.role!=='user'||message.turnId!==r.run_id||
+      !this.hasVerifiedMoriBodyReceipt(message))return;
+    return {threadId:r.conversation_id,runId:r.run_id};
   }
 
   /** Read one tool summary for migration-time reconciliation and internal projection checks. */

@@ -1,3 +1,5 @@
+import { FIRST_RUN_CHANNELS, type FirstRunKind, type FirstRunOutcome, type FirstRunState } from "../shared/first-run";
+import type { MoriQueueControl, MoriQueueEdit, MoriQueueReorder } from "../shared/mori-queue-control";
 import type { QuotaPoolsState, QuotaPoolProvider } from "../shared/quota-pool";
 import type { MoriSubagentRole, MoriSubagentRoleInput } from "../shared/mori-subagent-roles";
 import type { ProjectSubagentSettingsRequest, ProjectSubagentSettingsUpdate, ProjectSubagentSettingsView } from "../shared/project-subagent-settings";
@@ -40,7 +42,6 @@ import type {
   OperatorBatchTraceDetail,
   OperatorBindOwnerIdentityInput,
   OperatorDeleteWorkItemInput,
-  OperatorDryRunTriageInput,
   OperatorIngestKnowledgeUrlInput,
   OperatorListChatsInput,
   OperatorListChatsResult,
@@ -52,8 +53,6 @@ import type {
   OperatorPolicyRevisionRecord,
   OperatorPolicyState,
   OperatorProjectView,
-  OperatorReplayTriageDiffInput,
-  OperatorReplayTriageDiffResult,
   OperatorResolveDraftReplyInput,
   OperatorResolveMemoryProposalInput,
   OperatorResolveRequestCardInput,
@@ -83,9 +82,8 @@ import type {
   OperatorWriteKnowledgeFeishuInput,
   OperatorWriteKnowledgeFeishuResult,
   OperatorResolveDocWriteRequestInput,
-  TriageRunRecord,
 } from "../shared/im-operator";
-import type { VideoInput, VideoSettings, VideoSettingsSnapshot } from "../shared/video-generation";
+import type { VideoInput, VideoReview, VideoSettings, VideoSettingsSnapshot } from "../shared/video-generation";
 import type { GenerationToolContext, GenerationToolRequest } from "../shared/generation-tools";
 import type {
   ImageGenerationSettingsSaveInput,
@@ -213,6 +211,7 @@ import {
   type ComposerDraftDeleteResult,
   type ComposerDraftRecord,
   type ComposerDraftSaveRequest,
+  type LandingComposerDraftSummary,
   type ConversationV2ProjectionExtras,
   type CoreAvailabilitySnapshot,
   type GrokAgentsListResult,
@@ -435,6 +434,9 @@ const api = {
   moriFeishuRooms(id: string, selected?: string): Promise<import("../shared/feishu-rooms").FeishuRoomView> {
     return ipcRenderer.invoke(MORI_ASSISTANTS.groups, id, selected);
   },
+  moriWorkGroupFeed(id: string, limit?:number): Promise<import("../shared/work-group-feed").WorkGroupFeed> {
+    return ipcRenderer.invoke(MORI_ASSISTANTS.workGroupFeed,id,limit);
+  },
   moriAssistantsList(): Promise<AssistantProfileSummary[]> { return ipcRenderer.invoke(MORI_ASSISTANTS.list); },
   moriAssistantsCreate(input: CreateWorkAssistantInput): Promise<AssistantProfileSummary> { return ipcRenderer.invoke(MORI_ASSISTANTS.create, input); },
   moriAssistantsUpdateMeta(input: UpdateAssistantProfileInput): Promise<AssistantProfileSummary> { return ipcRenderer.invoke(MORI_ASSISTANTS.updateMeta, input); },
@@ -450,17 +452,57 @@ const api = {
   moriAssistantSaveSettings(settings: MoriAssistantSettings, assistantId?: string): Promise<MoriAssistantSnapshot> { return ipcRenderer.invoke(MORI.saveSettings, settings, assistantId); },
   moriAssistantSend(text: string, commandId: string, attachments?: PromptImageAttachment[], deliveryMode?: import("../shared/ipc").FollowUpDeliveryMode, assistantId?: string): Promise<{ accepted: true; delivery?: "steered" | "queued" }> { return ipcRenderer.invoke(MORI.send, { text, commandId, attachments, deliveryMode, ...(assistantId ? { assistantId } : {}) }); },
   moriAssistantCancel(assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.cancel, assistantId); },
-  moriAssistantSubtask(id: string, input: import("../shared/assistant-subtask").SubtaskAction): Promise<import("../shared/assistant-subtask").SubtaskView> {
-    return ipcRenderer.invoke(MORI.subtask, id, input);
+  moriProjectTopicGoal(projectThreadId:string):Promise<import("../shared/assistant-topic-activity").BoundProjectGoal|null>{
+    return ipcRenderer.invoke(MORI.projectTopicGoal,projectThreadId);
   },
-  moriAssistantFollowUpCancel(followUpId: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpCancel, followUpId, assistantId); },
-  moriAssistantFollowUpEdit(followUpId: string, prompt: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpEdit, { followUpId, prompt, ...(assistantId ? { assistantId } : {}) }); },
-  moriAssistantFollowUpReorder(followUpIds: string[], assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpReorder, followUpIds, assistantId); },
+  moriReviseProjectTopicGoal(projectThreadId:string,input:import("../shared/assistant-topic-activity").ProjectGoalRevision):Promise<void>{
+    return ipcRenderer.invoke(MORI.reviseProjectTopicGoal,projectThreadId,input);
+  },
+  moriAssistantTopicSidebar(assistantId:string):Promise<import("../shared/assistant-topic-activity").TopicSidebarView>{
+    return ipcRenderer.invoke(MORI.topicSidebar,assistantId);
+  },
+  moriAssistantReadTopicSidebarHistory(assistantId:string,threadId:string,kind:"conversation"|"project",cursor?:string):Promise<import("../shared/assistant-topic-activity").TopicSidebarHistory>{
+    return ipcRenderer.invoke(MORI.readTopicSidebarHistory,assistantId,threadId,kind,cursor);
+  },
+  moriAssistantOpenTopicSidebarSession(assistantId:string,threadId:string,kind:"project"):Promise<void>{
+    return ipcRenderer.invoke(MORI.openTopicSidebarSession,assistantId,threadId,kind);
+  },
+  moriAssistantFollowUps(assistantId:string):Promise<import("../shared/mori-follow-ups").MoriFollowUpRow[]>{
+    return ipcRenderer.invoke(MORI.followUps,assistantId);
+  },
+  moriAssistantActOnFollowUp(assistantId:string,input:import("../shared/mori-follow-ups").MoriFollowUpCommand):Promise<void>{
+    return ipcRenderer.invoke(MORI.actOnFollowUp,assistantId,input);
+  },
+  moriAssistantSidebarTopicActivity(assistantId:string,threadId:string,topicId:string,itemId:string):Promise<import("../shared/assistant-topic-activity").TopicActivityView>{
+    return ipcRenderer.invoke(MORI.sidebarTopicActivity,assistantId,threadId,topicId,itemId);
+  },
+  moriAssistantActOnSidebarTopicItem(assistantId:string,input:import("../shared/assistant-topic-activity").TopicActivityCommand):Promise<void>{
+    return ipcRenderer.invoke(MORI.actOnSidebarTopicItem,assistantId,input);
+  },
+  onMoriPendingActivityChanged(callback:(event:import("../shared/mori-activity-pending").PendingActivityChanged)=>void):()=>void {
+    const listener=(_event:Electron.IpcRendererEvent,event:import("../shared/mori-activity-pending").PendingActivityChanged)=>callback(event);
+    ipcRenderer.on(MORI.pendingActivityChanged,listener);
+    return ()=>ipcRenderer.off(MORI.pendingActivityChanged,listener);
+  },
+  moriAssistantPendingActivityApprovals(assistantId:string):Promise<import("../shared/mori-activity-pending").PendingActivityApprovalSnapshot>{
+    return ipcRenderer.invoke(MORI.pendingActivityApprovals,assistantId);
+  },
+  moriAssistantResolvePendingActivityApproval(assistantId:string,input:import("../shared/mori-activity-pending").PendingActivityApprovalCommand):Promise<import("../shared/mori-activity-pending").PendingActivityApprovalResult>{
+    return ipcRenderer.invoke(MORI.resolvePendingActivityApproval,assistantId,input);
+  },
+  moriAssistantTopicActivity(assistantId: string, threadId: string): Promise<import("../shared/assistant-topic-activity").TopicActivityView> {
+    return ipcRenderer.invoke(MORI.topicActivity, assistantId, threadId);
+  },
+  moriAssistantActOnTopicItem(assistantId: string, input: import("../shared/assistant-topic-activity").TopicActivityCommand): Promise<void> {
+    return ipcRenderer.invoke(MORI.actOnTopicItem, assistantId, input);
+  },
+  moriAssistantFollowUpCancel(request: MoriQueueControl): Promise<void> { return ipcRenderer.invoke(MORI.followUpCancel, request); },
+  moriAssistantFollowUpEdit(request: MoriQueueEdit): Promise<void> { return ipcRenderer.invoke(MORI.followUpEdit, request); },
+  moriAssistantFollowUpReorder(request: MoriQueueReorder): Promise<void> { return ipcRenderer.invoke(MORI.followUpReorder, request); },
   moriAssistantFollowUpPause(paused: boolean, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpPause, paused, assistantId); },
-  moriAssistantFollowUpEscalate(followUpId: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.followUpEscalate, followUpId, assistantId); },
+  moriAssistantFollowUpEscalate(request: MoriQueueControl): Promise<void> { return ipcRenderer.invoke(MORI.followUpEscalate, request); },
   moriAssistantSetDraft(text: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.draft, text, assistantId); },
-  moriAssistantNewSession(assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.newSession, assistantId); },
-  moriAssistantSelectSession(id: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.selectSession, id, assistantId); },
+  moriAssistantOpenMainConversation(assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.openMainConversation, assistantId); },
   moriAssistantRespond(id: string, answer: string, assistantId?: string): Promise<void> { return ipcRenderer.invoke(MORI.respond, { id, answer, ...(assistantId ? { assistantId } : {}) }); },
   moriAssistantVaultList(assistantId?: string): Promise<import("../shared/mori-vault").MoriVaultEntryPublic[]> { return ipcRenderer.invoke(MORI.vaultList, assistantId); },
   moriAssistantVaultReveal(id: string, assistantId?: string): Promise<{ id: string; value: string }> { return ipcRenderer.invoke(MORI.vaultReveal, id, assistantId); },
@@ -492,8 +534,15 @@ const api = {
   moriOperatorSavePolicyDraft(bundle: unknown, changeNote?: string, assistantId?: string): Promise<OperatorPolicyRevisionRecord> { return ipcRenderer.invoke(MORI_OPERATOR.savePolicyDraft, { bundle, changeNote }, assistantId); },
   moriOperatorPublishPolicy(options?: { bundle?: unknown; requireTriageModel?: boolean; changeNote?: string }, assistantId?: string): Promise<OperatorPolicyRevisionRecord> { return ipcRenderer.invoke(MORI_OPERATOR.publishPolicy, options, assistantId); },
   moriOperatorRollbackPolicy(targetRevision: number, assistantId?: string): Promise<OperatorPolicyRevisionRecord> { return ipcRenderer.invoke(MORI_OPERATOR.rollbackPolicy, targetRevision, assistantId); },
-  moriOperatorDryRunTriage(input: OperatorDryRunTriageInput, assistantId?: string): Promise<TriageRunRecord> { return ipcRenderer.invoke(MORI_OPERATOR.dryRunTriage, input, assistantId); },
-  moriOperatorReplayTriageDiff(input?: OperatorReplayTriageDiffInput, assistantId?: string): Promise<OperatorReplayTriageDiffResult> { return ipcRenderer.invoke(MORI_OPERATOR.replayTriageDiff, input, assistantId); },
+  moriOperatorClassifyMessage(text: string, assistantId?: string): Promise<import("../shared/assistant-topic-activity").JevClassification> {
+    return ipcRenderer.invoke(MORI_OPERATOR.classifyMessage, text, assistantId);
+  },
+  moriOperatorListTopicShareApprovals(assistantId: string):Promise<import("../shared/assistant-topic-activity").TopicShareCandidate[]> {
+    return ipcRenderer.invoke(MORI_OPERATOR.listTopicShareApprovals,assistantId);
+  },
+  moriOperatorApproveAndSendTopicShare(candidateId:string,assistantId:string):Promise<import("../shared/assistant-topic-activity").TopicShareSendResult> {
+    return ipcRenderer.invoke(MORI_OPERATOR.approveAndSendTopicShare,candidateId,assistantId);
+  },
   moriOperatorListRequestCards(limit?: number, assistantId?: string): Promise<RequestCardRecord[]> { return ipcRenderer.invoke(MORI_OPERATOR.listRequestCards, limit, assistantId); },
   moriOperatorResolveRequestCard(input: OperatorResolveRequestCardInput, assistantId?: string): Promise<RequestCardRecord> { return ipcRenderer.invoke(MORI_OPERATOR.resolveRequestCard, input, assistantId); },
   moriOperatorResolveDraftReply(input: OperatorResolveDraftReplyInput, assistantId?: string): Promise<DispatchJobRecord> { return ipcRenderer.invoke(MORI_OPERATOR.resolveDraftReply, input, assistantId); },
@@ -578,8 +627,8 @@ const api = {
     ipcRenderer.on(MORI.projectOpenRequested, listener);
     return () => ipcRenderer.off(MORI.projectOpenRequested, listener);
   },
-  onMoriAssistantOpenRequested(callback: () => void): () => void {
-    const listener = () => callback();
+  onMoriAssistantOpenRequested(callback: (historyThreadId?:string) => void): () => void {
+    const listener = (_event:Electron.IpcRendererEvent,id:unknown) => callback(typeof id==="string"?id:undefined);
     ipcRenderer.on(MORI.openRequested, listener);
     return () => ipcRenderer.off(MORI.openRequested, listener);
   },
@@ -589,6 +638,9 @@ const api = {
     const listener = () => callback();
     ipcRenderer.on(MORI_TRAY.changed, listener);
     return () => ipcRenderer.off(MORI_TRAY.changed, listener);
+  },
+  moriTrayWorkGroupFeed(assistantId:string,limit?:number):Promise<import("../shared/work-group-feed").WorkGroupFeed>{
+    return ipcRenderer.invoke(MORI_TRAY.workGroupFeed,assistantId,limit);
   },
   moriTraySnapshot(assistantId: string, threadId?: string, cursor?: string): Promise<MoriAssistantSnapshot> {
     return ipcRenderer.invoke(MORI_TRAY.snapshot, assistantId, threadId, cursor);
@@ -600,9 +652,9 @@ const api = {
   moriTrayHide(): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.hide); },
   moriTraySetExpanded(expanded: boolean): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.setExpanded, expanded); },
   moriTrayOpenMain(assistantId: string, threadId?: string): Promise<void> { return ipcRenderer.invoke(MORI_TRAY.openMain, assistantId, threadId); },
-  onMoriTrayOpenChat(callback: (assistantId: string) => void): () => void {
-    const listener = (_event: Electron.IpcRendererEvent, assistantId: unknown) => {
-      if (typeof assistantId === "string" && assistantId.trim()) callback(assistantId);
+  onMoriTrayOpenChat(callback: (assistantId: string,historyThreadId?:string) => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, assistantId: unknown,historyThreadId:unknown) => {
+      if (typeof assistantId === "string" && assistantId.trim()) callback(assistantId,typeof historyThreadId==="string"?historyThreadId:undefined);
     };
     ipcRenderer.on(MORI_TRAY.openChat, listener);
     return () => ipcRenderer.off(MORI_TRAY.openChat, listener);
@@ -632,6 +684,12 @@ const api = {
   },
   markRendererReady(): Promise<{ ok: true }> {
     return ipcRenderer.invoke(IPC_CHANNELS.appRendererReady);
+  },
+  getFirstRunState(): Promise<FirstRunState> {
+    return ipcRenderer.invoke(FIRST_RUN_CHANNELS.get);
+  },
+  finishFirstRun(kind: FirstRunKind, outcome: FirstRunOutcome): Promise<FirstRunState> {
+    return ipcRenderer.invoke(FIRST_RUN_CHANNELS.finish, kind, outcome);
   },
   setLocalePreference(
     localePreference: AppLocalePreference,
@@ -1256,8 +1314,8 @@ const api = {
     return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsDelete, { accountId });
   },
 
-  openAIAccountsStartLogin(accountId: string, mode?: "codex" | "external" | "web", engine?: import("../shared/cloakbrowser").AccountWebBrowserEngine): Promise<{ success: boolean; message: string; authUrl?: string; loginId?: string; expiresAt?: number }> {
-    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsStartLogin, { accountId, mode, engine });
+  openAIAccountsStartLogin(accountId: string, mode?: "codex" | "external" | "web", engine?: import("../shared/cloakbrowser").AccountWebBrowserEngine, showLoginAssistant?: boolean): Promise<{ success: boolean; message: string; authUrl?: string; loginId?: string; expiresAt?: number }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.openAIAccountsStartLogin, { accountId, mode, engine, showLoginAssistant });
   },
 
   openAIAccountsSubmitLoginCallback(accountId: string, loginId: string, callbackUrl: string): Promise<void> {
@@ -1820,8 +1878,17 @@ const api = {
   saveVideoSettings(settings: VideoSettings): Promise<VideoSettingsSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.videoSettingsSave, settings);
   },
-  createVideo(context: GenerationToolContext, input: VideoInput, candidateId: string): Promise<ImageDisplayArtifact> {
-    return ipcRenderer.invoke(IPC_CHANNELS.videoCreate, context, input, candidateId);
+  readVideoApprovalImage(id: string, index: number): Promise<{ dataBase64: string; mimeType: string }> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoApprovalImage, id, index);
+  },
+  reviewVideo(context: GenerationToolContext, input: VideoInput, candidateId: string, hashes: string[]): Promise<VideoReview> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoReview, context, input, candidateId, hashes);
+  },
+  discardVideoReview(context: GenerationToolContext, reviewId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoReviewDiscard, context, reviewId);
+  },
+  createVideo(context: GenerationToolContext, reviewId: string): Promise<ImageDisplayArtifact> {
+    return ipcRenderer.invoke(IPC_CHANNELS.videoCreate, context, reviewId);
   },
   resumeVideo(context: GenerationToolContext, id: string): Promise<ImageDisplayArtifact> {
     return ipcRenderer.invoke(IPC_CHANNELS.videoResume, context, id);
@@ -2539,6 +2606,9 @@ const api = {
   trashProjectTodo(input: ProjectTodoTrash): Promise<number> { return ipcRenderer.invoke(IPC_CHANNELS.projectTodoTrash, input); },
   getComposerDraft(contextKey: string): Promise<ComposerDraftRecord | undefined> {
     return ipcRenderer.invoke(IPC_CHANNELS.composerDraftGet, contextKey);
+  },
+  listLandingComposerDrafts(): Promise<LandingComposerDraftSummary[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.composerDraftListLanding);
   },
   saveComposerDraft(request: ComposerDraftSaveRequest): Promise<ComposerDraftRecord | undefined> {
     return ipcRenderer.invoke(IPC_CHANNELS.composerDraftSave, request);

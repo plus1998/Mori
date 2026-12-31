@@ -1,3 +1,7 @@
+import { redactErrorDetails } from "./user-facing-error";
+import "./user-error-details.css";
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { SettingsResourceList, SettingsResourceRow } from "./components/SettingsResourceList";
 import "./capability-settings.css";
 import {
@@ -515,7 +519,7 @@ export function McpSettingsPanel({
         </>
       }
     >
-      {error && <p className="settings-form-error mcp-list-error">{error}</p>}
+      {error && <p className="settings-form-error mcp-list-error"><UserFacingErrorText error={error} /></p>}
 
       <SettingsSection
         title={t("settings.mcp.servers")}
@@ -819,7 +823,7 @@ function McpServerEditor({
                           ),
                         )
                       }
-                      placeholder="KEY"
+                      placeholder={t("desktopGlobal.mcp.variableName")}
                     />
                     <SettingsInput
                       value={entry.value}
@@ -830,7 +834,7 @@ function McpServerEditor({
                           ),
                         )
                       }
-                      placeholder="value"
+                      placeholder={t("desktopGlobal.mcp.variableValue")}
                     />
                     <SettingsButton
                       variant="ghost"
@@ -920,7 +924,7 @@ function McpServerEditor({
           </details>
         )}
 
-        {error && <p className="settings-form-error">{error}</p>}
+        {error && <p className="settings-form-error"><UserFacingErrorText error={error} /></p>}
 
         {checkState && <McpCheckCard state={checkState} onCancel={onCancelCheck} />}
 
@@ -981,7 +985,7 @@ function McpCheckStatus({ state }: { state?: McpCheckState | undefined }) {
   return (
     <span
       className={result.ok ? "mcp-check-status is-ok" : "mcp-check-status is-error"}
-      title={result.details || result.message}
+      title={result.ok ? result.message : formatUserFacingError(result.details || result.message, { translate: t })}
     >
       {result.ok ? <CircleCheck size={13} /> : <CircleAlert size={13} />}
       {formatCheckSummary(result, t)}
@@ -1026,7 +1030,7 @@ export function McpCheckCard({
     <div className={result.ok ? "mcp-check-card is-ok" : "mcp-check-card is-error"}>
       <div className="mcp-check-card-heading">
         {result.ok ? <CircleCheck size={16} /> : <CircleAlert size={16} />}
-        <span>{result.message}</span>
+        <span>{result.ok ? result.message : formatUserFacingError(result.message, { translate: t })}</span>
       </div>
       <div className="mcp-check-card-meta">
         <span>{result.transport}</span>
@@ -1041,14 +1045,14 @@ export function McpCheckCard({
           {t("settings.mcp.tools", { tools: result.toolNames.join(", ") })}
         </p>
       )}
-      {!result.ok && result.details && <p className="mcp-check-card-detail">{result.details}</p>}
+      {!result.ok && result.details && <details className="user-error-details"><summary>{t("userError.details")}</summary><pre>{redactErrorDetails(result.details).slice(0, 1800)}</pre></details>}
     </div>
   );
 }
 
 function formatCheckSummary(result: McpServerCheckResult, t: TFunction): string {
   if (!result.ok) {
-    return t("settings.mcp.failed", { message: result.message });
+    return t("settings.mcp.failed", { message: formatUserFacingError(result.message, { translate: t }) });
   }
   if (typeof result.toolsCount === "number") {
     return t("settings.mcp.passedWithTools", {
@@ -1294,7 +1298,7 @@ export function McpJsonImportDialog({
             </ul>
           )}
 
-          {error && <p className="settings-form-error">{error}</p>}
+          {error && <p className="settings-form-error"><UserFacingErrorText error={error} /></p>}
         </div>
 
         <footer className="settings-modal-footer">

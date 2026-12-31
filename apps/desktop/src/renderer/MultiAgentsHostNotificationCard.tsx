@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { AlertCircle, CheckCircle2, ChevronDown, Play, UsersRound } from "lucide-react";
 import { useId, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -149,7 +150,7 @@ export function MultiAgentsHostNotificationCard({
                 </span>
               </div>
               {task.error ? (
-                <p className="multi-agents-host-card-task-error">{task.error}</p>
+                <p className="multi-agents-host-card-task-error"><UserFacingErrorText error={task.error} /></p>
               ) : task.result ? (
                 <p className="multi-agents-host-card-task-result">{task.result}</p>
               ) : null}

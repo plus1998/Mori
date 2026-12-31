@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "../UserFacingErrorText";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Check, Copy, Folder, FolderOpen, Globe2, Loader2, Search, Terminal, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -238,7 +239,7 @@ export function AccountTerminalDialog({
         <div className="settings-modal-body account-terminal-modal-body">
           {error ? (
             <div className="codex-account-sync-error" role="alert">
-              {error}
+              <UserFacingErrorText error={error} />
             </div>
           ) : null}
 

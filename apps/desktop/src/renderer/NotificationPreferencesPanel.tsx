@@ -1,3 +1,5 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
+import { SettingsButton } from "./components/SettingsControls";
 import { CustomSelect } from "./components/CustomSelect";
 import { SettingsGroup, SettingsRow } from "./components/SettingsRow";
 import { Switch } from "./components/Switch";
@@ -22,6 +24,7 @@ interface NotificationPreferencesPanelProps {
   onSave: (settings: NotificationSettingsSnapshot) => Promise<void>;
   localePreference: AppLocalePreference;
   onLocalePreferenceChange: (preference: AppLocalePreference) => void;
+  onOpenSetup?:()=>void;
   cacheBreakTipsEnabled: boolean;
   onCacheBreakTipsEnabledChange: (enabled: boolean) => void;
   followUpDeliveryMode: FollowUpDeliveryMode;
@@ -87,7 +90,7 @@ function MoriTraySetting() {
       description={
         <>
           {moriTrayText(i18n.language, "traySettingHint")}
-          {error && <div role="alert" className="mori-error">{error}</div>}
+          {error && <div role="alert" className="mori-error"><UserFacingErrorText error={error} /></div>}
         </>
       }
       control={(props) => (
@@ -103,6 +106,7 @@ export function NotificationPreferencesPanel({
   onSave,
   localePreference,
   onLocalePreferenceChange,
+  onOpenSetup,
   cacheBreakTipsEnabled,
   onCacheBreakTipsEnabledChange,
   followUpDeliveryMode,
@@ -188,6 +192,8 @@ export function NotificationPreferencesPanel({
               </span>
             )}
           />
+
+          {onOpenSetup?<SettingsRow label={t("firstRun.software")} control={()=><SettingsButton type="button" aria-label={t("firstRun.reopen")} onClick={onOpenSetup}>{t("firstRun.reopen")}</SettingsButton>}/>:null}
 
           {typeof window !== "undefined" && isMoriTraySupportedPlatform(window.eco?.platform ?? "") && (
             <MoriTraySetting />

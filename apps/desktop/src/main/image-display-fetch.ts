@@ -33,31 +33,36 @@ export async function fetchImageDisplayUrl(
       throw new Error(`HTTP ${response.status}`);
     }
     const mimeType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
-    if (Number(response.headers.get("content-length")) > MEDIA_DISPLAY_MAX_BYTES) {
-      await response.body?.cancel();
-      throw new ImageViewReadError("too_large");
-    }
-    if (!response.body) throw new Error("Empty media response.");
-    const reader = response.body.getReader();
-    const chunks: Buffer[] = [];
-    let total = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.length;
-        if (total > MEDIA_DISPLAY_MAX_BYTES) {
-          await reader.cancel();
-          throw new ImageViewReadError("too_large");
-        }
-        chunks.push(Buffer.from(value));
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    return { data: Buffer.concat(chunks, total), ...(mimeType ? { mimeType } : {}) };
+    const data = await readMediaResponse(response, MEDIA_DISPLAY_MAX_BYTES);
+    return { data, ...(mimeType ? { mimeType } : {}) };
   } finally {
     clearTimeout(timeout);
     signal?.removeEventListener("abort", onAbort);
   }
+}
+
+export async function readMediaResponse(response: Response, limit: number): Promise<Buffer> {
+  if (Number(response.headers.get("content-length")) > limit) {
+    await response.body?.cancel();
+    throw new ImageViewReadError("too_large");
+  }
+  if (!response.body) throw new Error("Empty media response.");
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > limit) {
+        await reader.cancel();
+        throw new ImageViewReadError("too_large");
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
 }

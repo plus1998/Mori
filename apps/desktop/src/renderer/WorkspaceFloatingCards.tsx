@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { readAgyChildActivitySessionId } from "@eco/shared";
 import { ANTIGRAVITY_BUILTIN_SUBAGENT_TYPES } from "../shared/antigravity-agents";
 import { AntigravityBuiltinAgentReference } from "./AntigravityAgentsRosterCardBody";
@@ -104,11 +106,7 @@ export interface ThreadUsageSummary {
 }
 
 export interface WorkspaceFloatingCardsProps {
-  moriBrowser?: {
-    open: boolean;
-    onToggle?: () => void;
-    sessionControlsRef: (element: HTMLDivElement | null) => void;
-  };
+  moriSidebarTarget?: (element: HTMLDivElement | null) => void;
   worktreeControl?: ReactNode;
   workspace?: WorkspaceInfo;
   workspacePath?: string;
@@ -811,7 +809,7 @@ function HtmlHostWorkspaceCardBody({
 }
 
 export function WorkspaceFloatingCards({
-  moriBrowser,
+  moriSidebarTarget,
   worktreeControl,
   workspace,
   workspacePath,
@@ -966,22 +964,10 @@ export function WorkspaceFloatingCards({
     await onPullSuccess?.();
   }
 
-  if (moriBrowser) {
-    const label = t("moriUi.moriAssistant.browser");
+  if (moriSidebarTarget) {
     return (
       <section className="workspace-floating-cards" aria-label={t("app.workspacePanel")}>
-        <div className="workspace-floating-cards-sections mori-cards-sections">
-          {moriBrowser.onToggle ? <div className="workspace-panel-section">
-            <button type="button" className="workspace-resource-row workspace-mori-card-action"
-              aria-expanded={moriBrowser.open}
-              aria-controls={moriBrowser.open ? "task-panel" : undefined}
-              onClick={moriBrowser.onToggle}>
-              <span className="workspace-resource-row-icon" aria-hidden><Globe size={16} /></span>
-              <OverflowFadeText className="workspace-resource-row-title">{label}</OverflowFadeText>
-            </button>
-          </div> : null}
-          <div className="workspace-panel-section" ref={moriBrowser.sessionControlsRef} />
-        </div>
+        <div className="workspace-floating-cards-sections mori-cards-sections" ref={moriSidebarTarget}/>
       </section>
     );
   }
@@ -1063,7 +1049,7 @@ export function WorkspaceFloatingCards({
           >
             {codexBackgroundTerminalError ? (
               <p className="workspace-agent-bash-error" role="alert">
-                {t("app.running.loadFailed", { detail: codexBackgroundTerminalError })}
+                {t("app.running.loadFailed", { detail: formatUserFacingError(codexBackgroundTerminalError, { translate: t }) })}
               </p>
             ) : null}
             <CodexBackgroundTerminalsCardBody
@@ -1093,7 +1079,7 @@ export function WorkspaceFloatingCards({
           >
             {claudeBackgroundTaskError ? (
               <p className="workspace-agent-bash-error" role="alert">
-                {t("app.running.loadFailed", { detail: claudeBackgroundTaskError })}
+                {t("app.running.loadFailed", { detail: formatUserFacingError(claudeBackgroundTaskError, { translate: t }) })}
               </p>
             ) : null}
             <AgentBashTasksCardBody
@@ -1122,7 +1108,7 @@ export function WorkspaceFloatingCards({
           >
             {piBashTaskError ? (
               <p className="workspace-agent-bash-error" role="alert">
-                {t("app.running.loadFailed", { detail: piBashTaskError })}
+                {t("app.running.loadFailed", { detail: formatUserFacingError(piBashTaskError, { translate: t }) })}
               </p>
             ) : null}
             <AgentBashTasksCardBody
@@ -1154,7 +1140,7 @@ export function WorkspaceFloatingCards({
           >
             {schedulingError && (
               <p className="workspace-scheduled-message-error" role="alert">
-                {schedulingError}
+                <UserFacingErrorText error={schedulingError} />
               </p>
             )}
             <ScheduledMessagesCardBody
@@ -1475,7 +1461,7 @@ export function WorkspaceFloatingCards({
         {hasActiveThread && enabledMcpServers.length > 0 && composerMcpSettings ? (
           <WorkspacePanelSection
             id="workspace-mcp"
-            title={t("settings.mcp.title")}
+            title={t("workspaceCards.mcp")}
             defaultExpanded={defaultConfigSectionExpanded(enabledMcpServers.length)}
             summary={
               <>

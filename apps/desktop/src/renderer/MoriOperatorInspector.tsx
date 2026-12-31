@@ -1,3 +1,6 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
+import { useTranslation } from "react-i18next";
+import {i18n} from "./i18n";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import type { CoreKind } from "@eco/runtime/core-runtime";
 import {
@@ -83,7 +86,7 @@ type EventFilter = "all" | InboundEventIngestStatus;
 type MemberFilter = "all" | "owner" | "external" | "internal" | "guest";
 
 function desktopApi() {
-  if (!window.eco) throw new Error("桌面连接尚未就绪，请重新打开 Mori。");
+  if (!window.eco) throw new Error(moriOperatorUiText("桌面连接尚未就绪，请重新打开 Mori。"));
   return window.eco;
 }
 
@@ -99,7 +102,7 @@ function principalDisplayName(principal: PrincipalRecord | undefined, fallback: 
 }
 
 function RoleTag({ role }: { role: PrincipalRole }) {
-  return <span className="mori-op-role-tag">{ROLE_SHORT_LABELS[role]}</span>;
+  return <span className="mori-op-role-tag">{moriOperatorUiText(ROLE_SHORT_LABELS[role])}</span>;
 }
 
 const ID_POPUP_MAX_WIDTH = 300;
@@ -281,6 +284,8 @@ function OperatorHintPopup({
 type OpTone = "pass" | "block" | "wait" | "fail" | "hold" | "muted";
 
 const INGEST_STATUS_META: Record<InboundEventIngestStatus, { label: string; tone: OpTone }> = {
+  received: { label: "已收到", tone: "wait" },
+  ignored_duplicate: { label: "重复推送", tone: "muted" },
   accepted: { label: "已接入", tone: "pass" },
   ignored_chat_not_allowed: { label: "非白名单群", tone: "block" },
   ignored_dm_not_allowed: { label: "私聊超范围", tone: "block" },
@@ -293,6 +298,8 @@ const INGEST_STATUS_META: Record<InboundEventIngestStatus, { label: string; tone
 /** Chip order is fixed on purpose: it follows the funnel, so chips never reorder under you. */
 const EVENT_FILTER_ORDER: InboundEventIngestStatus[] = [
   "accepted",
+  "received",
+  "ignored_duplicate",
   "ignored_chat_not_allowed",
   "ignored_dm_not_allowed",
   "ignored_no_mention",
@@ -305,7 +312,7 @@ const TRACE_STAGE_LABELS: Record<DecisionTraceStage, string> = {
   stage0_ingest: "入站采集",
   stage1_identity_rule: "身份与规则门禁",
   context_assemble: "上下文组装",
-  gate1_triage: "第一关分诊",
+  gate1_triage: "历史判别记录",
   gate2_operator: "第二关接线员",
   dispatch: "派发",
   agent_exec: "Agent 执行",
@@ -446,6 +453,7 @@ export function MoriOperatorInspector({
   onOpenModelProviders?: (() => void) | undefined;
   settingsOpen?: boolean | undefined;
 }) {
+  const { i18n: uiLocale } = useTranslation();
   const isInboxOnly = mode === "inbox";
   const isPersonal = assistantKind === "personal" || assistantId === "personal";
   const defaultChannelId = assistantId ? defaultFeishuChannelIdForAssistant(assistantId) : "feishu:default";
@@ -701,7 +709,7 @@ export function MoriOperatorInspector({
         setProjectDraft(null);
         setProjectCandidates(null);
       }
-      showSuccess(enabled ? `已接入项目「${saved.displayName}」。` : `已移除项目「${saved.displayName}」的接线。`);
+      showSuccess(enabled ? moriOperatorUiText("已接入项目「{{v0}}」。", {v0: saved.displayName}) : moriOperatorUiText("已移除项目「{{v0}}」的接线。", {v0: saved.displayName}));
       await loadSnapshot();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -736,7 +744,7 @@ export function MoriOperatorInspector({
         useWorktreeForIm: projectDraft.useWorktreeForIm,
       }, assistantId);
       setProjectDraft(toProjectDraft(saved));
-      showSuccess(`已保存项目「${saved.displayName}」的接线员描述与路由配置。`);
+      showSuccess(moriOperatorUiText("已保存项目「{{v0}}」的接线员描述与路由配置。", {v0: saved.displayName}));
       await loadSnapshot();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -752,7 +760,7 @@ export function MoriOperatorInspector({
     try {
       const res = await desktopApi().moriOperatorSyncMembers(defaultChannelId, assistantId);
       setSyncWarnings(res.warnings);
-      showSuccess(`已同步 ${res.syncedCount} 条飞书成员身份记录。`);
+      showSuccess(moriOperatorUiText("已同步 {{v0}} 条飞书成员身份记录。", {v0: res.syncedCount}));
       await loadSnapshot();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -763,14 +771,14 @@ export function MoriOperatorInspector({
 
   const handleUpdateMember = async (
     id: string,
-    patch: { role?: PrincipalRole; note?: string; allowedProjects?: string[]; autoDeliverReply?: boolean },
+    patch: { role?: PrincipalRole; note?: string; allowedProjects?: string[] },
   ) => {
     setMemberBusyId(id);
     setError("");
     dismissAppMessage();
     try {
       await desktopApi().moriOperatorUpdatePrincipal({ id, ...patch }, assistantId);
-      showSuccess("成员权限与备注已更新。");
+      showSuccess(moriOperatorUiText("成员权限与备注已更新。"));
       await loadSnapshot();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -785,7 +793,7 @@ export function MoriOperatorInspector({
     dismissAppMessage();
     try {
       await desktopApi().moriOperatorBindOwnerIdentity({ channelId, platformUserId }, assistantId);
-      showSuccess("已将该飞书身份绑定为主人（owner）账号。");
+      showSuccess(moriOperatorUiText("已将该飞书身份绑定为主人（owner）账号。"));
       await loadSnapshot();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -801,7 +809,7 @@ export function MoriOperatorInspector({
     displayLabel?: string,
   ) => {
     if (typeof desktopApi().moriOperatorUnbindOwnerIdentity !== "function") {
-      setError("主进程/Preload 尚未重启以加载取消主人接口，请重启应用后重试。");
+      setError(moriOperatorUiText("主进程/Preload 尚未重启以加载取消主人接口，请重启应用后重试。"));
       return;
     }
     setMemberBusyId(platformUserId);
@@ -813,7 +821,7 @@ export function MoriOperatorInspector({
         platformUserId,
         ...(targetRole ? { targetRole } : {}),
       }, assistantId);
-      showSuccess(`已取消「${displayLabel?.trim() || platformUserId}」的主人身份，已恢复为普通成员。`);
+      showSuccess(moriOperatorUiText("已取消「{{v0}}」的主人身份，已恢复为普通成员。", {v0: displayLabel?.trim() || platformUserId}));
       await loadSnapshot();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -824,7 +832,7 @@ export function MoriOperatorInspector({
 
   const handleActivateOperator = async (platforms: IMPlatform[]) => {
     if (typeof desktopApi().moriOperatorSetActivation !== "function") {
-      setError("主进程/Preload 尚未重启以加载接线员开通接口，请重启应用后重试。");
+      setError(moriOperatorUiText("主进程/Preload 尚未重启以加载接线员开通接口，请重启应用后重试。"));
       return;
     }
     setActivationBusy(true);
@@ -838,7 +846,7 @@ export function MoriOperatorInspector({
       await reloadAll();
       setWizardInitialStep("models");
       setWizardOpen(true);
-      showSuccess("接线员功能已开通，已为你打开快速引导。");
+      showSuccess(moriOperatorUiText("接线员功能已开通，已为你打开快速引导。"));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -848,7 +856,7 @@ export function MoriOperatorInspector({
 
   const handleDeactivateOperator = async () => {
     if (typeof desktopApi().moriOperatorSetActivation !== "function") {
-      setError("主进程/Preload 尚未重启以加载接线员停用接口，请重启应用后重试。");
+      setError(moriOperatorUiText("主进程/Preload 尚未重启以加载接线员停用接口，请重启应用后重试。"));
       return;
     }
     setActivationBusy(true);
@@ -879,14 +887,14 @@ export function MoriOperatorInspector({
   const readiness = useMemo(
     () =>
       !isPersonal && snapshot
-        ? evaluateOperatorSetupReadiness(snapshot, effectiveAssistantSnapshot, { assistantId })
+        ? evaluateOperatorSetupReadiness(snapshot, effectiveAssistantSnapshot, { assistantId, translate: moriOperatorUiText })
         : undefined,
-    [isPersonal, snapshot, effectiveAssistantSnapshot, assistantId],
+    [isPersonal, snapshot, effectiveAssistantSnapshot, assistantId, uiLocale.language],
   );
 
   const personalReadiness = useMemo(
-    () => (isPersonal ? evaluatePersonalSetupReadiness(effectiveAssistantSnapshot, snapshot) : undefined),
-    [isPersonal, effectiveAssistantSnapshot, snapshot],
+    () => (isPersonal ? evaluatePersonalSetupReadiness(effectiveAssistantSnapshot, snapshot, moriOperatorUiText) : undefined),
+    [isPersonal, effectiveAssistantSnapshot, snapshot, uiLocale.language],
   );
 
   const openWizard = (stepId?: OperatorSetupStepId) => {
@@ -935,19 +943,12 @@ export function MoriOperatorInspector({
   if (wizardOpen && isPersonal) {
     return (
       <div className="mori-operator-inspector" style={{ flex: "1 1 auto", width: "100%", height: "100%", minHeight: 0, overflow: "hidden" }}>
-        <MoriPersonalSetupWizard
+        {effectiveAssistantSnapshot?<MoriPersonalSetupWizard
           assistantSnapshot={effectiveAssistantSnapshot}
           operatorSnapshot={snapshot}
-          initialStep={personalWizardStep}
-          onReloadAll={reloadAll}
-          onClose={closeWizard}
-          onOpenSettings={onOpenSettings ?? onOpenFeishuSettings}
-          onOpenModelProviders={onOpenModelProviders}
-          onOpenKnowledge={() => {
-            setTab("knowledge");
-            closeWizard();
-          }}
-        />
+          initialStep={personalWizardStep==="channels"?3:personalWizardStep==="identity_model"?1:0}
+          onReloadAll={reloadAll} onClose={closeWizard}
+        />:<p role="status">{moriOperatorUiText("正在读取个人助理配置…")}</p>}
       </div>
     );
   }
@@ -970,12 +971,12 @@ export function MoriOperatorInspector({
       >
         {error ? (
           <p role="alert" className="mori-error" style={{ margin: 0 }}>
-            {error}
+            <UserFacingErrorText error={error} />
           </p>
         ) : (
           <>
             <LoaderCircle size={15} className="spinning" />
-            <span>{isPersonal ? "正在加载个人助理记忆与知识…" : "正在加载工作伙伴状态…"}</span>
+            <span>{isPersonal ? moriOperatorUiText("正在加载个人助理记忆与知识…") : moriOperatorUiText("正在加载工作伙伴状态…")}</span>
           </>
         )}
       </div>
@@ -1056,7 +1057,7 @@ export function MoriOperatorInspector({
                 onClick={() => setTab(id)}
               >
                 <Icon size={14} />
-                <span>{label}</span>
+                <span>{moriOperatorUiText(label)}</span>
                 {badge !== undefined ? (
                   <small style={{ opacity: 0.78, fontVariantNumeric: "tabular-nums" }}>({badge})</small>
                 ) : null}
@@ -1068,8 +1069,8 @@ export function MoriOperatorInspector({
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           {!isPersonal || feishuChannel ? (
             <span className={`mori-status-pill ${feishuChannel?.status === "connected" ? "is-ready" : ""}`}>
-              {isPersonal ? "个人飞书" : "工作飞书"}：
-              {feishuChannel ? (FEISHU_STATUS_LABELS[feishuChannel.status] ?? feishuChannel.status) : "未配置"}
+              {isPersonal ? moriOperatorUiText("个人飞书") : moriOperatorUiText("工作飞书")}：
+              {feishuChannel ? moriOperatorUiText(FEISHU_STATUS_LABELS[feishuChannel.status] ?? feishuChannel.status) : moriOperatorUiText("未配置")}
             </span>
           ) : null}
           {isPersonal ? (
@@ -1081,8 +1082,8 @@ export function MoriOperatorInspector({
               <Compass size={14} />
               <span>
                 {personalReadiness?.hasBlockingIssues
-                  ? `个人快速引导 (${personalReadiness.requiredDoneCount}/${personalReadiness.requiredTotalCount})`
-                  : "个人快速引导"}
+                  ? moriOperatorUiText("个人快速引导 ({{v0}}/{{v1}})", {v0: personalReadiness.requiredDoneCount, v1: personalReadiness.requiredTotalCount})
+                  : moriOperatorUiText("个人快速引导")}
               </span>
             </SettingsButton>
           ) : (
@@ -1094,14 +1095,14 @@ export function MoriOperatorInspector({
               <Compass size={14} />
               <span>
                 {readiness?.hasBlockingIssues
-                  ? `工作快速引导 (${readiness.requiredDoneCount}/${readiness.requiredTotalCount})`
-                  : "工作快速引导"}
+                  ? moriOperatorUiText("工作快速引导 ({{v0}}/{{v1}})", {v0: readiness.requiredDoneCount, v1: readiness.requiredTotalCount})
+                  : moriOperatorUiText("工作快速引导")}
               </span>
             </SettingsButton>
           )}
           {onOpenSettings || onOpenFeishuSettings ? (
             <SettingsButton variant="ghost" type="button" onClick={onOpenSettings ?? onOpenFeishuSettings}>
-              {isInboxOnly ? "打开全部设置" : isPersonal ? "个人飞书设置" : "飞书设置"}
+              {isInboxOnly ? moriOperatorUiText("打开全部设置") : isPersonal ? moriOperatorUiText("个人飞书设置") : moriOperatorUiText("飞书设置")}
             </SettingsButton>
           ) : null}
           <SettingsButton
@@ -1157,8 +1158,8 @@ export function MoriOperatorInspector({
               <AlertTriangle size={15} style={{ flexShrink: 0 }} />
               <strong>
                 {personalReadiness.hasBlockingIssues
-                  ? `个人助理还有 ${personalReadiness.blockingItems.length} 项必配设置未完成（${personalReadiness.requiredDoneCount}/${personalReadiness.requiredTotalCount}）`
-                  : `个人助理基础已就绪，还有 ${personalReadiness.recommendedItems.length} 项建议完善`}
+                  ? moriOperatorUiText("个人助理还有 {{v0}} 项必配设置未完成（{{v1}}/{{v2}}）", {v0: personalReadiness.blockingItems.length, v1: personalReadiness.requiredDoneCount, v2: personalReadiness.requiredTotalCount})
+                  : moriOperatorUiText("个人助理基础已就绪，还有 {{v0}} 项建议完善", {v0: personalReadiness.recommendedItems.length})}
               </strong>
             </div>
             <div className="mori-op-setup-banner-items">
@@ -1172,7 +1173,7 @@ export function MoriOperatorInspector({
                   title={item.detail}
                 >
                   <span>{item.title}</span>
-                  <small>· {item.status === "blocked" ? "缺口" : "提示"}</small>
+                  <small>· {item.status === "blocked" ? moriOperatorUiText("缺口") : moriOperatorUiText("提示")}</small>
                 </button>
               ))}
             </div>
@@ -1198,8 +1199,8 @@ export function MoriOperatorInspector({
               <AlertTriangle size={15} style={{ flexShrink: 0 }} />
               <strong>
                 {readiness.hasBlockingIssues
-                  ? `还有 ${readiness.blockingItems.length} 项必配设置未完成（${readiness.requiredDoneCount}/${readiness.requiredTotalCount}）`
-                  : `基础已连通，还有 ${readiness.recommendedItems.length} 项建议完善`}
+                  ? moriOperatorUiText("还有 {{v0}} 项必配设置未完成（{{v1}}/{{v2}}）", {v0: readiness.blockingItems.length, v1: readiness.requiredDoneCount, v2: readiness.requiredTotalCount})
+                  : moriOperatorUiText("基础已连通，还有 {{v0}} 项建议完善", {v0: readiness.recommendedItems.length})}
               </strong>
             </div>
             <div className="mori-op-setup-banner-items">
@@ -1213,7 +1214,7 @@ export function MoriOperatorInspector({
                   title={item.detail}
                 >
                   <span>{item.title}</span>
-                  <small>· {item.status === "blocked" ? "缺口" : "提示"}</small>
+                  <small>· {item.status === "blocked" ? moriOperatorUiText("缺口") : moriOperatorUiText("提示")}</small>
                 </button>
               ))}
             </div>
@@ -1231,7 +1232,7 @@ export function MoriOperatorInspector({
 
       {error ? (
         <p role="alert" className="mori-error" style={{ margin: 0 }}>
-          {error}
+          <UserFacingErrorText error={error} />
         </p>
       ) : null}
       {appMessage ? (
@@ -1265,7 +1266,7 @@ export function MoriOperatorInspector({
                       variant={eventFilter === status ? "primary" : "ghost"}
                       onClick={() => setEventFilter(status)}
                     >
-                      {INGEST_STATUS_META[status].label} ({count})
+                      {moriOperatorUiText(INGEST_STATUS_META[status].label)} ({count})
                     </SettingsButton>
                   );
                 })}
@@ -1274,8 +1275,8 @@ export function MoriOperatorInspector({
               {filteredEvents.length === 0 ? (
                 <p className="mori-op-empty">
                   {readiness?.hasBlockingIssues
-                    ? "尚未完成全部必配项，请先点击上方「继续快速引导」完成模型、飞书应用与长连接配置。"
-                    : "暂无入站消息记录。在飞书白名单群中 @机器人 或私聊发送一条消息即可在此查看完整分诊轨迹。"}
+                    ? moriOperatorUiText("尚未完成全部必配项，请先点击上方「继续快速引导」完成模型、飞书应用与长连接配置。")
+                    : moriOperatorUiText("暂无入站消息记录。在飞书白名单群中 @机器人 或私聊发送一条消息即可在此查看实际收件记录。")}
                 </p>
               ) : null}
 
@@ -1311,7 +1312,7 @@ export function MoriOperatorInspector({
                         title={cardTitle}
                       >
                         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                          <span className="mori-op-badge">{statusMeta.label}</span>
+                          <span className="mori-op-badge">{moriOperatorUiText(statusMeta.label)}</span>
                           <strong>{senderName ?? ev.senderPlatformId}</strong>
                           {/* The owner is the one sender whose standing matters while reading a
                               stream; tagging every sender would put a second pill on each row. */}
@@ -1327,19 +1328,19 @@ export function MoriOperatorInspector({
                                 )}
                               </>
                             ) : (
-                              "私聊"
+                              moriOperatorUiText("私聊")
                             )}
-                            {ev.mentionedBot ? " · @机器人" : ""}
+                            {ev.mentionedBot ? moriOperatorUiText("· @机器人") : ""}
                           </small>
                           <small className="mori-muted mori-op-mono" style={{ marginLeft: "auto" }}>
-                            {new Date(ev.receivedAt).toLocaleTimeString("zh-CN")}
+                            {new Date(ev.receivedAt).toLocaleTimeString(i18n.language)}
                           </small>
                         </div>
                         <div className="mori-op-event-text" style={{ opacity: ev.textContent ? 1 : 0.65 }}>
                           {ev.textContent ||
                             (ev.attachments.length
-                              ? `[附件 × ${ev.attachments.length}: ${ev.attachments.map((a) => a.unsupportedReason || a.fileName || a.kind).join(", ")}]`
-                              : "（空文本）")}
+                              ? moriOperatorUiText("[附件 × {{v0}}: {{v1}}]", {v0: ev.attachments.length, v1: ev.attachments.map((a) => a.unsupportedReason || a.fileName || a.kind).join(", ")})
+                              : moriOperatorUiText("（空文本）"))}
                         </div>
                       </div>
                     );
@@ -1350,7 +1351,7 @@ export function MoriOperatorInspector({
 
             {/* Right pane: Trace detail & Gate 1 prompt preview slot */}
             <div className="mori-op-pane">
-              <span className="mori-op-section-title">{moriOperatorUiText("决策轨迹与分诊白盒")}</span>
+              <span className="mori-op-section-title">{moriOperatorUiText("收件记录与历史诊断")}</span>
               {loadingTrace ? (
                 <p className="mori-op-empty">{moriOperatorUiText("正在加载追踪详情…")}</p>
               ) : !traceDetail ? (
@@ -1366,8 +1367,8 @@ export function MoriOperatorInspector({
                     <span
                       title={
                         traceDetail.batch.chatType === "group"
-                          ? `群 ${traceDetail.batch.chatId}`
-                          : `私聊 ${traceDetail.batch.chatId}`
+                          ? moriOperatorUiText("群 {{v0}}", {v0: traceDetail.batch.chatId})
+                          : moriOperatorUiText("私聊 {{v0}}", {v0: traceDetail.batch.chatId})
                       }
                     >
                       {moriOperatorUiText("来源")}{" "}
@@ -1393,7 +1394,7 @@ export function MoriOperatorInspector({
                     <span>
                       {moriOperatorUiText("状态")}{" "}
                       <strong className="mori-op-batch-state">
-                        {batchStatusMeta?.label ?? traceDetail.batch.status}
+                        {moriOperatorUiText(batchStatusMeta?.label ?? traceDetail.batch.status)}
                       </strong>
                     </span>
                     <span>{moriOperatorUiText("优先级 P")}{traceDetail.batch.priority}</span>
@@ -1425,9 +1426,9 @@ export function MoriOperatorInspector({
                           <div className="mori-op-timeline-head">
                             <span className="mori-op-mono mori-op-timeline-seq">{step.seq}</span>
                             <strong className="mori-op-timeline-stage">
-                              {TRACE_STAGE_LABELS[step.stage] ?? step.stage}
+                              {moriOperatorUiText(TRACE_STAGE_LABELS[step.stage] ?? step.stage)}
                             </strong>
-                            <span className="mori-op-badge">{stepMeta.label}</span>
+                            <span className="mori-op-badge">{moriOperatorUiText(stepMeta.label)}</span>
                             {step.durationMs !== undefined ? (
                               <span className="mori-muted mori-op-mono mori-op-timeline-duration">
                                 {step.durationMs} ms
@@ -1448,14 +1449,14 @@ export function MoriOperatorInspector({
                                 </SettingsButton>
                               ) : null}
                               <small className="mori-muted mori-op-mono">
-                                {new Date(step.occurredAt).toLocaleTimeString("zh-CN")}
+                                {new Date(step.occurredAt).toLocaleTimeString(i18n.language)}
                               </small>
                             </div>
                           </div>
                           <p className="mori-op-timeline-summary">{step.summary}</p>
                           {step.error ? (
                             <p className="mori-error" style={{ margin: 0 }}>
-                              {step.error}
+                              <UserFacingErrorText error={step.error} />
                             </p>
                           ) : null}
                           {Object.keys(step.detail).length > 0 ? (
@@ -1486,10 +1487,10 @@ export function MoriOperatorInspector({
                   </div>
 
                   <div className="mori-op-triage">
-                    <span className="mori-op-section-title">{moriOperatorUiText("第一关分诊")}</span>
+                    <span className="mori-op-section-title">{moriOperatorUiText("历史判别记录")}</span>
                     {traceDetail.triageRuns.length === 0 ? (
                       <p className="mori-op-empty">
-                        {moriOperatorUiText("当前批次尚未执行第一关分诊调用（例如处于「仅观察模式」）。可在「策略配置」Tab\n                        中配置模型后直接用 Dry-Run 测试。")}
+                        {moriOperatorUiText("暂无历史判别记录。")}
                       </p>
                     ) : (
                       traceDetail.triageRuns.map((run) => <TriageRunWhiteboxCard key={run.id} run={run} />)

@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { reviewWorkerResults } from "../src/main/mori-assistant-review";
 import type { MoriAssistantDeps } from "../src/main/mori-assistant-service";
 import { parseAssistantSettings } from "../src/main/mori-assistant-store";
 import { AssistantSubtasks, type WorkerEvents } from "../src/main/mori-assistant-subtasks";
@@ -181,103 +180,6 @@ test("继承浏览器工具后分身可以审批执行脚本，列表和操作�
   expect(approvals).toHaveLength(1);
 });
 
-test("本体验收按来源分组，返工限制写入权限，同组最终只汇报一次", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "mori-review-"));
-  const host = makeHost(dir);
-  const reports: string[] = [];
-  const groups: string[][] = [];
-  host.review = async (items) => {
-    groups.push(items.map((t) => t.title));
-    const a = items.find((t) => t.title === "A");
-    if (a && !a.revision) return { decision: "rework", taskId: a.taskId, text: "补全来源" };
-    if (a) {
-      expect(a.binding.resources).toEqual(["browser"]);
-      expect(a.binding.assistantTools).toBeUndefined();
-    }
-    return {
-      decision: "accept",
-      text: items
-        .map((t) => t.title)
-        .sort()
-        .join("+"),
-    };
-  };
-  host.report = async (t) => {
-    reports.push(t.threadId + " " + t.reviewText);
-  };
-  const workers = new AssistantSubtasks(host);
-  try {
-    for (const title of ["A", "B", "C"]) {
-      workers.start(
-        title === "C" ? { threadId: "other" } : origin,
-        title,
-        title,
-        title,
-        { ...binding, assistantTools: ["mori_run_project_bash"], resources: ["computer", "mcp", "files", "browser"] },
-        undefined,
-        undefined,
-        "same",
-      );
-    }
-    await until(() => reports.length === 2);
-    expect(reports.sort()).toEqual(["other C", "owner A+B"]);
-    expect(groups).toHaveLength(3);
-    expect(workers.list(origin)[0]?.review).toBe("rework");
-    expect(workers.list(origin).filter((t) => t.review === "accepted")).toHaveLength(2);
-  } finally {
-    await workers.close();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("本体验收格式错误不外发，人工重试只重新验收", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "mori-review-fail-"));
-  const host = makeHost(dir);
-  let attempts = 0,
-    runs = 0;
-  const reports: string[] = [];
-  const create = host.create;
-  host.create = (task, events) => {
-    runs++;
-    return create(task, events);
-  };
-  host.review = async (items, signal) =>
-    reviewWorkerResults(items, settings, dir, signal, async (handlers) => ({
-      openThread: async () => "isolated",
-      canSteer: false,
-      steer: async () => {},
-      cancel: async () => {},
-      close: async () => {},
-      send: async () => {
-        expect(handlers.tools).toHaveLength(0);
-        handlers.onText(
-          "r",
-          attempts++ === 0 ? "bad" : JSON.stringify({ decision: "accept", text: "已验证" }),
-          true,
-        );
-      },
-    }));
-  host.report = async (t) => {
-    reports.push(t.reviewText!);
-  };
-  const workers = new AssistantSubtasks(host);
-  try {
-    const task = workers.start(origin, "first", "原始结果", "go", binding);
-    await until(() => workers.list()[0]?.review === "failed");
-    expect(reports).toEqual([]);
-    await workers.controlFromDesktop(
-      { action: "review", commandId: "retry", taskId: task.taskId, runId: task.runId },
-      origin.threadId,
-    );
-    await until(() => reports.length === 1);
-    expect(runs).toBe(1);
-    expect(reports).toEqual(["已验证"]);
-  } finally {
-    await workers.close();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test("原生恢复需明确操作，只发送补充，不重放第一次指令，旧轮次无法停止新轮次", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "mori-recover-native-"));
   const host = makeHost(dir);
@@ -349,22 +251,14 @@ test("原生恢复需明确操作，只发送补充，不重放第一次指令�
   }
 });
 
-test("分身独立配置仅保存账号引用，拒绝重复名称、未知默认项与无代次 ACP", () => {
-  const p = {
-    name: "调研",
-    agent: "codex",
-    model: "my-model",
-    modelSource: "chatgpt",
-    accountId: "a",
-    token: "no",
-  };
-  const parsed = parseAssistantSettings({ subtaskProfiles: [p], defaultSubtaskProfile: "调研" });
-  expect(parsed.subtaskProfiles[0]).not.toHaveProperty("token");
-  expect(() => parseAssistantSettings({ subtaskProfiles: [p, p] })).toThrow("唯一名称");
-  expect(() => parseAssistantSettings({ defaultSubtaskProfile: "missing" })).toThrow("不存在");
-  expect(() =>
-    parseAssistantSettings({ subtaskProfiles: [{ ...p, modelSource: "acp", agent: "grok" }] }),
-  ).toThrow("ACP");
+test("历史分身配置仅保留安全元数据，损坏的已退役配置不阻止本体启动", () => {
+  const old={name:"调研",agent:"codex",model:"my-model",modelSource:"chatgpt",accountId:"a",token:"must-not-persist"};
+  const current=parseAssistantSettings({subtaskProfiles:[old,old],defaultSubtaskProfile:"removed",subtaskAgent:"invalid",subtaskLimit:50});
+  expect(current.subtaskProfiles).toHaveLength(1);
+  expect(current.subtaskProfiles[0]).not.toHaveProperty("token");
+  expect(current.defaultSubtaskProfile).toBe("");
+  expect(current.subtaskAgent).toBe("inherit");
+  expect(current.subtaskLimit).toBe(3);
 });
 
 test("只有桌面卡片能读取审批参数和成果绝对路径", async () => {
@@ -406,56 +300,21 @@ test("只有桌面卡片能读取审批参数和成果绝对路径", async () =>
   }
 });
 
-test("同组有失败时单独报告失败并标明汇总仅覆盖完成部分", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "mori-partial-"));
-  const host = makeHost(dir),
-    reports: string[] = [];
-  const create = host.create;
-  host.create = async (task, events) => {
-    if (task.title === "B") throw new Error("failed");
-    return create(task, events);
+test("原生完成与失败分别产生执行事实，不再自动启动独立验收会话",async()=>{
+  const dir=await mkdtemp(path.join(tmpdir(),"mori-native-facts-"));
+  const host=makeHost(dir),reports:Array<{title:string;status:string}>=[];
+  const create=host.create;
+  host.create=async(task,events)=>{
+    if(task.title==="B")throw new Error("synthetic failure");
+    return create(task,events);
   };
-  host.review = async (items) => ({ decision: "accept", text: items.map((t) => t.title).join("+") });
-  host.report = async (task) => {
-    reports.push(task.reviewText ?? task.progress);
-  };
-  const workers = new AssistantSubtasks(host);
-  try {
-    for (const title of ["A", "B"])
-      workers.start(origin, title, title, title, binding, undefined, undefined, "same");
-    await until(() => reports.length === 2);
-    expect(reports).toContain("failed");
-    expect(reports.find((r) => r.endsWith("A"))).toContain("仅汇报已完成的部分");
-  } finally {
-    await workers.close();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("删除验收失败的分身仅移除当前记录，重启后保留同组其他任务", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "mori-delete-"));
-  const host = makeHost(dir);
-  host.review = async () => {
-    throw new Error("额度不足");
-  };
-  const workers = new AssistantSubtasks(host);
-  try {
-    const first = workers.start(origin, "a", "A", "go", binding, undefined, undefined, "batch");
-    const second = workers.start(origin, "b", "B", "go", binding, undefined, undefined, "batch");
-    const action = { action: "delete" as const, commandId: "del", taskId: first.taskId, runId: first.runId };
-    await expect(workers.controlFromDesktop(action, origin.threadId)).rejects.toThrow("仍在处理");
-    await until(() => workers.list().every((task) => task.review === "failed"));
-    await expect(workers.control(action, origin)).rejects.toThrow("桌面");
-    await expect(workers.controlFromDesktop(action, "other")).rejects.toThrow("无此分身");
-    await expect(workers.controlFromDesktop({ ...action, runId: "old" }, origin.threadId)).rejects.toThrow("轮次");
-    await workers.controlFromDesktop(action, origin.threadId);
-    expect(workers.list().map((task) => task.taskId)).toEqual([second.taskId]);
-    const restored = new AssistantSubtasks(host);
-    restored.load();
-    expect(restored.list()).toEqual(workers.list());
-    await restored.close();
-  } finally {
-    await workers.close();
-    await rm(dir, { recursive: true, force: true });
-  }
+  host.report=async task=>{reports.push({title:task.title,status:task.status});};
+  const workers=new AssistantSubtasks(host);
+  try{
+    for(const title of ["A","B"])workers.start(origin,title,title,title,binding);
+    await until(()=>reports.length===2);
+    expect(reports).toContainEqual({title:"A",status:"completed"});
+    expect(reports).toContainEqual({title:"B",status:"failed"});
+    expect(workers.list().every(task=>task.review===undefined)).toBe(true);
+  }finally{await workers.close();await rm(dir,{recursive:true,force:true});}
 });

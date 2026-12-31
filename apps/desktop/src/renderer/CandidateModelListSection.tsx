@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { Activity, ArrowDown, ArrowUp, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -274,7 +275,7 @@ export function CandidateModelPanel({
       </div>
 
       {error && !pickerOpen && !pending && (
-        <div className="provider-form-error candidate-panel-error" role="alert">{error}</div>
+        <div className="provider-form-error candidate-panel-error" role="alert"><UserFacingErrorText error={error} /></div>
       )}
       <div className="candidate-panel-body">
         {providerUnavailable && <p className="mcp-field-hint">{providerUnavailable}</p>}
@@ -403,7 +404,7 @@ export function CandidateModelPanel({
                         </span>
                         {draft.lookupError ? (
                           <div className="provider-form-error" role="alert">
-                            {draft.lookupError}
+                            <UserFacingErrorText error={draft.lookupError} />
                             <button type="button" className="settings-secondary-button"
                               onClick={() => void changeEndpoint(candidate, draft.endpointId)}>
                               {t("common.refresh")}
@@ -414,7 +415,7 @@ export function CandidateModelPanel({
                           <span role="status">{t("candidateModels.inUse", { references: referenceText })}</span>
                         )}
                         {duplicate && <span role="alert">{t("candidateModels.alreadyAdded")}</span>}
-                        {error && <div className="provider-form-error" role="alert">{error}</div>}
+                        {error && <div className="provider-form-error" role="alert"><UserFacingErrorText error={error} /></div>}
                         <div className="candidate-endpoint-actions">
                           <button type="button" className="settings-secondary-button" disabled={saving}
                             onClick={() => { setPending(undefined); setError(""); }}>
@@ -633,7 +634,7 @@ function CandidateModelPickerModal({
           )}
           {error && (
             <div className="provider-form-error" role="alert">
-              {error}
+              <UserFacingErrorText error={error} />
             </div>
           )}
           <div className="candidate-picker-tabs" role="tablist">

@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Check,
@@ -587,7 +588,7 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
         <div className="git-graph-modal-body">
           <div className="git-graph-modal-list-wrap">
             {error && commits.length === 0 ? (
-              <p className="git-graph-modal-error">{error}</p>
+              <p className="git-graph-modal-error"><UserFacingErrorText error={error} /></p>
             ) : loading && commits.length === 0 ? (
               <p className="git-graph-modal-loading">
                 <Loader2 size={14} className="is-spinning" aria-hidden /> {t("common.loading")}
@@ -677,7 +678,7 @@ export function WorkspaceGitGraphModal(props: WorkspaceGitGraphModalProps) {
                         transform: `translateY(${virtualizer.getTotalSize()}px)`,
                       }}
                     >
-                      <span>{loadMoreError}</span>
+                      <span><UserFacingErrorText error={loadMoreError} /></span>
                       <button
                         type="button"
                         className="git-graph-modal-retry-btn"

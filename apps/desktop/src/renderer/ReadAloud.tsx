@@ -1,3 +1,5 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
+import { i18n } from "./i18n";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -61,7 +63,7 @@ class DesktopReadAloudPlayer implements ReadAloudPlayer {
   private generation = 0;
   stop(): void {
     ++this.generation;
-    this.finish?.(new Error("朗读已停止。"));
+    this.finish?.(new Error(i18n.t("desktopGlobal.readAloud.stopped")));
   }
   play(bytes: Uint8Array, mimeType: string, onStarted: () => void): Promise<void> {
     const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mimeType }));
@@ -81,7 +83,7 @@ class DesktopReadAloudPlayer implements ReadAloudPlayer {
       };
       this.finish = finish;
       audio.onended = () => finish();
-      audio.onerror = () => finish(new Error("朗读音频播放失败。"));
+      audio.onerror = () => finish(new Error(i18n.t("desktopGlobal.readAloud.audioFailed")));
       void audio
         .play()
         .then(() => {
@@ -91,7 +93,7 @@ class DesktopReadAloudPlayer implements ReadAloudPlayer {
     });
   }
   async speak(sourceText: string, onStarted: () => void): Promise<void> {
-    if (!("speechSynthesis" in window)) throw new Error("当前设备不支持系统朗读。");
+    if (!("speechSynthesis" in window)) throw new Error(i18n.t("desktopGlobal.readAloud.unsupported"));
     const generation = this.generation;
     const engine = window.speechSynthesis;
     let voices = engine.getVoices();
@@ -109,14 +111,14 @@ class DesktopReadAloudPlayer implements ReadAloudPlayer {
     }
     if (generation !== this.generation) return;
     const text = markdownToSpeechText(sourceText);
-    if (!text) throw new Error("正文中没有可朗读的内容。");
+    if (!text) throw new Error(i18n.t("desktopGlobal.readAloud.empty"));
     const language = /[\u3400-\u9fff]/u.test(text) ? /^(zh|cmn|yue)/i : /^en/i;
     const selectedVoice = localStorage.getItem("eco.readAloud.systemVoice");
     const voice = selectedVoice
       ? voices.find((entry) => entry.localService && entry.voiceURI === selectedVoice)
       : voices.find((entry) => entry.localService && language.test(entry.lang));
-    if (selectedVoice && !voice) throw new Error("所选系统音色已不可用，请在朗读面板中重新选择。");
-    if (!voice) throw new Error("当前设备没有适用于正文语言的系统本地音色。");
+    if (selectedVoice && !voice) throw new Error(i18n.t("desktopGlobal.readAloud.voiceUnavailable"));
+    if (!voice) throw new Error(i18n.t("desktopGlobal.readAloud.noVoice"));
     for (const segment of splitSpeechText(text)) {
       if (generation !== this.generation) return;
       await new Promise<void>((resolve, reject) => {
@@ -137,7 +139,7 @@ class DesktopReadAloudPlayer implements ReadAloudPlayer {
         this.finish = finish;
         utterance.onstart = onStarted;
         utterance.onend = () => finish();
-        utterance.onerror = (event) => finish(new Error(`系统朗读失败：${event.error}`));
+        utterance.onerror = (event) => finish(new Error(i18n.t("desktopGlobal.readAloud.systemFailure",{detail:event.error})));
         engine.speak(utterance);
       });
     }
@@ -148,7 +150,7 @@ const storedEngine =
   typeof localStorage === "undefined" ? null : localStorage.getItem("eco.readAloud.engine");
 export const readAloud = new ReadAloudController(
   () => {
-    if (!window.eco?.startReadAloud) throw new Error("当前桌面版本不支持正文朗读，请升级 Mori。");
+    if (!window.eco?.startReadAloud) throw new Error(i18n.t("desktopGlobal.readAloud.upgrade"));
     return window.eco;
   },
   new DesktopReadAloudPlayer(),
@@ -433,7 +435,7 @@ export function ThreadNotificationControls({
                     {error ? (
                       <div className="read-aloud-error" role="alert">
                         <AlertCircle size={15} aria-hidden />
-                        <p>{error}</p>
+                        <p><UserFacingErrorText error={error} /></p>
                       </div>
                     ) : null}
                   </>

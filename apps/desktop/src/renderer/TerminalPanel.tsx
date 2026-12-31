@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { startPointerDragSession } from "./pointer-drag-session";
 import { Clock3, Loader2, Plus, Server, Terminal as TerminalIcon, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -494,7 +495,7 @@ export function TerminalPanel({
               ) : null}
               {error ? (
                 <p className="terminal-panel-error" role="alert">
-                  {error}
+                  <UserFacingErrorText error={error} />
                 </p>
               ) : null}
               {!error &&

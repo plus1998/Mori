@@ -13,7 +13,7 @@ import { MoriAssistantService } from "../src/main/mori-assistant-service";
 import { MoriScheduledActions } from "../src/main/mori-scheduled-actions";
 import { ConversationStore } from "../src/main/conversation-store";
 import { SchedulingStore } from "../src/main/scheduling-store";
-import type { IMChannelAdapter, OutboundMention } from "../src/shared/im-channel";
+import type { IMChannelAdapter, OutboundMention, NormalizedInboundMessage } from "../src/shared/im-channel";
 import type { MoriScheduledNotification } from "../src/shared/mori-scheduled-action";
 
 function createTestSecretCodec(): OperatorSecretCodec {
@@ -41,7 +41,7 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
       assistantInstructions({ ...host, ...overrides }, DEFAULT_MORI_ASSISTANT_SETTINGS, "test");
     expect(instructions({})).toContain("周期检查和持续监控优先使用跟进清单");
     expect(instructions({ worker: true })).toContain("mori_work_upsert");
-    for (const variant of [{ reviewer: true }, { worker: true, tools: [] }, { tools: [] }]) {
+    for (const variant of [{ worker: true, tools: [] }, { tools: [] }]) {
       expect(instructions(variant)).not.toContain("mori_work_upsert");
     }
   });
@@ -348,7 +348,7 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
 
   test("origin-channel reminder routing: Feishu reminders & work items stay on Feishu instead of desktop", async () => {
     const dir = makeTempDir("mori-feishu-origin-");
-    const sentTexts: Array<{ chatId: string; text: string; mentions?: OutboundMention[]; replyInThread?: boolean }> = [];
+    const sentTexts: Array<{ chatId: string; text: string; replyToMessageId?:string; mentions?: OutboundMention[]; replyInThread?: boolean }> = [];
 
     const mockFeishuAdapter: IMChannelAdapter = {
       id: "feishu:work_dev",
@@ -358,6 +358,7 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
         interactiveCards: true,
         cardUpdateInPlace: true,
         recallMessage: true,
+        urgentMessage: true,
         reactions: true,
         threads: true,
         inboundImages: true,
@@ -372,6 +373,7 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
         sentTexts.push({
           chatId: address.chatId,
           text,
+          ...(address.replyToMessageId?{replyToMessageId:address.replyToMessageId}:{}),
           ...(options?.mentions ? { mentions: options.mentions } : {}),
           ...(options?.replyInThread !== undefined ? { replyInThread: options.replyInThread } : {}),
         });
@@ -406,7 +408,7 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
 
     try {
       // Save active Feishu channel
-      host.saveFeishuChannel({
+      await host.saveFeishuChannel({
         channelId: "feishu:work_dev",
         displayName: "研发飞书",
         appSecret: "secret_123",
@@ -505,14 +507,57 @@ describe("Assistant Work Tracker (Store + MCP Tools + Proactive Follow-up)", () 
         actions.assert("thr_feishu_chat", { type: "reminder" }, { channel: "feishu" }),
       ).toThrow(/缺少目标会话信息/);
 
-      // 3. Delivering scheduled reminder sends directly to Feishu group and @mentions requester
+      // 3. A legacy destination fragment alone is not an authenticated
+      // original request. Verify no fallback send, then stage the exact fake
+      // platform human event and current owner authorization.
+      await expect(host.sendFeishuScheduledNotification(feishuTarget,"未核验来源的提醒","legacy-unverified")).rejects.toThrow(/无法核验/);
+      expect(sentTexts).toHaveLength(0);
+      host.store.upsertSyncedMembers(feishuTarget.channelId,"feishu",[{
+        platformUserId:feishuTarget.mentionPlatformUserId,rawName:feishuTarget.mentionDisplayName,
+        isExternalTenant:false,sourceChatIds:[feishuTarget.chatId],
+      }]);
+      const requester=host.bindOwnerIdentity({channelId:feishuTarget.channelId,platformUserId:feishuTarget.mentionPlatformUserId});
+      await expect(host.sendFeishuScheduledNotification(feishuTarget,"有账号但没有原消息","missing-anchor")).rejects.toThrow(/无法核验/);
+      expect(sentTexts).toHaveLength(0);
+      const original:NormalizedInboundMessage={platform:"feishu",channelId:feishuTarget.channelId,
+        platformEventId:"ev_original_remind_001",platformMessageId:feishuTarget.replyToMessageId,
+        senderType:"user",senderPlatformId:feishuTarget.mentionPlatformUserId,text:"提醒我提交订单图工作台的代码",
+        mentionedBot:true,attachments:[],occurredAt:new Date().toISOString(),rawMeta:{},
+        address:{platform:"feishu",channelId:feishuTarget.channelId,chatType:"group",chatId:feishuTarget.chatId,
+          threadKey:"main",replyToMessageId:feishuTarget.replyToMessageId}};
+      const authority=host.topicAuthority(original,requester);
+      const inbox=host.store.stageInbound(original,{platform:"feishu",channelId:feishuTarget.channelId,targetId:"work_dev",
+        sourceId:original.platformMessageId,scopeId:authority.scopeId,principalId:authority.principalId,authorityVersion:authority.authorityVersion});
+      const consumed=host.store.inbox.claim(inbox.key)!;
+      host.store.inbox.settle(inbox.key,consumed.attemptId!,{state:"consumed"});
+      expect(host.verifyTopicAuthority(authority)).toBe(true);
+      await expect(host.sendFeishuScheduledNotification({...feishuTarget,chatId:"forged-other-group"},"伪造目标","wrong-address")).rejects.toThrow(/无法核验/);
+      expect(sentTexts).toHaveLength(0);
+
+      // Historical project picker is inert even for an actual bound owner.
+      const oldBatch="legacy-batch-pending";
+      host.store.saveMessageBatch({id:oldBatch,channelId:feishuTarget.channelId,chatId:feishuTarget.chatId,
+        chatType:"group",threadKey:"main",principalId:requester.id,priority:0,combinedText:"旧历史请求",attachments:[],
+        eventIds:[inbox.record.id],status:"awaiting_owner",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()});
+      const historical=await host["handleCardAction"]({platform:"feishu",channelId:feishuTarget.channelId,
+        operatorPlatformId:requester.identities[0]!.platformUserId,cardMessageId:"old_picker",chatId:feishuTarget.chatId,
+        actionName:"pick_project",value:{batchId:oldBatch,projectPath:"/tmp/other-project",mode:"execute"},occurredAt:new Date().toISOString()});
+      expect(historical.toast).toMatchObject({type:"warning",content:expect.stringContaining("旧项目选择卡片已停用")});
+      expect(host.store.getMessageBatch(oldBatch)?.status).toBe("awaiting_owner");
+
+      // Actual authorized original Feishu reply, same occurrence intent.
       const deliveryRes = await host.sendFeishuScheduledNotification(
         feishuTarget,
         "提交订单图工作台代码\n提醒你提交“订单图工作台”的代码",
+        "verified-occurrence-1",
       );
       expect(deliveryRes.messageId).toBe("om_sent_1");
       expect(sentTexts.length).toBe(1);
       expect(sentTexts[0]?.chatId).toBe("oc_group_orders");
+      expect(sentTexts[0]?.replyToMessageId).toBe("om_orig_001");
+      expect(await host.sendFeishuScheduledNotification(feishuTarget,
+        "提交订单图工作台代码\n提醒你提交“订单图工作台”的代码","verified-occurrence-1")).toEqual(deliveryRes);
+      expect(sentTexts).toHaveLength(1);
       expect(sentTexts[0]?.replyInThread).toBe(false);
       expect(sentTexts[0]?.mentions).toEqual([
         { platformUserId: "ou_requester_1", displayName: "黎家亮" },
@@ -785,4 +830,39 @@ test("飞书同会话主人可按回执批量更新，旧版本、暂停、其�
   } finally {
     store.close();
   }
+});
+
+test("follow-up scheduler does not let an in-flight item or same-item old cooldown suppress another due occurrence",async()=>{
+  const dir=makeTempDir("mori-followup-independent-"),seen:string[]=[];
+  let release!:()=>void;
+  const gate=new Promise<void>(r=>release=r);
+  let slowId:string|undefined;
+  const host=new OperatorHost({assistantId:"personal",assistantKind:"personal",dataDir:dir,dbPath:path.join(dir,"owner.sqlite"),
+    secretCodec:createTestSecretCodec(),desktopProjects:()=>[],workFollowUpScanIntervalMs:0,workFollowUpCooldownMs:600000,
+    isAssistantEnabledForFollowUp:()=>true,runWorkTrackerFollowUp:async({items})=>{
+      expect(items).toHaveLength(1);
+      const id=items[0]!.item.id;seen.push(id);
+      if(id===slowId)await gate;
+      return {attemptedItemIds:[id],replyText:"已核查"};
+    }});
+  try{
+    const due=new Date(Date.now()-1000).toISOString();
+    const slow=host.saveWorkItem({title:"长期检查",nextFollowUpAt:due,followUpPolicy:"check_only"});slowId=slow.id;
+    const first=host.runDueWorkFollowUpSweep("scheduled_scan");
+    for(let n=0;n<100&&!seen.includes(slow.id);n++)await Bun.sleep(5);
+    expect(seen).toEqual([slow.id]);
+    expect(host.store.getWorkItem(slow.id)?.lastFollowUpAt).toBeUndefined();
+    const independent=host.saveWorkItem({title:"另一项定时提醒",nextFollowUpAt:due,followUpPolicy:"remind_owner"});
+    expect((await host.runDueWorkFollowUpSweep("scheduled_scan")).itemIds).toEqual([independent.id]);
+    expect(seen).toEqual([slow.id,independent.id]);
+    // The next owner-scheduled occurrence has its own time, not the old
+    // ten-minute repeat-safety cooldown.
+    const soon=new Date(Date.now()+20).toISOString();
+    host.saveWorkItem({id:independent.id,expectedRevision:host.store.getWorkItem(independent.id)!.revision,nextFollowUpAt:soon});
+    await Bun.sleep(35);
+    expect((await host.runDueWorkFollowUpSweep("scheduled_scan")).itemIds).toEqual([independent.id]);
+    expect(seen).toEqual([slow.id,independent.id,independent.id]);
+    release();expect((await first).itemIds).toEqual([slow.id]);
+    expect(host.store.getWorkItem(slow.id)?.lastFollowUpAt).toBeTruthy();
+  }finally{release();await host.close();fs.rmSync(dir,{recursive:true,force:true});}
 });

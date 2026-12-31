@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { formatRatePerMillion } from "@eco/runtime/models-dev-pricing";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import type { CommitModelPricingHint, RoutePricingHint } from "../shared/ipc";
@@ -12,12 +13,13 @@ function formatCompactRate(usd: number): string {
 }
 
 export function CommitModelPricingCompact({ hint }: CommitModelPricingCompactProps) {
+  const { t } = useTranslation();
   const rates = hint?.rates;
 
   if (!rates || rates.inputPerM <= 0 || rates.outputPerM <= 0) {
     if (hint && !hint.pricingResolved) {
       return (
-        <span className="git-commit-model-pricing-unknown" title="定价未知">
+        <span className="git-commit-model-pricing-unknown" title={t("desktopGlobal.pricing.unknown")}>
           —
         </span>
       );
@@ -27,11 +29,11 @@ export function CommitModelPricingCompact({ hint }: CommitModelPricingCompactPro
 
   return (
     <span className="git-commit-model-pricing-compact" title={hint?.pricingLabel}>
-      <span className="git-commit-model-price git-commit-model-price-in" title="输入 /M">
+      <span className="git-commit-model-price git-commit-model-price-in" title={t("desktopGlobal.pricing.input")}>
         <ArrowUp size={11} strokeWidth={2.25} aria-hidden />
         <span>{formatCompactRate(rates.inputPerM)}</span>
       </span>
-      <span className="git-commit-model-price git-commit-model-price-out" title="输出 /M">
+      <span className="git-commit-model-price git-commit-model-price-out" title={t("desktopGlobal.pricing.output")}>
         <ArrowDown size={11} strokeWidth={2.25} aria-hidden />
         <span>{formatCompactRate(rates.outputPerM)}</span>
       </span>

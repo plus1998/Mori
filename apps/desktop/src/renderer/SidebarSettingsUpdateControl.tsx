@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { CircleAlert, CircleHelp, Download, ExternalLink, LoaderCircle, RotateCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { DesktopUpdateState } from "../shared/desktop-update";
@@ -47,7 +48,7 @@ export function SidebarSettingsUpdateControl({
         if (action.error === "NETWORK_ERROR") {
           return t("update.errorNetwork");
         }
-        return action.error ? `${t("update.error")}: ${action.error}` : t("update.error");
+        return action.error ? `${t("update.error")}: ${formatUserFacingError(action.error, { translate: t })}` : t("update.error");
       case "manual":
         return action.manualReason === "unsigned_macos"
           ? t("update.macosManualHint")

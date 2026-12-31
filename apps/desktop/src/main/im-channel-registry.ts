@@ -11,11 +11,14 @@ import type {
   MemberSyncResult,
   NormalizedCardAction,
   NormalizedInboundMessage,
+  NormalizedInboundRecall,
   OutboundCardSpec,
   OutboundFileSource,
   OutboundImageSource,
   OutboundSendOptions,
   ReactionEmoji,
+  UrgentMessageResult,
+  UrgentMessageType,
 } from "../shared/im-channel";
 
 function formatOutboundImagePreview(image: OutboundImageSource): string {
@@ -43,7 +46,7 @@ function formatOutboundFilePreview(file: OutboundFileSource): string {
 }
 
 export interface OutboundAuditEvent {
-  action: "send_text" | "send_card" | "send_image" | "send_file" | "patch_card" | "send_direct" | "recall";
+  action: "send_text" | "send_card" | "send_image" | "send_file" | "patch_card" | "send_direct" | "recall" | "urgent";
   channelId: string;
   platformMessageId: string;
   chatType?: "direct" | "group";
@@ -55,6 +58,7 @@ export interface OutboundAuditEvent {
 
 export interface IMChannelRegistryCallbacks {
   onMessage(message: NormalizedInboundMessage): Promise<void>;
+  onRecall?(recall: NormalizedInboundRecall): Promise<void>;
   onCardAction(action: NormalizedCardAction): Promise<CardActionResponse>;
   onStatusChanged(status: ChannelRuntimeStatus): void;
   onOutboundAudit?(event: OutboundAuditEvent): void;
@@ -103,6 +107,7 @@ export class IMChannelRegistry {
     if (this.started.has(channelId)) return;
     const handlers: IMChannelHandlers = {
       onMessage: (message) => this.callbacks.onMessage(message),
+      ...(this.callbacks.onRecall ? { onRecall: (recall) => this.callbacks.onRecall!(recall) } : {}),
       onCardAction: (action) => this.callbacks.onCardAction(action),
       onStatusChanged: (status) => this.callbacks.onStatusChanged(status),
     };
@@ -157,6 +162,8 @@ export class IMChannelRegistry {
     const res = await adapter.sendText(address, text, {
       replyInThread,
       ...(opts?.mentions && opts.mentions.length > 0 ? { mentions: opts.mentions } : {}),
+      ...(opts?.deliveryUuid ? {deliveryUuid:opts.deliveryUuid}:{}),
+      ...(opts?.assertBeforeSend?{assertBeforeSend:opts.assertBeforeSend}:{}),
     });
     if (res.messageId) {
       this.callbacks.onOutboundAudit?.({
@@ -190,6 +197,8 @@ export class IMChannelRegistry {
     const res = await adapter.sendCard(address, card, {
       replyInThread,
       ...(opts?.mentions && opts.mentions.length > 0 ? { mentions: opts.mentions } : {}),
+      ...(opts?.deliveryUuid ? {deliveryUuid:opts.deliveryUuid}:{}),
+      ...(opts?.assertBeforeSend?{assertBeforeSend:opts.assertBeforeSend}:{}),
     });
     if (res.messageId) {
       this.callbacks.onOutboundAudit?.({
@@ -217,7 +226,7 @@ export class IMChannelRegistry {
     }
     const replyInThread =
       (opts?.replyInThread ?? address.inThread === true) && adapter.capabilities.threads;
-    const res = await adapter.sendImage(address, image, { replyInThread });
+    const res = await adapter.sendImage(address, image, { replyInThread, ...(opts?.deliveryUuid?{deliveryUuid:opts.deliveryUuid}:{}),...(opts?.assertBeforeSend?{assertBeforeSend:opts.assertBeforeSend}:{}),...(opts?.approvedAttachmentSha256?{approvedAttachmentSha256:opts.approvedAttachmentSha256}:{}) });
     if (res.messageId) {
       this.callbacks.onOutboundAudit?.({
         action: "send_image",
@@ -244,7 +253,7 @@ export class IMChannelRegistry {
     }
     const replyInThread =
       (opts?.replyInThread ?? address.inThread === true) && adapter.capabilities.threads;
-    const res = await adapter.sendFile(address, file, { replyInThread });
+    const res = await adapter.sendFile(address, file, { replyInThread, ...(opts?.deliveryUuid?{deliveryUuid:opts.deliveryUuid}:{}),...(opts?.assertBeforeSend?{assertBeforeSend:opts.assertBeforeSend}:{}),...(opts?.approvedAttachmentSha256?{approvedAttachmentSha256:opts.approvedAttachmentSha256}:{}) });
     if (res.messageId) {
       this.callbacks.onOutboundAudit?.({
         action: "send_file",
@@ -291,10 +300,29 @@ export class IMChannelRegistry {
     });
   }
 
+  async urgentMessage(
+    channelId: string,
+    messageId: string,
+    userIds: readonly string[],
+    urgentType: UrgentMessageType = "app",
+  ): Promise<UrgentMessageResult> {
+    const adapter = this.require(channelId);
+    if (!adapter.capabilities.urgentMessage || !adapter.urgentMessage) {
+      throw new Error(`通道 ${channelId}（${adapter.platform}）不支持消息加急能力。`);
+    }
+    const result = await adapter.urgentMessage(messageId, userIds, urgentType);
+    this.callbacks.onOutboundAudit?.({
+      action: "urgent",
+      channelId,
+      platformMessageId: messageId,
+    });
+    return result;
+  }
+
   async sendDirectToUser(
     channelId: string,
     platformUserId: string,
-    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource },
+    payload: { text?: string; card?: OutboundCardSpec; image?: OutboundImageSource; file?: OutboundFileSource; deliveryUuid?:string; assertBeforeSend?:()=>void; approvedAttachmentSha256?:string },
   ): Promise<{ messageId: string; imageKey?: string; fileKey?: string; fileName?: string }> {
     const adapter = this.require(channelId);
     if (!adapter.capabilities.directMessageByUser || !adapter.sendDirectToUser) {

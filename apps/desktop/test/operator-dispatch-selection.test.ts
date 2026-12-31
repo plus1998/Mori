@@ -8,6 +8,7 @@ import {
 import { validateOperatorPolicyBundle } from "../src/shared/im-operator-policy-validator";
 import { createDispatchProbe } from "../src/main/operator-dispatch-probe";
 import { selectDispatch, type DispatchProbe } from "../src/main/operator-dispatch-selection";
+import { selectRecommendedAccount } from "../src/main/recommended-account-resolver";
 import { codexDispatchQuota } from "../src/shared/operator-dispatch-quota";
 
 const now = Date.now();
@@ -241,4 +242,34 @@ test("manual dispatch prioritizes the earliest Codex billing date without overri
   });
   expect((await selectDispatch(candidates, "/", undefined, probe)).accountId).toBe("ending");
   expect((await selectDispatch(candidates, "/", undefined, probe, { accountId: "ample" })).accountId).toBe("ample");
+});
+
+
+test("explicit ACP Neon uses exact native ID and independent High without changing configured account pool",async()=>{
+  const modelId="gemini-4-neon",other="gemini-helium";
+  const catalog=(selected:string)=>({modelId:selected,models:[{id:modelId,displayName:"Gemini Neon"},{id:other,displayName:"Gemini Helium"}],thinkingLevels:selected===modelId?[{value:"high",label:"High"}]:[{value:"low",label:"Low"}]});
+  const quota={fetchedAt:now,windows:[{id:"weekly",name:"Weekly",group:"Gemini Models",window:"weekly" as const,remainingFraction:0.99,resetAt:late},{id:"short",name:"Five Hour",group:"Gemini Models",window:"5h" as const,remainingFraction:0.99,resetAt:early}]};
+  const probes:Array<[string,string]>=[];
+  const probe=createDispatchProbe({defaults:()=>({}) as never,checkRoute:()=>{throw Error("unexpected API route");},codex:async()=>{throw Error("unexpected Codex");},
+    agy:async()=>({catalog:catalog(other),quota}),agyModel:async(id,model)=>{probes.push([id,model]);return catalog(model);},grok:async()=>{throw Error("unexpected Grok");},grokModels:async()=>[],defaultGrok:()=>undefined});
+  const policy:OperatorDispatchDefaults={coreKind:"acp",bashReviewMode:"always",dispatchMode:"recommended",recommendedAccounts:{providers:[{provider:"codex",modelId:"some-codex"},{provider:"antigravity",modelId,thinkingLevel:"high"}]}};
+  const explicit={coreKind:"acp" as const,acpAgentId:"antigravity" as const,modelId,antigravityThinkingLevel:"high"};
+  const exact=await selectDispatch(policy,"/fixture",undefined,probe,{...explicit,antigravityAccountId:"agy-allowed"});
+  expect(exact).toMatchObject({coreKind:"acp",modelId,antigravityAccountId:"agy-allowed",antigravityThinkingLevel:"high",bashReviewMode:"always"});
+  expect(probes).toEqual([["agy-allowed",modelId]]);
+  for(const bad of ["Gemini Neon (High)","gemini-neon-high"])
+    await expect(selectDispatch(policy,"/fixture",undefined,probe,{...explicit,modelId:bad,antigravityAccountId:"agy-allowed"})).rejects.toThrow("模型不可用");
+  await expect(selectDispatch(policy,"/fixture",undefined,probe,{...explicit,antigravityAccountId:"agy-allowed",antigravityThinkingLevel:"invented"})).rejects.toThrow("不支持思考强度");
+  await expect(selectDispatch(policy,"/fixture",undefined,probe,{...explicit,providerId:"antigravity",antigravityAccountId:"agy-allowed"})).rejects.toThrow("不匹配");
+  const requested:Array<[string,string|undefined]>=[];
+  const narrowed=await selectDispatch(policy,"/fixture",undefined,probe,explicit,rule=>{
+    expect(rule.providers).toEqual([{provider:"antigravity",modelId,thinkingLevel:"high"}]);
+    return selectRecommendedAccount(rule,{pools:{codex:{ids:["codex"]},antigravity:{ids:["agy-allowed"]},grok:{ids:[]}},
+      listCodexAccountIds:()=>{throw Error("must not fall back");},codex:async()=>{throw Error("must not fall back");},
+      listAntigravityAccounts:()=>[{id:"agy-allowed",generation:"gen"},{id:"outside",generation:"gen"}],
+      agy:async(id,_gen,model)=>{requested.push([id,model]);return {quota,catalog:catalog(model??other)};},listGrokAccounts:()=>[],grok:async()=>undefined,grokModels:async()=>[],now:()=>now});
+  });
+  expect(narrowed).toMatchObject({coreKind:"acp",antigravityAccountId:"agy-allowed",modelId,antigravityThinkingLevel:"high"});
+  expect(requested).toEqual([["agy-allowed",modelId]]);
+  await expect(selectDispatch(policy,"/fixture",undefined,probe,explicit,async()=>({provider:"antigravity",accountId:"agy-allowed",modelId:other,thinkingLevel:"high",skipped:[]}))).rejects.toThrow("未能满足明确指定");
 });

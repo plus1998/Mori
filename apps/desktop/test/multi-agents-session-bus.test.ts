@@ -394,6 +394,7 @@ test("peer-woken worker does not trigger false idle_unreported, while source-wok
     ],
   ]);
   const busy = new Set<string>(["main"]);
+  const nativeAttempts=new Map<string,{attemptId:string;status:string}>();
   const delivered: SessionDeliverToThreadRequest[] = [];
   const cancelledRuns: Array<{ threadId: string; runId: string }> = [];
 
@@ -482,7 +483,7 @@ test("peer-woken worker does not trigger false idle_unreported, while source-wok
     nativeAgentKeys: () => [],
     thread: (id) => threads.get(id),
     busy: (id) => busy.has(id),
-    latestAttempt: () => undefined,
+    latestAttempt: id=>nativeAttempts.get(id),
     cancel: async (id) => {
       busy.delete(id);
     },
@@ -562,8 +563,10 @@ test("peer-woken worker does not trigger false idle_unreported, while source-wok
   });
   busy.delete(workerApi.conversationId);
   busy.delete(workerRender.conversationId);
-  threads.get(workerApi.conversationId)!.status = "idle";
-  threads.get(workerRender.conversationId)!.status = "idle";
+  threads.get(workerApi.conversationId)!.status = "completed";
+  threads.get(workerRender.conversationId)!.status = "completed";
+  nativeAttempts.set(workerApi.conversationId,{attemptId:"att_api_initial",status:"completed"});
+  nativeAttempts.set(workerRender.conversationId,{attemptId:"att_render_initial",status:"completed"});
   await multiAgents.tick();
 
   const hostNoticesBeforePeer = delivered.filter((d) => d.origin.fromConversationId === "eco-multi-agents");
@@ -577,13 +580,15 @@ test("peer-woken worker does not trigger false idle_unreported, while source-wok
     content: "渲染分支已提交，供联调参考",
     delivery: "queue",
   });
+  nativeAttempts.set(workerApi.conversationId,{attemptId:"att_peer_2",status:"running"});
   await multiAgents.memberAttemptStarted(workerApi.conversationId, "att_peer_2");
   busy.add(workerApi.conversationId);
   threads.get(workerApi.conversationId)!.status = "running";
   await multiAgents.tick();
 
   busy.delete(workerApi.conversationId);
-  threads.get(workerApi.conversationId)!.status = "idle";
+  threads.get(workerApi.conversationId)!.status = "completed";
+  nativeAttempts.get(workerApi.conversationId)!.status="completed";
   await multiAgents.tick();
 
   // Must NOT trigger false idle_unreported because main did not assign new work after workerApi's report.
@@ -596,13 +601,15 @@ test("peer-woken worker does not trigger false idle_unreported, while source-wok
     content: "请补充错误码单测并回报",
     delivery: "steer",
   });
+  nativeAttempts.set(workerApi.conversationId,{attemptId:"att_main_3",status:"running"});
   await multiAgents.memberAttemptStarted(workerApi.conversationId, "att_main_3");
   busy.add(workerApi.conversationId);
   threads.get(workerApi.conversationId)!.status = "running";
   await multiAgents.tick();
 
   busy.delete(workerApi.conversationId);
-  threads.get(workerApi.conversationId)!.status = "idle";
+  threads.get(workerApi.conversationId)!.status = "completed";
+  nativeAttempts.get(workerApi.conversationId)!.status="completed";
   await multiAgents.tick();
 
   // Must fire idle_unreported AND deliver via steer into the running Codex main thread.

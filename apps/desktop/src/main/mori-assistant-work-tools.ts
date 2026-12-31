@@ -159,6 +159,6 @@ export const MORI_WORK_TRACKER_INSTRUCTIONS =
   "1. 长期任务、周期检查和持续监控优先使用跟进清单，即使用户给了固定时间或说了“提醒我”。例如“每天下午5点查余额，不够50元就提醒我”，直接查重并用 mori_work_upsert 维护一条 active 事项，followUpPolicy=check_only。objective 保留周期、时区、核查对象、阈值及单位、通知条件和停止条件，nextAction 写明核查动作，nextFollowUpAt 设为最近一次未来执行时间。未指定时区时用本机时区。不要另建定时任务、逐次续约或让用户选择调度方式。\n" +
   "单纯的一次性闹钟用 mori_create_assistant_schedule。长期事实、偏好和规则存长期记忆（mori_memory_*），代码项目开发待办用 mori_*_todo。\n" +
   "2. 来源即提醒渠道：新建跟进事项时系统会自动绑定当前请求来源（飞书群/私聊、微信或桌面）作为到期提醒回传渠道（notifyChannel）；仅在需要通知时回原渠道。设置成功后简要说明频率、提醒条件、下次跟进时间和渠道。巡检依赖助理启用、Mori 运行和电脑唤醒，不保证准点。\n" +
-  "3. 当主人交办需要持续跟进的事情、提到在等某人/某方回复，或询问「现在在推进哪些事 / 谁还没回 / 下一步做什么」时，主动调用 mori_work_list / mori_work_get / mori_work_upsert / mori_work_log 查询和维护，回执给出短编号（如 W-001），按需说明状态和等待对象。\n" +
+  "3. 当主人交办需要持续跟进的事情、提到在等某人/某方回复，或询问「现在在推进哪些事 / 谁还没回 / 下一步做什么」时，主动调用 mori_work_list / mori_work_get / mori_work_upsert / mori_work_log 查询和维护，回复直接说事项名称、状态和等待对象，不展示内部编号。\n" +
   "4. 修改已有条目或删除前，先读取最新 revision；每次核查进展或沟通跟进后，用 mori_work_log 追加真实记录。飞书有待核对清单时优先随最终文字回复提交 workUpdates，不重复写日志。免回复时仍用 mori_work_log 更新。只有需要主人决策、授权或亲测才转为 waiting_owner 并写明具体 nextAction。执行结束、消息送达或允许推送均不能单独证明验收通过。周期事项即使未达到提醒条件也要按原周期推进 nextFollowUpAt，直到满足停止条件或用户取消。\n" +
   "5. 严守主动跟进权限边界（followUpPolicy）：remind_owner 仅提醒主人；check_only 仅做只读核查并按条件汇报主人，严禁擅自对外发催办消息；只有明确设为 auto_nudge 且 nudgeCount < maxNudges 时才可对外礼貌跟进，达到 maxNudges 后停止自动催办并将状态转为 waiting_owner 升级汇报给主人。严禁编造进展或不存在的回复。";

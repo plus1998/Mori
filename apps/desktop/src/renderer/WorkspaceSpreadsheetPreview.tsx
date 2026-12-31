@@ -1,3 +1,4 @@
+import { formatUserFacingError } from "./user-facing-error";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -82,7 +83,7 @@ export default function WorkspaceSpreadsheetPreview({ url, size }: { url: string
       <div className="workspace-file-browser__status">{t("fileBrowser.spreadsheetNotice")}</div>
       {error ? (
         <p role="alert" className="workspace-file-browser__error">
-          {t("fileBrowser.spreadsheetFailed", { message: error })}
+          {t("fileBrowser.spreadsheetFailed", { message: formatUserFacingError(error, { translate: t }) })}
         </p>
       ) : loading ? (
         <div className="workspace-file-browser__message">{t("fileBrowser.loadingPreview")}</div>

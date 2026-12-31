@@ -76,7 +76,7 @@ List<ComposerReference> buildComposerCapabilityReferences({
 }) {
   const integrations = {
     'browser': ('浏览器', 'browser 浏览器 网页操作'),
-    'videoGeneration': ('视频生成', 'video generation Seedance 视频生成 文生视频 图生视频'),
+    'videoGeneration': ('视频生成', 'video generation Gemini Omni Seedance 视频生成 文生视频 图生视频'),
     'imageGeneration': (
       '创意绘画',
       'imageGeneration image generation drawing 创意绘画 绘图 图片生成',

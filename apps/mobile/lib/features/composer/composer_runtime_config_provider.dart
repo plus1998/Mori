@@ -84,8 +84,8 @@ Future<ThreadRuntimeConfigInput> resolveNewThreadSendRuntimeConfig(
     ),
   );
   if (coreKind == 'acp' && acpAgentId == 'antigravity') {
-    if (sendRuntimeConfig.grokModelId != null) {
-      sendRuntimeConfig = sendRuntimeConfig.copyWith(clearGrokModelId: true);
+    if (sendRuntimeConfig.grokModelId != null || sendRuntimeConfig.grokAccountId != null) {
+      sendRuntimeConfig = sendRuntimeConfig.copyWith(clearGrokModelId: true, clearGrokAccountId: true);
     }
     if (sendRuntimeConfig.antigravityModelId?.trim().isEmpty ?? true) {
       final accountId = sendRuntimeConfig.antigravityAccountId?.trim() ?? '';

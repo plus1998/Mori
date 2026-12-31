@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { AppWindow, Check, Download, RefreshCw, Search, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -229,7 +230,7 @@ export function SkillsSettingsPanel({
             </header>
             <div className="settings-modal-body skills-catalog-modal-body">
               {catalogSearchForm}
-              {catalogError ? <p className="settings-form-error">{catalogError}</p> : null}
+              {catalogError ? <p className="settings-form-error"><UserFacingErrorText error={catalogError} /></p> : null}
               {catalogResult ? (
                 <section className="skills-catalog-results-section">
                   <h3>{t("settings.skills.searchResults")}</h3>
@@ -242,7 +243,7 @@ export function SkillsSettingsPanel({
                   )}
                 </section>
               ) : null}
-              {leaderboardError ? <p className="settings-form-error">{leaderboardError}</p> : null}
+              {leaderboardError ? <p className="settings-form-error"><UserFacingErrorText error={leaderboardError} /></p> : null}
               {leaderboardLoading && leaderboardEntries.length === 0 ? (
                 <p className="settings-empty-hint">{t("settings.skills.loadingLeaderboard")}</p>
               ) : null}

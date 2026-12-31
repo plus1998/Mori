@@ -1,29 +1,35 @@
 import { i18n } from "./i18n";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
-  BookOpen,
   Check,
+  ChevronLeft,
   ChevronRight,
   Circle,
   CircleCheck,
+  CircleAlert,
+  CircleHelp,
+  CircleStop,
+  Clock3,
+  Archive,
+  LoaderCircle,
+  TriangleAlert,
+  MessageCircle,
   ListChecks,
   Pencil,
   Plus,
-  Search,
-  Settings,
   X,
 } from "lucide-react";
 import type { AssistantProfileSummary } from "../shared/mori-assistants";
-import type { MoriAssistantSession } from "../shared/mori-assistant";
-import type { ThreadSummary } from "../shared/ipc";
+import type { MoriAssistantPendingInput } from "../shared/mori-assistant";
+import type { TopicActivityStage, TopicSidebarView, TopicSidebarSession } from "../shared/assistant-topic-activity";
+import { stageText } from "./AssistantTopicActivity";
+import { moriOperatorUiText } from "./mori-ui-copy";
+import { assistantCustomizationGroups, type MoriCustomizationTab } from "./mori-assistant-customizations";
 import {
-  FOREST_MASCOT_KEYS,
-  OCEAN_MASCOT_KEYS,
   defaultBuiltinMascotForAssistant,
   isBuiltinMascotKey,
   petAvatar,
   type AssistantPortrait,
-  type BuiltinMascotKey,
   type MoriAvatarSettings,
 } from "../shared/mori-avatar";
 import type { MoriPetAsset, MoriPetList } from "../shared/mori-pet";
@@ -31,15 +37,15 @@ import { DEFAULT_MORI_PET } from "./mori-default-pet";
 import { MoriAvatar } from "./MoriAvatar";
 import type { MoriIconMood } from "./MoriIcon";
 import {
-  BUILTIN_MASCOTS,
   MoriMascot,
   computePetGazeDirection,
   subscribeGlobalPointer,
 } from "./MoriMascot";
 import { MoriPetSprite } from "./MoriPetSprite";
 import { WorkPortrait } from "./WorkPortrait";
-import { FeishuRoomsSidebarList } from "./FeishuRooms";
-import { MoriApprovalsSidebarList, type SelectedApprovalItem } from "./MoriOperatorApprovalsTab";
+import { MoriActivityItemDialog, MoriActivityPending } from "./MoriActivityPending";
+import { MoriFollowUps } from "./MoriFollowUps";
+import { MoriBrowserSidebar } from "./MoriBrowserSidebar";
 import { ICON_SIZE, ICON_STROKE } from "./icon-metrics";
 import "./mori-assistant-dock.css";
 
@@ -50,7 +56,7 @@ function loadPetAssetCached(petKey: string): Promise<MoriPetAsset> {
   const existing = petAssetCache.get(petKey);
   if (existing) return existing;
   const loader = window.eco?.moriPetAsset?.(petKey);
-  if (!loader) return Promise.reject(new Error("桌宠资源接口不可用。"));
+  if (!loader) return Promise.reject(new Error(moriOperatorUiText("桌宠资源接口不可用。")));
   const pending = loader.catch((error: unknown) => {
     petAssetCache.delete(petKey);
     throw error;
@@ -63,12 +69,6 @@ function loadPetAssetCached(petKey: string): Promise<MoriPetAsset> {
   return pending;
 }
 
-const firstPetFrame = (petKey: string): MoriAvatarSettings => ({
-  petKey,
-  animation: "idle",
-  frame: 0,
-  zoom: 1,
-});
 
 function GazePetOrImage({
   name,
@@ -106,7 +106,7 @@ function GazePetOrImage({
   }, [petKey]);
 
   useEffect(() => {
-    if (!gazeTracking || petAsset?.version !== 2) {
+    if (!gazeTracking || !petAsset || petAsset.key !== petKey || petAsset.version !== 2) {
       setDirection(null);
       return;
     }
@@ -127,7 +127,7 @@ function GazePetOrImage({
     });
   }, [gazeTracking, petAsset?.version]);
 
-  if (petAsset && petAsset.version === 2 && gazeTracking) {
+  if (petAsset?.key === petKey && petAsset?.version === 2 && gazeTracking) {
     return (
       <span ref={ref} className="mori-gaze-pet" style={{ width: size, height: size }}>
         <MoriPetSprite pet={petAsset} animation="idle" direction={direction} size={size} />
@@ -194,12 +194,14 @@ export function MoriAssistantDock({
   activeMood,
   onSelectAssistant,
   onOpenSidebar,
+  onCreateAssistant,
 }: {
   assistants: AssistantProfileSummary[];
   activeAssistantId: string;
   activeMood?: MoriIconMood;
   onSelectAssistant: (assistantId: string) => void;
   onOpenSidebar: () => void;
+  onCreateAssistant: () => void;
 }) {
   return (
     <nav className="mori-assistant-dock" aria-label={i18n.t("moriSidebar.switch")}>
@@ -213,7 +215,7 @@ export function MoriAssistantDock({
               type="button"
               className={`mori-dock-item${active ? " is-active" : ""}`}
               aria-current={active ? "page" : undefined}
-              title={active ? `${item.name} · 点击展开助理侧边栏` : `切换到 ${item.name}`}
+              title={active ? moriOperatorUiText("{{v0}} · 点击展开助理侧边栏", {v0: item.name}) : moriOperatorUiText("切换到 {{v0}}", {v0: item.name})}
               onClick={() => {
                 if (active) onOpenSidebar();
                 else onSelectAssistant(item.id);
@@ -239,6 +241,12 @@ export function MoriAssistantDock({
             </button>
           );
         })}
+        <button type="button" className="mori-dock-item mori-dock-add"
+          title={moriOperatorUiText("新建工作助理")} aria-label={moriOperatorUiText("新建工作助理")}
+          aria-haspopup="dialog" onClick={onCreateAssistant}>
+          <span className="mori-dock-figure"><span className="mori-add-assistant-placeholder"><Plus size={21} strokeWidth={1.8} aria-hidden="true"/></span></span>
+          <span className="mori-dock-pill">{moriOperatorUiText("新增")}</span>
+        </button>
       </div>
     </nav>
   );
@@ -248,13 +256,14 @@ export function MoriHeaderAssistantSwitcher({
   assistants,
   activeAssistantId,
   onSelectAssistant,
+  onCreateAssistant,
 }: {
   assistants: AssistantProfileSummary[];
   activeAssistantId: string;
   onSelectAssistant: (assistantId: string) => void;
+  onCreateAssistant: () => void;
 }) {
   const others = assistants.filter((item) => item.id !== activeAssistantId);
-  if (others.length === 0) return null;
 
   return (
     <nav className="mori-header-switcher" aria-label={i18n.t("moriSidebar.other")}>
@@ -263,8 +272,8 @@ export function MoriHeaderAssistantSwitcher({
           key={item.id}
           type="button"
           className="mori-header-switcher-item"
-          title={`切换到 ${item.name}`}
-          aria-label={`切换到 ${item.name}`}
+          title={moriOperatorUiText("切换到 {{v0}}", {v0: item.name})}
+          aria-label={moriOperatorUiText("切换到 {{v0}}", {v0: item.name})}
           onClick={() => onSelectAssistant(item.id)}
         >
           <span className="mori-header-switcher-figure">
@@ -282,564 +291,380 @@ export function MoriHeaderAssistantSwitcher({
           </span>
         </button>
       ))}
+      <button type="button" className="mori-header-switcher-item mori-header-switcher-add"
+        title={moriOperatorUiText("新建工作助理")} aria-label={moriOperatorUiText("新建工作助理")}
+        aria-haspopup="dialog" onClick={onCreateAssistant}>
+        <span className="mori-add-assistant-placeholder"><Plus size={16} strokeWidth={1.8} aria-hidden="true"/></span>
+      </button>
     </nav>
   );
 }
 
-export type MoriSidebarTab = "home" | "activity" | "chat" | "groups" | "approvals";
+/** Always scoped to the assistant whose customization list is on screen. */
+export function MoriRemoveAssistantAction({assistant,onRemove}:{assistant:AssistantProfileSummary;onRemove:()=>void}) {
+  const personal=assistant.kind==="personal";
+  const blocked=personal || assistant.removalBlocked!==false || assistant.status==="running" || assistant.status==="waiting" || (assistant.pendingApprovalCount??0)>0;
+  const hint=personal ? moriOperatorUiText("内置个人助理不可移除。") : blocked ? moriOperatorUiText("仍有运行、排队、待确认、待核对或后续跟进，暂不能移除。") : moriOperatorUiText("仅从助理列表移除，本地资料会保留。");
+  const hintId=useId();
+  return <div className="mori-customization-remove">
+    <button type="button" className="mori-customization-remove-button" aria-haspopup="dialog" aria-describedby={hintId}
+      disabled={blocked} onClick={onRemove}>{moriOperatorUiText("移除")}</button>
+    <small id={hintId}>{moriOperatorUiText(hint)}</small>
+  </div>;
+}
+
+export type MoriSidebarTab = "topics" | "followups" | "web" | "customize";
 
 const SIDEBAR_TABS: ReadonlyArray<{ id: MoriSidebarTab; label: string }> = [
-  { id: "home", label: "主页" },
-  { id: "activity", label: "活动" },
-  { id: "chat", label: "对话" },
-  { id: "groups", label: "群聊" },
-  { id: "approvals", label: "审批" },
+  { id: "topics", label: "活动" },
+  { id: "followups", label: "跟进" },
+  { id: "web", label: "网页" },
+  { id: "customize", label: "自定义" },
 ];
+
+type TopicRow=TopicSidebarView["topics"][number];
+type TopicItem=TopicRow["items"][number];
+type TopicIconStage=TopicActivityStage|"unfinished"|"finished";
+function itemIcon(stage:TopicIconStage){
+  switch(stage){
+    case "running":return LoaderCircle;
+    case "done":return CircleCheck;
+    case "finished":return Archive;
+    case "stopped":case "stopping":return CircleStop;
+    case "historical":return Archive;
+    case "decision":case "user_review":return CircleHelp;
+    case "blocked":case "changes":return CircleAlert;
+    case "reconcile":case "review_pending":return TriangleAlert;
+    case "review":return ListChecks;
+    case "queued":return Clock3;
+    default:return Circle;
+  }
+}
+function topicStatus(topic:TopicRow):{stage:TopicIconStage;label:string}{
+  if(topic.inProgress)return {stage:"running",label:i18n.t("moriSidebar.inProgress")};
+  if(topic.leaseRecovery)return {stage:"reconcile",label:moriOperatorUiText("原回合待核对")};
+  if(topic.historyOnly)return {stage:"historical",label:moriOperatorUiText("历史记录 · 待分类")};
+  if(!topic.unfinished){
+    if(topic.items.length&&topic.items.every(i=>i.stage==="done"))return {stage:"done",label:moriOperatorUiText(stageText.done)};
+    if(topic.items.length&&topic.items.every(i=>i.stage==="stopped"))return {stage:"stopped",label:moriOperatorUiText(stageText.stopped)};
+    if(!topic.open||topic.items.some(i=>i.stage==="historical"))return {stage:"historical",label:i18n.t("moriSidebar.archived")};
+    return {stage:"finished",label:i18n.t("moriSidebar.ended")};
+  }
+  const stage=(["decision","user_review","reconcile","review_pending","blocked","changes","stopping","review","queued","running","received"] as const)
+    .find(s=>topic.items.some(i=>i.stage===s));
+  // A persisted running label without a verified live run must not masquerade
+  // as a currently executing topic.
+  return stage&&stage!=="running"?{stage,label:moriOperatorUiText(stageText[stage])}:{stage:"unfinished",label:i18n.t("moriSidebar.unfinished")};
+}
+function itemStatus(item:TopicItem){
+  return moriOperatorUiText(stageText[item.stage])+(item.activeExecution&&!["running","stopping","review"].includes(item.stage)?" · "+moriOperatorUiText("另有工作执行中"):"");
+}
+function TopicStatusIcon({stage,label,animate=stage==="running"}:{stage:TopicIconStage;label:string;animate?:boolean}){
+  const Icon=itemIcon(stage);
+  return <span className="mori-topic-status-icon" data-stage={stage} title={label} role="img" aria-label={label}>
+    <Icon size={15} strokeWidth={1.8} aria-hidden="true" className={animate?"mori-topic-status-spinner":undefined}/>
+  </span>;
+}
+function TopicSessionRow({session:s,currentSessionId,sessionBusy,onOpenSession}:{
+  session:TopicSidebarSession;currentSessionId?:string|undefined;sessionBusy:boolean;onOpenSession:(session:TopicSidebarSession)=>void;
+}){
+  return <li><button type="button" className={"mori-sidebar-session-item"+(s.threadId===currentSessionId?" is-active":"")}
+    disabled={sessionBusy} onClick={()=>onOpenSession(s)}>
+    {s.kind==="project"?<ListChecks size={14} aria-hidden/>:s.platform==="feishu"?
+      <img className="mori-session-platform-icon" src="./platform-icons/feishu.png" alt={moriOperatorUiText("飞书")} width={14} height={14}/>:
+      s.platform==="wechat"?<MessageCircle size={14} aria-label={moriOperatorUiText("微信")}/>:<MessageCircle size={14} aria-hidden/>}
+    <span className="mori-sidebar-session-title">{s.title}</span>
+    {s.kind==="project"?<span className="mori-topic-sidebar-state">{i18n.t("moriSidebar.projectSession")}</span>:
+      s.threadId===currentSessionId?<Check size={13} aria-hidden/>:
+      (s.state==="retired"||s.state==="interrupted")?<span className="mori-topic-sidebar-state">{i18n.t("moriSidebar.historySession")}</span>:null}
+  </button></li>;
+}
+export function TopicSidebarList({view,currentSessionId,sessionBusy,onOpenSession,onOpenTopic}:{
+  view:TopicSidebarView;currentSessionId?:string|undefined;sessionBusy:boolean;onOpenSession:(session:TopicSidebarSession)=>void;
+  onOpenTopic:(id:string,trigger:HTMLButtonElement)=>void;
+}){
+  const {topics,unassigned}=view;
+  const topicRow=(topic:TopicRow)=>{
+    const status=topicStatus(topic),latest=topic.items[0]; // persisted updated_at DESC
+    const detail=latest?.progress&&latest.progress!==stageText[latest.stage]?latest.progress:
+      latest?.title&&latest.title!==topic.title?latest.title:topic.summary;
+    // The Topic status remains authoritative even when its newest item
+    // is completed but another item is still blocked/running. In mixed
+    // states, identify that newest item rather than implying the whole
+    // Topic has just reached the newest item's status.
+    const newestDetail=latest&&latest.stage!==status.stage&&detail&&detail!==latest.title?
+      latest.title+"："+detail:detail;
+    const preview=status.label+(newestDetail?" · "+newestDetail:"");
+    return <button type="button" key={topic.id} className="mori-sidebar-feed-item mori-topic-sidebar-row"
+      data-topic-key={topic.id} onClick={e=>onOpenTopic(topic.id,e.currentTarget)}>
+      <TopicStatusIcon {...status}/>
+      <span className="mori-sidebar-feed-copy"><strong>{topic.title}</strong><span>{preview}</span></span>
+      <ChevronRight className="mori-topic-row-arrow" size={13} aria-hidden/>
+    </button>;
+  };
+  const groups=[
+    {name:i18n.t("moriSidebar.inProgress"),items:topics.filter(t=>t.inProgress)},
+    {name:i18n.t("moriSidebar.unfinished"),items:topics.filter(t=>t.unfinished&&!t.inProgress)},
+    {name:i18n.t("moriSidebar.recentHistory"),items:topics.filter(t=>!t.unfinished&&!t.inProgress)},
+  ];
+  return <div className="mori-sidebar-activity">
+    {groups.filter(g=>g.items.length).map(g=><section key={g.name} className="mori-sidebar-group mori-topic-list-group" aria-label={g.name}>
+      <div className="mori-sidebar-group-title">{g.name}</div>{g.items.map(topicRow)}
+    </section>)}
+    {unassigned.length?<section className="mori-sidebar-group">
+      <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.unassignedChats")}</div>
+      <ul className="mori-sidebar-feed">{unassigned.map(s=><TopicSessionRow key={s.threadId} session={s} currentSessionId={currentSessionId} sessionBusy={sessionBusy} onOpenSession={onOpenSession}/>)}</ul>
+    </section>:null}
+    {!topics.length&&!unassigned.length?<p className="mori-sidebar-empty">{i18n.t("moriSidebar.noTopics")}</p>:null}
+  </div>;
+}
+export function TopicSidebarDetail({assistantId,topic,currentSessionId,sessionBusy,onOpenSession}:{
+  assistantId:string;topic:TopicRow;currentSessionId?:string|undefined;sessionBusy:boolean;
+  onOpenSession:(session:TopicSidebarSession)=>void;
+}){
+  const [selectedItemId,setSelectedItemId]=useState<string>();
+  const item=topic.items.find(i=>i.id===selectedItemId),status=topicStatus(topic);
+  // Re-resolve the current item and its real scope on every projection
+  // update; a removed/revoked item cannot keep a stale modal alive.
+  useEffect(()=>{if(selectedItemId&&!item)setSelectedItemId(undefined);},[selectedItemId,item]);
+  const context=topic.detailContext;
+  return <section className="mori-topic-detail-page" aria-label={i18n.t("moriSidebar.topicDetail")}>
+    <div className="mori-topic-detail-heading">
+      <div className="mori-topic-detail-title"><TopicStatusIcon {...status}/><h3>{topic.title}</h3></div>
+      <span className="mori-topic-detail-status">{status.label}</span>
+      {topic.summary&&topic.summary!==topic.title?<p className="mori-sidebar-topic-summary">{topic.summary}</p>:null}
+      {topic.leaseRecovery?<p role="status" className="mori-topic-detail-warning">{moriOperatorUiText(topic.leaseRecovery.reason)} {moriOperatorUiText("打开话题时会重新核对原回执。")}</p>:null}
+    </div>
+    <section className="mori-sidebar-group mori-topic-detail-items" aria-label={i18n.t("moriSidebar.itemProgress")}>
+      <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.itemProgress")}</div>
+      {topic.items.length?<ol className="mori-topic-timeline">
+        {topic.items.map(i=><li key={i.id}>
+          <button type="button" className="mori-topic-timeline-row" onClick={()=>setSelectedItemId(i.id)}>
+            <TopicStatusIcon stage={i.stage} label={itemStatus(i)} animate={i.stage==="running"&&!!i.activeExecution}/>
+            <span className="mori-topic-timeline-copy"><strong>{i.title}</strong>
+              <span className="mori-topic-timeline-status">{itemStatus(i)}</span>
+              {i.progress&&i.progress!==i.title&&i.progress!==stageText[i.stage]?<span className="mori-topic-timeline-preview">{i.progress}</span>:null}
+            </span><ChevronRight size={13} aria-hidden className="mori-topic-row-arrow"/>
+          </button>
+        </li>)}
+      </ol>:<p className="mori-sidebar-empty">{i18n.t("moriSidebar.noWorkItems")}</p>}
+    </section>
+    {topic.sessions.length?<section className="mori-sidebar-group mori-topic-related-sessions" aria-label={i18n.t("moriSidebar.relatedSessions")}>
+      <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.relatedSessions")}</div>
+      <ul className="mori-sidebar-feed">{topic.sessions.map(s=><TopicSessionRow key={s.threadId} session={s} currentSessionId={currentSessionId} sessionBusy={sessionBusy} onOpenSession={onOpenSession}/>)}</ul>
+    </section>:null}
+    {item?<MoriActivityItemDialog assistantId={assistantId} topicId={topic.id} itemId={item.id}
+      topicTitle={topic.title} title={item.title} stage={item.stage}
+      {...(context?.platform==="desktop"&&context.threadId?{threadId:context.threadId}:context?.platform==="feishu"||context?.platform==="wechat"?{platform:context.platform}:{})}
+      onClose={()=>setSelectedItemId(undefined)}/>:null}
+  </section>;
+}
+
+function MoriTopicSidebar({assistantId,currentSessionId,sessionBusy,onOpenSession,pendingInput,onOpenPrimaryPending,selectedTopicId,onSelectTopic}:{
+  assistantId:string;currentSessionId?:string|undefined;sessionBusy:boolean;onOpenSession:(session:TopicSidebarSession)=>void;
+  pendingInput?:MoriAssistantPendingInput|undefined;onOpenPrimaryPending:()=>void;
+  selectedTopicId:string|undefined;onSelectTopic:(id:string|undefined)=>void;
+}){
+  const [view,setView]=useState<TopicSidebarView>();
+  const [error,setError]=useState(false);
+  const request=useRef(0);
+  const root=useRef<HTMLDivElement>(null);
+  const selectedTopic=view?.topics.find(t=>t.id===selectedTopicId);
+  const listPosition=useRef<{top:number;trigger:HTMLButtonElement;topicId:string}|undefined>(undefined);
+  const wasDetail=useRef(false);
+  const openTopic=(id:string,trigger:HTMLButtonElement)=>{
+    listPosition.current={top:root.current?.closest(".mori-sidebar-body")?.scrollTop??0,trigger,topicId:id};
+    onSelectTopic(id);
+  };
+  // The real scroll container is shared with Pending. The list is kept
+  // mounted but hidden, so opening a topic never mutates the main chat or
+  // loses the scroll/focus position when the user returns.
+  useLayoutEffect(()=>{
+    const body=root.current?.closest(".mori-sidebar-body");
+    if(!body)return;
+    if(selectedTopic){
+      if(!wasDetail.current){body.scrollTop=0;root.current?.closest(".mori-codex-sidebar")?.querySelector<HTMLElement>("[data-topic-back]")?.focus({preventScroll:true});}
+      wasDetail.current=true;
+    }else if(wasDetail.current){
+      wasDetail.current=false;
+      const saved=listPosition.current;
+      if(saved){
+        body.scrollTop=saved.top;
+        const target=saved.trigger.isConnected?saved.trigger:[...root.current!.querySelectorAll<HTMLButtonElement>("[data-topic-key]")].find(b=>b.dataset.topicKey===saved.topicId);
+        target?.focus({preventScroll:true});
+      }
+    }
+  },[selectedTopic?.id]);
+  useEffect(()=>{if(selectedTopicId&&!selectedTopic)onSelectTopic(undefined);},[selectedTopicId,selectedTopic,onSelectTopic]);
+  useEffect(()=>{
+    const api=window.eco;
+    if(!api){setView(undefined);setError(true);return;}
+    const reload=async()=>{
+      const seq=++request.current;
+      try{const next=await api.moriAssistantTopicSidebar(assistantId);
+        if(seq===request.current){setView(next);setError(false);}
+      }catch{if(seq===request.current){setView(undefined);setError(true);}}
+    };
+    void reload();
+    const offA=api.onMoriAssistantsChanged(e=>{if(e.assistantId===assistantId)void reload();});
+    const offO=api.onMoriOperatorChanged(id=>{if(!id||id===assistantId)void reload();});
+    const offC=api.onMoriAssistantChanged(()=>void reload());
+    const refresh=()=>void reload(); window.addEventListener("focus",refresh);
+    return ()=>{++request.current;offA();offO();offC();window.removeEventListener("focus",refresh);};
+  },[assistantId,currentSessionId]);
+  return <div className="mori-sidebar-chat" ref={root}>
+    <div className="mori-topic-sidebar-home" hidden={!!selectedTopic}>
+      <MoriActivityPending key={assistantId} assistantId={assistantId}
+        {...(pendingInput?{pendingInput}:{})} {...(currentSessionId?{currentThreadId:currentSessionId}:{})}
+        {...(view?{view}:{})} onOpenPrimaryPending={onOpenPrimaryPending}/>
+      {view?<TopicSidebarList view={view} currentSessionId={currentSessionId} sessionBusy={sessionBusy} onOpenSession={onOpenSession} onOpenTopic={openTopic}/>:
+        <p role="status" className="mori-sidebar-empty">{i18n.t(error?"moriSidebar.topicUnavailable":"moriSidebar.loading")}</p>}
+    </div>
+    {selectedTopic?<TopicSidebarDetail key={selectedTopic.id} assistantId={assistantId} topic={selectedTopic} currentSessionId={currentSessionId}
+      sessionBusy={sessionBusy} onOpenSession={onOpenSession}/>:null}
+  </div>;
+}
 
 export function MoriAssistantSidebar({
   assistant,
   isPersonal,
   mood,
   activeTab,
+  isOpen,
   onSelectTab,
   onCustomize,
   onCollapseSidebar,
-  tasks,
-  taskStatusLabels,
-  onOpenTask,
-  sessions,
+  onOpenTopicSession,
   currentSessionId,
   sessionBusy,
-  historyQuery,
-  onHistoryQueryChange,
-  onSwitchSession,
-  onNewSession,
-  onOpenSettings,
-  onOpenTracker,
-  onOpenKnowledge,
-  onOpenFeishuSettings,
-  selectedFeishuRoomId,
-  onSelectFeishuRoom,
-  selectedApproval,
-  onSelectApproval,
+  pendingInput,
+  onOpenPrimaryPending,
+  onOpenCustomization,
+  onRemoveAssistant,
+  browserEnabled,
+  onOpenBrowser,
 }: {
   assistant: AssistantProfileSummary;
   isPersonal: boolean;
   mood: MoriIconMood;
   activeTab: MoriSidebarTab;
+  isOpen:boolean;
   onSelectTab: (tab: MoriSidebarTab) => void;
   onCustomize: () => void;
   onCollapseSidebar?: (() => void) | undefined;
-  tasks: ThreadSummary[];
-  taskStatusLabels: Record<string, string>;
-  onOpenTask: (taskId: string) => void;
-  sessions: MoriAssistantSession[];
+  onOpenTopicSession: (session: TopicSidebarSession) => void;
   currentSessionId?: string | undefined;
   sessionBusy: boolean;
-  historyQuery: string;
-  onHistoryQueryChange: (value: string) => void;
-  onSwitchSession: (threadId: string) => void;
-  onNewSession: () => void;
-  onOpenSettings: () => void;
-  onOpenTracker: () => void;
-  onOpenKnowledge: () => void;
-  onOpenFeishuSettings: () => void;
-  selectedFeishuRoomId?: string | undefined;
-  onSelectFeishuRoom: (chatId: string) => void;
-  selectedApproval: SelectedApprovalItem | null;
-  onSelectApproval: (item: SelectedApprovalItem) => void;
+  pendingInput?: MoriAssistantPendingInput | undefined;
+  onOpenPrimaryPending:()=>void;
+  onOpenCustomization: (tab: MoriCustomizationTab) => void;
+  onRemoveAssistant: () => void;
+  browserEnabled?:boolean|undefined;
+  onOpenBrowser?: ((assistantId:string,browserId?:string)=>void)|undefined;
 }) {
-  const orderedTasks = [...tasks].reverse();
-  const isTaskInProgress = (status: ThreadSummary["status"]) =>
-    status === "running" || status === "queued" || status === "blocked" || status === "awaiting_plan";
-  const inProgressTasks = orderedTasks.filter((task) => isTaskInProgress(task.status));
-  const completedTasks = orderedTasks.filter((task) => !isTaskInProgress(task.status));
-  const feishuSessions = sessions.filter((s) => s.imPlatform === "feishu");
-  const pendingApprovals = assistant.pendingApprovalCount ?? 0;
 
+  const sidebarId = useId();
+  // A Topic is a whole sidebar destination, not an expansion under a tab.
+  // Bind navigation to the assistant identity: switching/closing can't reopen
+  // someone else's historical details, and the main composer is untouched.
+  const [detail,setDetail]=useState<{assistantId:string;topicId:string}>();
+  const selectedTopicId=isOpen&&activeTab==="topics"&&detail?.assistantId===assistant.id?detail.topicId:undefined;
+  const onSelectTopic=useCallback((id:string|undefined)=>setDetail(id?{assistantId:assistant.id,topicId:id}:undefined),[assistant.id]);
+  useEffect(()=>{if(detail&&(!isOpen||detail.assistantId!==assistant.id||activeTab!=="topics"))setDetail(undefined);},[assistant.id,activeTab,detail,isOpen]);
   return (
-    <section className="mori-codex-sidebar" aria-label={i18n.t("moriSidebar.sidebar")}>
-      <div
-        className="mori-sidebar-hero"
-        title={onCollapseSidebar ? "点击收起侧边栏" : undefined}
-        onClick={() => onCollapseSidebar?.()}
-      >
-        <div className="mori-sidebar-hero-avatar">
-          <MoriGazePortrait
-            kind={assistant.kind}
-            name={assistant.name}
-            avatar={assistant.avatar}
-            size={68}
-            mood={mood}
-            gazeTracking
-          />
-          <button
-            type="button"
-            className="mori-sidebar-hero-edit"
-            title={i18n.t("moriSidebar.edit")}
-            aria-label={i18n.t("moriSidebar.edit")}
-            onClick={(event) => {
-              event.stopPropagation();
-              onCustomize();
-            }}
-          >
-            <Pencil size={13} strokeWidth={1.9} aria-hidden="true" />
-          </button>
-        </div>
-        <span className="mori-sidebar-hero-name">
-          <span>{assistant.name}</span>
-        </span>
-      </div>
-
-      <div className="mori-sidebar-tabs" role="tablist" aria-label={i18n.t("moriSidebar.nav")}>
-        {SIDEBAR_TABS.map((tab) => {
-          const selected = activeTab === tab.id;
-          const badge = tab.id === "approvals" && pendingApprovals > 0 ? pendingApprovals : 0;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              className={`mori-sidebar-tab${selected ? " is-active" : ""}`}
-              onClick={() => onSelectTab(tab.id)}
-            >
-              <span>{tab.label}</span>
-              {badge > 0 ? <span className="mori-sidebar-tab-badge">{badge > 9 ? "9+" : badge}</span> : null}
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="mori-sidebar-body">
-        {activeTab === "activity" ? (
-          <div className="mori-sidebar-activity">
-            {inProgressTasks.length > 0 ? (
-              <div className="mori-sidebar-group">
-                <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.running")}</div>
-                <ul className="mori-sidebar-feed">
-                  {inProgressTasks.map((task) => (
-                    <li key={task.id}>
-                      <button
-                        type="button"
-                        className="mori-sidebar-feed-item"
-                        onClick={() => onOpenTask(task.id)}
-                      >
-                        <Circle className="mori-sidebar-feed-icon is-running" size={16} strokeWidth={1.7} aria-hidden="true" />
-                        <span className="mori-sidebar-feed-copy">
-                          <strong>{task.title}</strong>
-                          <span>{task.message || taskStatusLabels[task.status] || "进行中"}</span>
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-
-            {completedTasks.length > 0 ? (
-              <div className="mori-sidebar-group">
-                <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.done")}</div>
-                <ul className="mori-sidebar-feed">
-                  {completedTasks.slice(0, 20).map((task) => (
-                    <li key={task.id}>
-                      <button
-                        type="button"
-                        className="mori-sidebar-feed-item"
-                        onClick={() => onOpenTask(task.id)}
-                      >
-                        <CircleCheck className="mori-sidebar-feed-icon is-done" size={16} strokeWidth={1.8} aria-hidden="true" />
-                        <span className="mori-sidebar-feed-copy">
-                          <strong>{task.title}</strong>
-                          <span>{task.message || taskStatusLabels[task.status] || "已完成"}</span>
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-
-            {inProgressTasks.length === 0 && completedTasks.length === 0 ? (
-              <p className="mori-sidebar-empty">{i18n.t("moriSidebar.empty")}</p>
-            ) : null}
-          </div>
-        ) : activeTab === "home" ? (
-          <div className="mori-sidebar-group">
-            <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.shortcuts")}</div>
-            <div className="mori-sidebar-links">
-              <button type="button" className="mori-sidebar-link" onClick={onOpenSettings}>
-                <Settings size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                <span>{isPersonal ? "个人助理设置" : "当前工作伙伴设置"}</span>
-              </button>
-              <button type="button" className="mori-sidebar-link" onClick={onOpenTracker}>
-                <ListChecks size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                <span>{i18n.t("moriSidebar.follow")}</span>
-              </button>
-              <button type="button" className="mori-sidebar-link" onClick={onOpenKnowledge}>
-                <BookOpen size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                <span>{isPersonal ? "知识库与记忆" : "知识库"}</span>
-              </button>
-            </div>
-          </div>
-        ) : activeTab === "chat" ? (
-          <div className="mori-sidebar-chat">
-            <button
-              type="button"
-              className="mori-sidebar-link is-primary"
-              disabled={sessionBusy}
-              onClick={onNewSession}
-            >
-              <Plus size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-              <span>{i18n.t("moriSidebar.newChat")}</span>
-            </button>
-            <label className="mori-sidebar-search">
-              <Search size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-              <input
-                type="text"
-                placeholder={i18n.t("moriSidebar.searchHint")}
-                aria-label={i18n.t("moriSidebar.search")}
-                value={historyQuery}
-                onChange={(event) => onHistoryQueryChange(event.target.value)}
-              />
-            </label>
-            {sessions.length > 0 ? (
-              <ul className="mori-sidebar-feed">
-                {sessions.map((item) => {
-                  const selected = item.threadId === currentSessionId;
-                  return (
-                    <li key={item.threadId}>
-                      <button
-                        type="button"
-                        className={`mori-sidebar-session-item${selected ? " is-active" : ""}`}
-                        disabled={sessionBusy}
-                        onClick={() => onSwitchSession(item.threadId)}
-                      >
-                        {item.imPlatform === "feishu" ? (
-                          <img
-                            className="mori-session-platform-icon"
-                            src="./platform-icons/feishu.png"
-                            alt={i18n.t("moriSidebar.feishu")}
-                            width={14}
-                            height={14}
-                          />
-                        ) : null}
-                        <span className="mori-sidebar-session-title">{item.title}</span>
-                        {selected ? <Check size={14} strokeWidth={2} aria-hidden="true" /> : null}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className="mori-sidebar-empty">{historyQuery ? "未找到匹配的对话" : "暂无历史对话"}</p>
-            )}
-          </div>
-        ) : activeTab === "groups" ? (
-          !isPersonal ? (
-            <FeishuRoomsSidebarList
-              key={assistant.id}
-              id={assistant.id}
-              selectedChatId={selectedFeishuRoomId}
-              onSelectChatId={onSelectFeishuRoom}
-              onSetup={onOpenFeishuSettings}
-            />
-          ) : (
-            <div className="mori-sidebar-group">
-              <div className="mori-sidebar-group-title">{i18n.t("moriSidebar.groups")}</div>
-              {feishuSessions.length > 0 ? (
-                <ul className="mori-sidebar-feed">
-                  {feishuSessions.map((item) => (
-                    <li key={item.threadId}>
-                      <button
-                        type="button"
-                        className={`mori-sidebar-session-item${item.threadId === currentSessionId ? " is-active" : ""}`}
-                        disabled={sessionBusy}
-                        onClick={() => onSwitchSession(item.threadId)}
-                      >
-                        <img
-                          className="mori-session-platform-icon"
-                          src="./platform-icons/feishu.png"
-                          alt={i18n.t("moriSidebar.feishu")}
-                          width={14}
-                          height={14}
-                        />
-                        <span className="mori-sidebar-session-title">{item.title}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="mori-sidebar-empty">{i18n.t("moriSidebar.noGroups")}</p>
-              )}
-              <button type="button" className="mori-sidebar-link" onClick={onOpenFeishuSettings}>
-                <Settings size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
-                <span>{i18n.t("moriSidebar.channels")}</span>
-              </button>
-            </div>
-          )
-        ) : (
-          <MoriApprovalsSidebarList
-            key={assistant.id}
-            assistantId={assistant.id}
-            selected={selectedApproval}
-            onSelect={onSelectApproval}
-          />
-        )}
-      </div>
-    </section>
-  );
-}
-
-export function MoriIdentityModal({
-  assistant,
-  onClose,
-  onSave,
-}: {
-  assistant: AssistantProfileSummary;
-  onClose: () => void;
-  onSave: (patch: { name?: string; avatar?: AssistantPortrait | null }) => Promise<void>;
-}) {
-  const [name, setName] = useState(assistant.name);
-  const [avatar, setAvatar] = useState<AssistantPortrait | null>(assistant.avatar ?? null);
-  const [petList, setPetList] = useState<MoriPetList>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const nameInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    setName(assistant.name);
-    setAvatar(assistant.avatar ?? null);
-    setError("");
-  }, [assistant.id, assistant.name, assistant.avatar]);
-
-  const refreshPets = useCallback(async () => {
-    try {
-      if (window.eco?.moriPetsList) {
-        setPetList(await window.eco.moriPetsList());
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshPets();
-  }, [refreshPets]);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
-
-  const applyAvatar = async (next: AssistantPortrait | null) => {
-    const previous = avatar;
-    setAvatar(next);
-    setError("");
-    setBusy(true);
-    try {
-      await onSave({ avatar: next });
-    } catch (err) {
-      setAvatar(previous);
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const commitName = async () => {
-    const trimmed = name.trim();
-    if (!trimmed) {
-      setError(i18n.t("moriSidebar.blank"));
-      setName(assistant.name);
-      return;
-    }
-    if (trimmed.length > 60) {
-      setError(i18n.t("moriSidebar.longName"));
-      return;
-    }
-    if (trimmed === assistant.name) return;
-    setError("");
-    setBusy(true);
-    try {
-      await onSave({ name: trimmed });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const importPet = async () => {
-    if (!window.eco?.moriPetsImport) return;
-    setBusy(true);
-    setError("");
-    try {
-      const pet = await window.eco.moriPetsImport();
-      if (pet) {
-        await refreshPets();
-        await applyAvatar(firstPetFrame(pet.key));
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const effectiveBuiltin: BuiltinMascotKey | null = isBuiltinMascotKey(avatar)
-    ? avatar
-    : !avatar
-      ? defaultBuiltinMascotForAssistant(assistant.kind)
-      : null;
-  const activePetKey = petAvatar(avatar)?.petKey ?? null;
-
-  return (
-    <div
-      className="mori-identity-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div
-        className="mori-identity-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={i18n.t("moriSidebar.customize")}
-      >
-        <button
-          type="button"
-          className="mori-identity-close"
-          aria-label={i18n.t("moriSidebar.close")}
-          onClick={onClose}
-        >
-          <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} aria-hidden="true" />
+    <section className={"mori-codex-sidebar"+(selectedTopicId?" is-topic-detail":"")} aria-label={i18n.t("moriSidebar.sidebar")}>
+      {selectedTopicId?<header className="mori-topic-detail-nav">
+        <button type="button" className="mori-topic-detail-back" data-topic-back title={i18n.t("moriSidebar.backToActivity")}
+          aria-label={i18n.t("moriSidebar.backToActivity")} onClick={()=>onSelectTopic(undefined)}>
+          <ChevronLeft size={20} strokeWidth={2} aria-hidden/>
         </button>
-
-        <div className="mori-identity-hero">
-          <div className="mori-identity-preview">
+      </header>:<header className="mori-sidebar-header">
+        <div
+          className="mori-sidebar-hero"
+          title={onCollapseSidebar ? moriOperatorUiText("点击收起侧边栏") : undefined}
+          onClick={() => onCollapseSidebar?.()}
+        >
+          <div className="mori-sidebar-hero-avatar">
             <MoriGazePortrait
               kind={assistant.kind}
-              name={name || assistant.name}
-              avatar={avatar}
-              size={84}
+              name={assistant.name}
+              avatar={assistant.avatar}
+              size={68}
+              mood={mood}
               gazeTracking
             />
-          </div>
-          <label className="mori-identity-name-wrap">
-            <input
-              ref={nameInputRef}
-              type="text"
-              className="mori-identity-name-input"
-              aria-label={i18n.t("moriSidebar.name")}
-              value={name}
-              maxLength={60}
-              disabled={busy}
-              onChange={(event) => setName(event.target.value)}
-              onBlur={() => void commitName()}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void commitName();
-                  nameInputRef.current?.blur();
-                }
-              }}
-            />
-            <Pencil className="mori-identity-name-icon" size={13} strokeWidth={1.8} aria-hidden="true" />
-          </label>
-        </div>
-
-        <div className="mori-identity-section">
-          <div className="mori-identity-section-title">{i18n.t("moriSidebar.forest")}</div>
-          <div className="mori-identity-grid" role="group" aria-label={i18n.t("moriSidebar.forestAvatars")}>
-            {FOREST_MASCOT_KEYS.map((key) => {
-              const def = BUILTIN_MASCOTS[key];
-              const selected = effectiveBuiltin === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={`mori-identity-tile${selected ? " is-selected" : ""}`}
-                  aria-pressed={selected}
-                  disabled={busy}
-                  title={`${def.label}（${def.zhLabel}）`}
-                  onClick={() => void applyAvatar(key)}
-                >
-                  <MoriMascot mascot={key} size={50} gazeTracking />
-                  <span className="mori-identity-tile-label">{def.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="mori-identity-section">
-          <div className="mori-identity-section-title">{i18n.t("moriSidebar.ocean")}</div>
-          <div className="mori-identity-grid" role="group" aria-label={i18n.t("moriSidebar.oceanAvatars")}>
-            {OCEAN_MASCOT_KEYS.map((key) => {
-              const def = BUILTIN_MASCOTS[key];
-              const selected = effectiveBuiltin === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={`mori-identity-tile${selected ? " is-selected" : ""}`}
-                  aria-pressed={selected}
-                  disabled={busy}
-                  title={`${def.label}（${def.zhLabel}）`}
-                  onClick={() => void applyAvatar(key)}
-                >
-                  <MoriMascot mascot={key} size={50} gazeTracking />
-                  <span className="mori-identity-tile-label">{def.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="mori-identity-section">
-          <div className="mori-identity-section-title">{i18n.t("moriSidebar.pets")}</div>
-          <div className="mori-identity-grid" role="group" aria-label={i18n.t("moriSidebar.avatars")}>
             <button
               type="button"
-              className="mori-identity-tile is-import"
-              disabled={busy}
-              title={i18n.t("moriSidebar.import")}
-              aria-label={i18n.t("moriSidebar.import")}
-              onClick={() => void importPet()}
+              className="mori-sidebar-hero-edit"
+              title={i18n.t("moriSidebar.edit")}
+              aria-label={i18n.t("moriSidebar.edit")}
+              onClick={(event) => {
+                event.stopPropagation();
+                onCustomize();
+              }}
             >
-              <Plus size={22} strokeWidth={1.6} aria-hidden="true" />
+              <Pencil size={13} strokeWidth={1.9} aria-hidden="true" />
             </button>
-            {petList?.pets.map((pet) => {
-              const selected = activePetKey === pet.key;
-              return (
-                <button
-                  key={pet.key}
-                  type="button"
-                  className={`mori-identity-tile${selected ? " is-selected" : ""}`}
-                  aria-pressed={selected}
-                  disabled={busy}
-                  title={pet.name}
-                  onClick={() => void applyAvatar(firstPetFrame(pet.key))}
-                >
-                  <MoriAvatar avatar={firstPetFrame(pet.key)} size={50} />
-                  <span className="mori-identity-tile-label">{pet.name}</span>
-                </button>
-              );
-            })}
           </div>
+          <span className="mori-sidebar-hero-name">
+            <span>{assistant.name}</span>
+          </span>
         </div>
 
-        {error ? (
-          <p className="mori-identity-error" role="alert">
-            {error}
-          </p>
+        <div className="mori-sidebar-tabs" role="tablist" aria-label={i18n.t("moriSidebar.nav")}>
+          {SIDEBAR_TABS.map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`${sidebarId}-${tab.id}`}
+                aria-controls={`${sidebarId}-panel`}
+                aria-selected={selected}
+                className={`mori-sidebar-tab${selected ? " is-active" : ""}`}
+                onClick={() => onSelectTab(tab.id)}
+              >
+                <span>{tab.id === "topics" ? i18n.t("moriSidebar.topics") : tab.id === "followups" ? i18n.t("moriSidebar.followups") : tab.id === "web" ? i18n.t("moriSidebar.web") : moriOperatorUiText(tab.label)}</span>
+              </button>
+            );
+          })}
+        </div>
+      </header>}
+      <div key={`${assistant.id}:${activeTab}`} className="mori-sidebar-body" {...(!selectedTopicId?{
+        role:"tabpanel",id:`${sidebarId}-panel`,"aria-labelledby":`${sidebarId}-${activeTab}`}: {})} tabIndex={0}>
+        {activeTab === "topics" ? (
+          <MoriTopicSidebar key={assistant.id} assistantId={assistant.id}
+            currentSessionId={currentSessionId} sessionBusy={sessionBusy}
+            onOpenSession={onOpenTopicSession} pendingInput={pendingInput} onOpenPrimaryPending={onOpenPrimaryPending}
+            selectedTopicId={selectedTopicId} onSelectTopic={onSelectTopic} />
+        ) : activeTab === "followups" ? (
+          <MoriFollowUps key={assistant.id} assistantId={assistant.id}/>
+        ) : activeTab === "web" ? (
+          <MoriBrowserSidebar assistant={assistant} enabled={browserEnabled} onOpenBrowser={onOpenBrowser}/>
+        ) : activeTab === "customize" ? (
+          <div className="mori-sidebar-customizations" aria-label={moriOperatorUiText("自定义")}>
+            {assistantCustomizationGroups(isPersonal).map(({ title, entries }) => (
+              <div className="mori-sidebar-group" key={title}>
+                <div role="heading" aria-level={3} className="mori-sidebar-group-title">{moriOperatorUiText(title)}</div>
+                <div className="mori-sidebar-links">
+                  {entries.map(({ id, label, icon: Icon }) => (
+                    <button type="button" key={id} className="mori-sidebar-link mori-sidebar-customization"
+                      aria-haspopup="dialog" onClick={() => onOpenCustomization(id)}>
+                      <Icon size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+                      <span>{moriOperatorUiText(label)}</span>
+                      {id === "feishu" && assistant.hasFeishuChannel
+                        ? <span className="mori-sidebar-customization-state">{moriOperatorUiText("已配置")}</span> : null}
+                      <ChevronRight size={14} strokeWidth={ICON_STROKE} aria-hidden="true" className="mori-customization-chevron" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+            <MoriRemoveAssistantAction assistant={assistant} onRemove={onRemoveAssistant}/>
+          </div>
         ) : null}
       </div>
-    </div>
+    </section>
   );
 }

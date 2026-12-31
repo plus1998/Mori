@@ -276,6 +276,7 @@ export const IPC_CHANNELS = {
   projectTodoCompose: "project-todo:compose",
   projectTodoTrash: "project-todo:trash",
   composerDraftGet: "composer-draft:get",
+  composerDraftListLanding: "composer-draft:list-landing",
   composerDraftSave: "composer-draft:save",
   composerDraftDelete: "composer-draft:delete",
   promptImageStage: "prompt-image:stage",
@@ -468,6 +469,8 @@ export const IPC_CHANNELS = {
   quotaPoolsRead: "quota-pools:read",
   quotaPoolsSetMember: "quota-pools:set-member",
   quotaPoolsChanged: "quota-pools:changed",
+  quotaPoolsMobileSnapshot: "quota-pools:mobile-snapshot",
+  quotaPoolsMobileSetMember: "quota-pools:mobile-set-member",
   codexModelCatalogGet: "codex-model-catalog:get",
   codexModelCatalogRefresh: "codex-model-catalog:refresh",
   codexModelCatalogAdd: "codex-model-catalog:add",
@@ -598,6 +601,9 @@ export const IPC_CHANNELS = {
   ttsReadAloudCancel: "tts-read-aloud:cancel",
   videoSettingsGet: "video-settings:get",
   videoSettingsSave: "video-settings:save",
+  videoApprovalImage: "video-generation:approval-image",
+  videoReview: "video-generation:review",
+  videoReviewDiscard: "video-generation:discard-review",
   videoCreate: "video-generation:create",
   videoResume: "video-generation:resume",
   videoPending: "video-generation:pending",
@@ -2731,6 +2737,8 @@ export interface ThreadUpdateRuntimeConfigRequest {
 
 export interface ThreadStartResult {
   thread: ThreadSummary;
+  /** Exact accepted first user message, never the latest message after dispatch. */
+  messageId?: string;
 }
 
 export interface ThreadContinueResult {
@@ -2844,6 +2852,8 @@ export type ThreadFollowUpRunPhase = "planning" | "execution" | "ask" | "continu
 export type ThreadFollowUpBoundary = "safe_boundary" | "forced_interrupt";
 
 export interface ThreadPendingFollowUp {
+  /** Last durable Mori queue control revision (content or order), supplied for compare-and-set controls. */
+  contentVersion?: number;
   id: string;
   threadId: string;
   prompt: string;
@@ -3003,6 +3013,13 @@ export interface ComposerDraftRecord {
   recoveryReason?: string;
   /** Opaque compare-and-delete token; never infer it from updatedAt. */
   revision: string;
+  updatedAt: string;
+}
+
+export interface LandingComposerDraftSummary {
+  projectPath: string;
+  prompt: string;
+  hasAttachments: boolean;
   updatedAt: string;
 }
 
@@ -3197,6 +3214,7 @@ export interface BashApprovalNetworkPolicyAmendment {
 }
 
 export interface BashApprovalRequest {
+  videoReview?: import("./video-generation").VideoReview;
   mcpToolApproval?: import("./mcp").McpToolApprovalTarget;
   defaultToNo?: boolean;
   suppressAlwaysAllowRule?: boolean;

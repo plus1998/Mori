@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { MAX_TERMINAL_STARTUP_COMMAND_LENGTH } from "../shared/project-terminal-settings";
@@ -114,7 +115,7 @@ export function ProjectTerminalSettingsDialog({
           {loading ? <p role="status">{t("common.loading")}</p> : null}
           {error ? (
             <p className="settings-form-error" role="alert">
-              {error}
+              <UserFacingErrorText error={error} />
             </p>
           ) : null}
         </div>

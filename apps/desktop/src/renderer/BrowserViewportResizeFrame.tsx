@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { GripHorizontal, GripVertical } from "lucide-react";
 import {
   type CSSProperties,
@@ -184,7 +185,7 @@ export function BrowserViewportResizeFrame({
         ))}
         {error ? (
           <div className="browser-viewport-resize-error" role="alert">
-            {error}
+            <UserFacingErrorText error={error} />
           </div>
         ) : null}
       </div>

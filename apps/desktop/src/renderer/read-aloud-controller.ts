@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import type {
   ReadAloudEngine,
   ReadAloudReadInput,
@@ -78,7 +79,7 @@ export class ReadAloudController {
     const generation = this.generation;
     const active = () => this.generation === generation;
     const ensureActive = () => {
-      if (!active()) throw new Error("朗读已停止。");
+      if (!active()) throw new Error(i18n.t("desktopGlobal.readAloud.stopped"));
     };
     const onStarted = () => {
       if (active()) this.update({ state: "speaking" });
@@ -98,7 +99,7 @@ export class ReadAloudController {
           !Number.isSafeInteger(result.segmentCount) ||
           result.segmentCount < 1
         )
-          throw new Error("朗读任务响应无效。");
+          throw new Error(i18n.t("desktopGlobal.readAloud.invalidTask"));
         const prepare = async (index: number) => {
           const meta = await api.synthesizeReadAloudSegment({ requestId, index });
           ensureActive();
@@ -108,7 +109,7 @@ export class ReadAloudController {
             meta.totalBytes > 64 * 1024 * 1024 ||
             !["audio/mpeg", "audio/wav"].includes(meta.mimeType)
           )
-            throw new Error("朗读音频响应无效。");
+            throw new Error(i18n.t("desktopGlobal.readAloud.invalidAudio"));
           const bytes = new Uint8Array(meta.totalBytes);
           let offset = 0;
           while (offset < bytes.length) {
@@ -128,7 +129,7 @@ export class ReadAloudController {
               data.length < 1 ||
               data.length > Math.min(65536, bytes.length - offset)
             )
-              throw new Error("朗读音频分块不完整或顺序无效。");
+              throw new Error(i18n.t("desktopGlobal.readAloud.invalidChunks"));
             bytes.set(data, offset);
             offset += data.length;
           }

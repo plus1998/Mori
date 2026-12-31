@@ -1,3 +1,4 @@
+import { i18n } from "./i18n";
 import {
   useCallback,
   useEffect,
@@ -90,7 +91,7 @@ export function useComposerReferences({
     const timer = setTimeout(() => {
       const api = window.eco;
       if (!api) {
-        setResult({ key: searchKey, items: [], hasMore: false, error: "引用服务尚未连接" });
+        setResult({ key: searchKey, items: [], hasMore: false, error: i18n.t("desktopGlobal.composer.referenceUnavailable") });
         return;
       }
       void api

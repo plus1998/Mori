@@ -12,8 +12,7 @@
 }
 
 .codex-pool-dialog::backdrop {
-  background: rgb(0 0 0 / 32%);
-  backdrop-filter: blur(2px);
+  background: var(--bg-overlay);
 }
 
 .codex-pool-surface {

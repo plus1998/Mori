@@ -1,3 +1,4 @@
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { moriOperatorUiText } from "./mori-ui-copy";
 import {
   Activity,
@@ -151,7 +152,7 @@ export function MoriOperatorOnboarding({
               <Radio size={18} />
             </span>
             <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>
-              {assistantName?.trim() ? `工作伙伴「${assistantName.trim()}」` : "Mori 工作伙伴"}
+              {assistantName?.trim() ? moriOperatorUiText("工作伙伴「{{v0}}」", {v0: assistantName.trim()}) : moriOperatorUiText("Mori 工作伙伴")}
             </h2>
             {roleTitle?.trim() ? (
               <span
@@ -205,10 +206,10 @@ export function MoriOperatorOnboarding({
             >
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <Icon size={15} style={{ opacity: 0.85 }} />
-                <strong style={{ fontSize: 13.5 }}>{title}</strong>
+                <strong style={{ fontSize: 13.5 }}>{moriOperatorUiText(title)}</strong>
               </div>
               <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.6, opacity: 0.78 }}>
-                {description}
+                {moriOperatorUiText(description)}
               </p>
             </div>
           ))}
@@ -281,9 +282,9 @@ export function MoriOperatorOnboarding({
                     <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         {item.supported ? <Send size={13} /> : null}
-                        <strong style={{ fontSize: 13.5 }}>{item.name}</strong>
+                        <strong style={{ fontSize: 13.5 }}>{moriOperatorUiText(item.name)}</strong>
                       </div>
-                      <span style={{ fontSize: 12, opacity: 0.76 }}>{item.subtitle}</span>
+                      <span style={{ fontSize: 12, opacity: 0.76 }}>{moriOperatorUiText(item.subtitle)}</span>
                     </div>
                   </div>
                   <span
@@ -299,7 +300,7 @@ export function MoriOperatorOnboarding({
                       color: item.supported ? "#15803d" : "inherit",
                     }}
                   >
-                    {item.supported ? "已支持" : "即将支持"}
+                    {item.supported ? moriOperatorUiText("已支持") : moriOperatorUiText("即将支持")}
                   </span>
                 </button>
               );
@@ -308,7 +309,7 @@ export function MoriOperatorOnboarding({
 
           {error ? (
             <p role="alert" className="mori-error" style={{ margin: 0 }}>
-              {error}
+              <UserFacingErrorText error={error} />
             </p>
           ) : null}
 
@@ -336,10 +337,10 @@ export function MoriOperatorOnboarding({
               {busy ? <LoaderCircle size={14} className="spinning" /> : <Radio size={14} />}
               <span>
                 {busy
-                  ? "正在开通…"
+                  ? moriOperatorUiText("正在开通…")
                   : selectedPlatforms.includes("feishu")
-                    ? "开通并开始快速引导（飞书）"
-                    : "开通并开始快速引导"}
+                    ? moriOperatorUiText("开通并开始快速引导（飞书）")
+                    : moriOperatorUiText("开通并开始快速引导")}
               </span>
             </SettingsButton>
           </div>

@@ -17,6 +17,8 @@ async function probeMedia(route: ResolvedMediaCandidate, signal: AbortSignal) {
     case "tts":
       return (await import("./tts-client")).testTtsCandidate(route, signal);
     case "video_generation":
+      if (route.apiCompat === "gemini_interactions_video")
+        return (await import("./gemini-video-client")).testGeminiVideoConnection(route, signal);
       return (await import("./seedance-client")).testSeedanceConnection(route, signal);
     case "image_generation":
       return (await import("./image-generation-client")).testImageCandidate(route, signal);
@@ -49,7 +51,7 @@ export async function testSavedCandidateConnection(
     const apiCompat = model.apiCompat;
     assertEndpointCredentialOrigin(provider, model);
     if (isMediaApiCompat(apiCompat)) {
-      if (apiCompat !== "ark_seedance" && options.confirmedBillable !== true) {
+      if (MEDIA_PROTOCOLS[apiCompat].type !== "video_generation" && options.confirmedBillable !== true) {
         throw new Error("多媒体测试可能产生费用，请在候选模型卡片上确认测试内容。");
       }
       const type = MEDIA_PROTOCOLS[apiCompat].type;

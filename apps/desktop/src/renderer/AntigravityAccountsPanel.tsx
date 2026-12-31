@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./user-facing-error";
+import { UserFacingErrorText } from "./UserFacingErrorText";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Copy, Eraser, Globe2, KeyRound, LifeBuoy, Link2, Loader2, LogOut, Mail, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Shield, ShieldCheck, Terminal, Trash2, X, Zap } from "lucide-react";
@@ -201,7 +203,7 @@ export function AntigravityAccountsPanel({
         [accountId]: {
           phase: "done",
           message: result.quotaError
-            ? t("settings.openaiAccounts.wokeQuotaFailed", { message: result.quotaError })
+            ? t("settings.openaiAccounts.wokeQuotaFailed", { message: formatUserFacingError(result.quotaError, { translate: t }) })
             : t("settings.openaiAccounts.woke"),
           reply: result.reply,
         },
@@ -490,7 +492,7 @@ export function AntigravityAccountsPanel({
         />
       ) : null}
       {!available && <div className="codex-account-sync-error" role="status">{zh ? "使用 CLI 前请先安装 Antigravity CLI（agy），然后重新打开此页面。" : "To use the CLI, install Antigravity CLI (agy) and reopen this page."}</div>}
-      {!editor && !externalAccount && !signOut && error && <div className="codex-account-sync-error" role="alert">{error}</div>}
+      {!editor && !externalAccount && !signOut && error && <div className="codex-account-sync-error" role="alert"><UserFacingErrorText error={error} /></div>}
       {!loading && (
         <>
           <div className="codex-accounts-toolbar account-login-summary">
@@ -848,7 +850,7 @@ export function AntigravityAccountsPanel({
               <h2 className="settings-modal-title" id="agy-sign-out-title">{confirmLabel}{signOut.kind === "cli" ? " CLI" : signOut.kind === "web" ? " Web" : ""} · {signOut.account.name}</h2>
             </header>
             <div className="settings-modal-body">
-              {error && <div className="codex-account-sync-error" role="alert">{error}</div>}
+              {error && <div className="codex-account-sync-error" role="alert"><UserFacingErrorText error={error} /></div>}
               <p>{signOut.kind === "delete"
                 ? (zh ? "删除此账号的本地配置、Gemini 网页会话和 CLI 凭证。Mori 对话记录会保留，使用此账号的旧对话将无法继续。"
                   : "Remove this account’s local settings, Gemini web session, and CLI credentials. Mori keeps its conversation history. Conversations linked to this account cannot continue.")
@@ -950,7 +952,7 @@ export function AntigravityAccountsPanel({
               )}
               {importingToken && login && <p role="status" className="codex-external-feedback"><Loader2 size={14} className="mcp-spin" />{zh ? "正在验证刷新令牌…" : "Verifying refresh token…"}</p>}
               {succeeded && <p role="status" className="codex-external-feedback is-success">{t("settings.openaiAccounts.externalSignedIn")}</p>}
-              {error && <p role="alert" className="codex-external-feedback is-error">{error}</p>}
+              {error && <p role="alert" className="codex-external-feedback is-error"><UserFacingErrorText error={error} /></p>}
             </div>
             <footer className="codex-external-footer">
               <button type="button" className="codex-external-text-button" onClick={closeExternal}>{t("common.close")}</button>

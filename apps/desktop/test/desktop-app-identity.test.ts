@@ -94,7 +94,9 @@ test("main process configures dev identity before single-instance lock", () => {
     .map((name) => name.trim());
   expect(identityImports).toContain("applyDesktopDisplayName");
   expect(identityImports).toContain("configureDesktopIdentity");
-  expect(indexSource).toMatch(/\.whenReady\(\)\s*\.then\(async \(\) => \{\s*applyDesktopDisplayName\(\);/);
+  expect(indexSource).toMatch(
+    /\.whenReady\(\)\s*\.then\(async \(\) => \{\s*if \(!e2eMode && !hasSingleInstanceLock\) return;\s*(?:\/\/[^\n]*\n\s*)?firstRunStore = new FirstRunStore\(app\.getPath\("userData"\)\);\s*applyDesktopDisplayName\(\);/,
+  );
   const identityIndex = indexSource.indexOf("configureDesktopIdentity();");
   const lockIndex = indexSource.indexOf("app.requestSingleInstanceLock()");
   expect(identityIndex).toBeGreaterThanOrEqual(0);
