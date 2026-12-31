@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:eco_mobile/core/models/account_quota_pool_switch.dart';
 import 'package:eco_mobile/core/models/thread_models.dart';
-import 'package:eco_mobile/core/models/thread_runtime_config.dart';
 import 'package:eco_mobile/core/network/desktop_rpc.dart';
 import 'package:eco_mobile/core/providers/app_providers.dart';
 import 'package:eco_mobile/core/providers/desktop_bind_ready.dart';
@@ -382,8 +381,9 @@ void main() {
         } else {
           if (scenario == 'stale') wire.version = 'new-version';
           if (scenario == 'wrong thread') wire.receiptThreadId = 'other-thread';
-          if (scenario == 'wrong account')
+          if (scenario == 'wrong account') {
             wire.receiptAccountId = 'other-account';
+          }
           if (scenario == 'rejected') wire.failMutation = true;
           await tester.ensureVisible(_usePlus);
           await tester.tap(_usePlus);
