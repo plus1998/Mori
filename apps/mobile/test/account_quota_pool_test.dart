@@ -102,6 +102,23 @@ void main() {
             .single,
         containsPair('expectedMember', false),
       );
+      final removeUnpooled = find.descendant(
+        of: find.byKey(const ValueKey('codex:three')),
+        matching: find.text('Remove from pool'),
+      );
+      await tester.ensureVisible(removeUnpooled);
+      await tester.pumpAndSettle();
+      await tester.tap(removeUnpooled);
+      await tester.pumpAndSettle();
+      expect(wire.members['codex'], isNot(contains('three')));
+      expect(
+        wire.calls
+            .where((c) => c.channel == 'quota-pools:mobile-set-member')
+            .last
+            .args
+            .single,
+        containsPair('expectedMember', true),
+      );
       await tester.tap(find.text('Antigravity'));
       await tester.pumpAndSettle();
       expect(find.text('22 remaining'), findsOneWidget);
@@ -187,4 +204,45 @@ void main() {
     expect(find.text('Use account'), findsNothing);
     expect(accepted, isEmpty);
   });
+
+  testWidgets(
+    'failed read retries without showing stale Switch actions; busy policy stays blocked',
+    (tester) async {
+      final wire = QuotaPoolWire()..fail = true;
+      await tester.pumpWidget(
+        quotaPoolFixtureApp(
+          wire,
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showAccountQuotaPool(
+                context: context,
+                request: poolRequest,
+                onSwitch: (_) async => true,
+              ),
+              child: const Text('Open pool'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open pool'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Could not load the quota pool'),
+        findsOneWidget,
+      );
+      expect(find.text('Use account'), findsNothing);
+      wire.fail = false;
+      wire.block = true;
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Wait for the current conversation to finish before switching.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Use account'), findsNothing);
+      expect(find.text('Fixture Plus'), findsOneWidget);
+    },
+  );
 }

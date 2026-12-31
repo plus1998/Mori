@@ -102,7 +102,7 @@ class _AccountQuotaPoolPageState extends ConsumerState<AccountQuotaPoolPage> {
     }
     switch (provider) {
       case 'codex':
-        await rpc.queryCodexAccountQuota(actual.id, reason: 'manual');
+        await rpc.queryCodexAccountQuota(actual.id);
       case 'grok':
         if (await rpc.refreshGrokQuota(actual.id) != null) {
           throw StateError('quota refresh failed');

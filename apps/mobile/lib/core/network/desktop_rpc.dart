@@ -426,18 +426,16 @@ class DesktopRpc implements ReadAloudRemote {
         .toList();
   }
 
-  Future<CodexAccountQuota> queryCodexAccountQuota(
-    String accountId, {
-    String? reason,
-  }) async => CodexAccountQuota.fromJson(
-    await _client.invoke<Map<String, dynamic>>(
-      desktopDeviceId,
-      'openai-accounts:query-quota',
-      [
-        {'accountId': accountId, 'reason': ?reason},
-      ],
-    ),
-  );
+  Future<CodexAccountQuota> queryCodexAccountQuota(String accountId) async =>
+      CodexAccountQuota.fromJson(
+        await _client.invoke<Map<String, dynamic>>(
+          desktopDeviceId,
+          'openai-accounts:query-quota',
+          [
+            {'accountId': accountId},
+          ],
+        ),
+      );
 
   Future<String> resetCodexAccountQuota(
     String accountId,
