@@ -42,7 +42,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
   const card=(scope:ReturnType<Page["locator"]>,name:string)=>scope.locator(".first-run-access-card").filter({has:page.getByText(name,{exact:true})});
   const back=async(scope:ReturnType<Page["locator"]>)=>scope.locator(".first-run-subpage-back").click();
   const openRelay=async(scope:ReturnType<Page["locator"]>)=>{
-    await card(scope,"通过 API 接入").click();await card(scope,"中转站").click();return assertSingleForm(scope,true);
+    await card(scope,"通过 API 接入").click();await card(scope,"中转站或自部署").click();return assertSingleForm(scope,true);
   };
   const software=page.locator(".first-run-screen");await expect(software).toBeVisible({timeout:30000});
   await expect(software.getByRole("heading",{name:"Mori，一个工作台就够了"})).toBeVisible();
@@ -303,7 +303,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     // request or second provider. The actual saved identity must be restored.
     const savedBeforeBack=await page.evaluate(async()=>{const rows=(await window.eco!.getModelSettings()).providers.filter(p=>p.name==="隔离引导服务商");return rows.map(p=>({id:p.id,updatedAt:p.updatedAt}));});
     expect(savedBeforeBack).toHaveLength(1);
-    await back(software);await card(software,"中转站").click();
+    await back(software);await card(software,"中转站或自部署").click();
     await expect(connection.getByRole("button",{name:"重新获取模型",exact:true})).toBeEnabled();
     expect(requests).toEqual(["/wrong/v1/models"]);
     expect(await page.evaluate(async()=>{const rows=(await window.eco!.getModelSettings()).providers.filter(p=>p.name==="隔离引导服务商");return rows.map(p=>({id:p.id,updatedAt:p.updatedAt}));})).toEqual(savedBeforeBack);
