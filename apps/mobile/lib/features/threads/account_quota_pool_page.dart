@@ -43,6 +43,19 @@ class AccountQuotaPoolPage extends ConsumerStatefulWidget {
 class _AccountQuotaPoolPageState extends ConsumerState<AccountQuotaPoolPage> {
   String? _selected, _message;
   bool _busy = false;
+  late final VoidCallback _releaseSheet;
+
+  @override
+  void initState() {
+    super.initState();
+    _releaseSheet = registerAccountQuotaPoolSheet(ref);
+  }
+
+  @override
+  void dispose() {
+    _releaseSheet();
+    super.dispose();
+  }
 
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
@@ -129,7 +142,10 @@ class _AccountQuotaPoolPageState extends ConsumerState<AccountQuotaPoolPage> {
     if (onSwitch == null || !await onSwitch(target)) {
       throw StateError('switch not confirmed');
     }
-    if (mounted) Navigator.of(context).pop();
+    if (mounted) {
+      ref.invalidate(accountQuotaPoolSnapshotProvider(widget.request));
+      Navigator.of(context).pop();
+    }
   });
 
   @override
@@ -139,6 +155,27 @@ class _AccountQuotaPoolPageState extends ConsumerState<AccountQuotaPoolPage> {
     final selected = _selected ?? snapshot?.initialTab ?? 'codex';
     final view = snapshot?.providers[selected];
     final disabled = _busy || state.isLoading;
+    final request = widget.request;
+    if (!disabled && view != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || widget.request != request) return;
+        scheduleVisibleQuotaPoolRefresh(
+          ref,
+          request: request,
+          provider: selected,
+          stillVisible: () =>
+              mounted &&
+              widget.request == request &&
+              !_busy &&
+              (_selected ??
+                      ref
+                          .read(accountQuotaPoolSnapshotProvider(request))
+                          .valueOrNull
+                          ?.initialTab) ==
+                  selected,
+        );
+      });
+    }
     final l = context.l10n;
     final eco = ecoColors(context);
     return SafeArea(

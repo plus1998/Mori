@@ -1,6 +1,7 @@
 import 'package:eco_mobile/core/models/account_quota_pool_models.dart';
 import 'package:eco_mobile/core/network/desktop_rpc.dart';
 import 'package:eco_mobile/core/network/remote_control.dart';
+import 'package:eco_mobile/core/providers/app_providers.dart';
 import 'package:eco_mobile/core/theme/eco_theme.dart';
 import 'package:eco_mobile/features/threads/account_quota_pool_provider.dart';
 import 'package:eco_mobile/features/threads/thread_providers.dart';
@@ -24,7 +25,10 @@ class QuotaPoolWire implements RemoteControlClient {
   String recommended = 'two';
   String? current = 'one';
   String version = 'v2';
-  bool fail = false, block = false;
+  bool fail = false, block = false, failGrokRefresh = false;
+  final Map<String, String> autoSignals = {};
+  int snapshotReads = 0;
+  void Function(int)? onSnapshot;
 
   Map<String, dynamic> get pools => {
     for (final entry in members.entries)
@@ -50,6 +54,8 @@ class QuotaPoolWire implements RemoteControlClient {
     'quotaState': quotaState,
     'windows': windows,
     'quotaFetchedAt': 1800000000000,
+    if (autoSignals.containsKey(id)) 'autoRefreshKey': 'fixture-cycle-' + id,
+    if (autoSignals.containsKey(id)) 'autoRefreshReason': autoSignals[id],
   };
 
   Map<String, dynamic> snapshot() => {
@@ -143,7 +149,10 @@ class QuotaPoolWire implements RemoteControlClient {
     if (desktopDeviceId != 'fixture-desktop') throw StateError('wrong desktop');
     calls.add((channel: channel, args: args));
     if (fail) throw StateError('synthetic offline');
-    if (channel == 'quota-pools:mobile-snapshot') return snapshot() as T;
+    if (channel == 'quota-pools:mobile-snapshot') {
+      onSnapshot?.call(++snapshotReads);
+      return snapshot() as T;
+    }
     if (channel == 'quota-pools:mobile-set-member') {
       final p = args.single as Map;
       final list = members[p['provider']]!;
@@ -156,7 +165,28 @@ class QuotaPoolWire implements RemoteControlClient {
       }
       return pools as T;
     }
-    if (channel == 'grok-account:query-quota') return {'ok': true} as T;
+    if (channel == 'grok-account:query-quota')
+      return {
+            'ok': !failGrokRefresh,
+            if (failGrokRefresh) 'code': 'quotaRequestFailed',
+          }
+          as T;
+    if (channel == 'openai-accounts:query-quota') {
+      return {
+            'planType': 'Plus',
+            'email': 'fixture',
+            'rateLimit': {
+              'allowed': true,
+              'limitReached': false,
+              'primaryWindow': null,
+              'secondaryWindow': null,
+            },
+            'fetchedAt': 1800000000000,
+          }
+          as T;
+    }
+    if (channel == 'antigravity:quota-query')
+      return {'fetchedAt': 1800000000000, 'windows': []} as T;
     throw StateError('unexpected command');
   }
 }
@@ -170,6 +200,7 @@ Widget quotaPoolFixtureApp(
   final rpc = DesktopRpc(wire, 'fixture-desktop');
   return ProviderScope(
     overrides: [
+      appForegroundProvider.overrideWithValue(true),
       desktopRpcProvider.overrideWithValue(rpc),
       accountQuotaPoolSnapshotProvider.overrideWith(
         (ref, request) => rpc.mobileQuotaPoolSnapshot(request),

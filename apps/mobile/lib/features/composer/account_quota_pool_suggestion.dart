@@ -46,6 +46,7 @@ class _AccountQuotaPoolSuggestionState
       }
       final switched = await widget.onSwitch(target);
       if (!mounted || request != widget.request) return;
+      if (switched) ref.invalidate(accountQuotaPoolSnapshotProvider(request));
       setState(() {
         if (switched) {
           _dismissed = key;
@@ -70,6 +71,33 @@ class _AccountQuotaPoolSuggestionState
     final provider = snapshot?.currentHarness;
     final view = snapshot?.providers[provider];
     final account = view?.recommended;
+    final request = widget.request;
+    if (snapshot != null &&
+        provider != null &&
+        !state.isLoading &&
+        !widget.busy &&
+        !_switching) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || widget.request != request) return;
+        scheduleVisibleQuotaPoolRefresh(
+          ref,
+          request: request,
+          provider: provider,
+          suggestion: true,
+          stillVisible: () =>
+              mounted &&
+              widget.request == request &&
+              !widget.busy &&
+              !_switching &&
+              !request.moriOpen &&
+              ref
+                      .read(accountQuotaPoolSnapshotProvider(request))
+                      .valueOrNull
+                      ?.currentHarness ==
+                  provider,
+        );
+      });
+    }
     if (snapshot == null || provider == null || account == null) {
       return const SizedBox.shrink();
     }

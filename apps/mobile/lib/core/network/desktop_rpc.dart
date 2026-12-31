@@ -437,6 +437,21 @@ class DesktopRpc implements ReadAloudRemote {
         ),
       );
 
+  /// Only the desktop's returned quota-pool auto-refresh signal may select
+  /// this background reason. Existing manual callers keep their exact API.
+  Future<CodexAccountQuota> refreshCodexPoolQuota(
+    String accountId, {
+    required bool afterReset,
+  }) async => CodexAccountQuota.fromJson(
+    await _client.invoke<Map<String, dynamic>>(
+      desktopDeviceId,
+      'openai-accounts:query-quota',
+      [
+        {'accountId': accountId, 'reason': afterReset ? 'reset' : 'view'},
+      ],
+    ),
+  );
+
   Future<String> resetCodexAccountQuota(
     String accountId,
     String idempotencyKey,

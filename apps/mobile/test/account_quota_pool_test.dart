@@ -9,6 +9,23 @@ import 'account_quota_pool_test_support.dart';
 
 void main() {
   test(
+    'Codex auto refresh preserves actual desktop reset and view reasons',
+    () async {
+      final wire = QuotaPoolWire();
+      final rpc = DesktopRpc(wire, 'fixture-desktop');
+      await rpc.refreshCodexPoolQuota('one', afterReset: true);
+      await rpc.refreshCodexPoolQuota('two', afterReset: false);
+      expect(wire.calls.map((c) => c.args), [
+        [
+          {'accountId': 'one', 'reason': 'reset'},
+        ],
+        [
+          {'accountId': 'two', 'reason': 'view'},
+        ],
+      ]);
+    },
+  );
+  test(
     'wire respects actual desktop order and exact selection; no synthetic ranking',
     () async {
       final wire = QuotaPoolWire();
@@ -243,6 +260,110 @@ void main() {
       );
       expect(find.text('Use account'), findsNothing);
       expect(find.text('Fixture Plus'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'only visible safe desktop auto-refresh signals query their provider once, even on failures',
+    (tester) async {
+      final wire = QuotaPoolWire()
+        ..recommended = 'missing'
+        ..failGrokRefresh = true;
+      wire.autoSignals.addAll({
+        'two': 'uncached',
+        'gemini': 'reset',
+        'grok-base': 'uncached',
+        'three': 'reset',
+      });
+      final accepted = <AccountQuotaPoolSwitchTarget>[];
+      await tester.pumpWidget(
+        quotaPoolFixtureApp(
+          wire,
+          Column(
+            children: [
+              AccountQuotaPoolSuggestion(
+                request: poolRequest,
+                onSwitch: (t) async {
+                  accepted.add(t);
+                  return true;
+                },
+              ),
+              Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showAccountQuotaPool(
+                    context: context,
+                    request: poolRequest,
+                  ),
+                  child: const Text('Open pool'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      List<List<dynamic>> calls(String channel) => wire.calls
+          .where((c) => c.channel == channel)
+          .map((c) => c.args)
+          .toList();
+      expect(calls('openai-accounts:query-quota'), [
+        [
+          {'accountId': 'two', 'reason': 'view'},
+        ],
+      ]);
+      expect(calls('antigravity:quota-query'), isEmpty);
+      expect(calls('grok-account:query-quota'), isEmpty);
+      await tester.tap(find.text('Open pool'));
+      await tester.pumpAndSettle();
+      expect(calls('openai-accounts:query-quota'), hasLength(1));
+      await tester.tap(find.text('Antigravity'));
+      await tester.pumpAndSettle();
+      expect(calls('antigravity:quota-query'), [
+        ['gemini', true, 'g1'],
+      ]);
+      await tester.tap(find.text('Grok'));
+      await tester.pumpAndSettle();
+      expect(calls('grok-account:query-quota'), [
+        ['grok-base'],
+      ]);
+      await tester.tap(find.text('Codex'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Grok'));
+      await tester.pumpAndSettle();
+      expect(calls('grok-account:query-quota'), hasLength(1));
+      expect(calls('openai-accounts:query-quota'), hasLength(1));
+      expect(accepted, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'automatic refresh revalidates actual membership before probing',
+    (tester) async {
+      final wire = QuotaPoolWire();
+      wire.autoSignals['two'] = 'reset';
+      wire.onSnapshot = (read) {
+        if (read == 2) wire.members['codex']!.remove('two');
+      };
+      await tester.pumpWidget(
+        quotaPoolFixtureApp(
+          wire,
+          AccountQuotaPoolSuggestion(
+            request: poolRequest,
+            onSwitch: (_) async => true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(wire.snapshotReads, greaterThanOrEqualTo(2));
+      expect(
+        wire.calls.where((c) => c.channel.endsWith('query-quota')),
+        isEmpty,
+      );
+      expect(
+        wire.calls.where((c) => c.channel == 'openai-accounts:query-quota'),
+        isEmpty,
+      );
+      expect(find.text('Use account'), findsNothing);
     },
   );
 }

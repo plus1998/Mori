@@ -97,6 +97,8 @@ class AccountQuotaPoolAccount {
       eligible = json['eligible'] == true,
       canSwitch = json['canSwitch'] == true,
       refreshable = json['refreshable'] == true,
+      autoRefreshKey = json['autoRefreshKey'] as String?,
+      autoRefreshReason = json['autoRefreshReason'] as String?,
       version = json['version'] as String?,
       quotaState = json['quotaState'] as String? ?? 'unknown',
       quotaFetchedAt = _readTime(json['quotaFetchedAt']),
@@ -109,7 +111,7 @@ class AccountQuotaPoolAccount {
       );
 
   final String id, name, quotaState;
-  final String? version;
+  final String? version, autoRefreshKey, autoRefreshReason;
   final bool inPool, eligible, canSwitch, refreshable;
   final int? quotaFetchedAt;
   final List<AccountQuotaPoolWindow> windows;
