@@ -1,3 +1,4 @@
+import {runFirstRunScenario} from "./first-run-dev-scenario";
 import {runAssistantBilingualScenario} from "./topic-assistant-bilingual-dev-scenario";
 /**
  * Real isolated macOS Electron app, not a mock renderer. Run with Bun after build:main + build:preload.
@@ -50,6 +51,7 @@ await Promise.all(
     fs.mkdir(path.isAbsolute(d) ? d : path.join(root, d), { recursive: true }),
   ),
 );
+const firstRunMode=process.argv.includes("--first-run-fresh")||process.argv.includes("--first-run-skip");
 const projectOrigin = process.argv.includes("--project-origin");
 const dockOverlap = process.argv.includes("--dock-overlap");
 const modelComposer=process.argv.includes("--composer-model");
@@ -285,7 +287,8 @@ async function seedCards() {
   return { selected, target, source, subscription, sqlite,pendingReview,oldActive,legacy };
 }
 const pendingFixture=process.argv.includes("--pending-steady")?await seedPendingSteadyFixture(profile,workspace,threadId):undefined;
-const cards = nativeRounds||pendingFixture ? undefined : await seedCards();
+const cards = firstRunMode||nativeRounds||pendingFixture ? undefined : await seedCards();
+if(nativeRounds&&!firstRunMode)await fs.writeFile(path.join(profile,"first-run-state.json"),JSON.stringify({version:1,installation:"existing",software:"existing",assistant:"existing"}));
 if(process.argv.includes("--customization")){
   // Import the real existing repository atlas through the real pet store, in this
   // disposable profile only. Never discover/read the user's own pet catalogue.
@@ -451,6 +454,8 @@ async function openRealDesktop() {
       : "Opened real desktop; restored original selected conversation: " +
           String(snap.currentThreadId === threadId),
   );
+  if(firstRunMode)return page;
+  await expect.poll(()=>page.evaluate(()=>window.eco!.getFirstRunState())).toEqual({software:"existing",assistant:"existing"});
   await page.getByRole("button", { name: "Mori", exact: true }).click({ timeout: 30_000 });
   if (!nativeRounds)
     await expect.poll(async()=>page.evaluate(async()=> (await window.eco!.moriAssistantSnapshot(undefined,false,"personal")).currentThreadId)).toBe(threadId);
@@ -468,7 +473,9 @@ try {
   }
   if (!up) throw Error("Isolated renderer failed to start: " + path.join(root, "vite.log"));
   const page = await openRealDesktop();
-  if(globalLocaleMode){
+  if(firstRunMode){
+    await runFirstRunScenario({page,app:app!,root,profile,workspace,skip:process.argv.includes("--first-run-skip"),reopen:async()=>{await app!.close();app=undefined;return openRealDesktop();}});
+  }else if(globalLocaleMode){
     await runGlobalLocaleScenario(app!,page,root,process.argv.includes("--native-locale"));
   }else if(assistantBilingualMode&&groupFixture){
     await runAssistantBilingualScenario(page,root,groupFixture,threadId);

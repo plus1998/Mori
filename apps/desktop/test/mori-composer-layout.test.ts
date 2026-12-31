@@ -28,10 +28,10 @@ test("assistant chats and both setup wizards share the main chat picker without 
   expect(picker).toContain("<AssistantModelPicker");
   expect(source("MoriAssistant.tsx")).toContain("<AssistantConversationModelPicker");
   expect(source("MoriAssistant.tsx")).not.toContain("<AssistantModelField");
-  for (const file of ["MoriPersonalSetupWizard.tsx", "MoriOperatorSetupWizard.tsx"]) {
-    expect(source(file)).toContain("<AssistantModelField");
-    expect(source(file)).not.toContain("!modelChoices.length");
-  }
+  expect(source("MoriOperatorSetupWizard.tsx")).toContain("<AssistantModelField");
+  expect(source("MoriPersonalSetupWizard.tsx")).toContain("<FirstRunModelChoice");
+  expect(source("FirstRunModelChoice.tsx")).toContain("<ComposerMainModelPicker");
+  expect(source("MoriFirstRun.tsx")).toContain("<FirstRunModelChoice");
 });
 
 test("Mori session controls and its scoped Web tab share one sidebar portal", () => {

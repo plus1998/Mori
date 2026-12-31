@@ -325,7 +325,7 @@ export async function runCustomizationScenario(page: Page, root: string, threadI
   await dialog.getByRole("button",{name:"保存设置",exact:true}).click();
   await expect.poll(async()=>(await snap()).settings.backgroundEnabled).toBe(original.settings.backgroundEnabled);
   await close(dialog);
-  dialog=await open("快速引导");await expect(dialog.getByText("助理已启用",{exact:true})).toBeVisible();
+  dialog=await open("快速引导");await expect(dialog.getByRole("heading",{name:/你好，我是/})).toBeVisible();
   await expect(dialog.locator(".mori-model-field")).toHaveCount(0);
   await close(dialog);
   await sidebar.getByRole("tab",{name:"跟进",exact:true}).click();

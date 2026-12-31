@@ -942,19 +942,12 @@ export function MoriOperatorInspector({
   if (wizardOpen && isPersonal) {
     return (
       <div className="mori-operator-inspector" style={{ flex: "1 1 auto", width: "100%", height: "100%", minHeight: 0, overflow: "hidden" }}>
-        <MoriPersonalSetupWizard
+        {effectiveAssistantSnapshot?<MoriPersonalSetupWizard
           assistantSnapshot={effectiveAssistantSnapshot}
           operatorSnapshot={snapshot}
-          initialStep={personalWizardStep}
-          onReloadAll={reloadAll}
-          onClose={closeWizard}
-          onOpenSettings={onOpenSettings ?? onOpenFeishuSettings}
-          onOpenModelProviders={onOpenModelProviders}
-          onOpenKnowledge={() => {
-            setTab("knowledge");
-            closeWizard();
-          }}
-        />
+          initialStep={personalWizardStep==="channels"?3:personalWizardStep==="identity_model"?1:0}
+          onReloadAll={reloadAll} onClose={closeWizard}
+        />:<p role="status">{moriOperatorUiText("正在读取个人助理配置…")}</p>}
       </div>
     );
   }

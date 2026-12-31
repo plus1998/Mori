@@ -1,3 +1,4 @@
+import { firstRunTranslations } from "./first-run-i18n";
 import { desktopGlobalTranslations } from "./desktop-global-i18n";
 import { executionSettingsTranslations } from "./execution-settings-i18n";
 import { imageLibraryTranslations } from "./image-library-i18n";
@@ -14,6 +15,7 @@ export const i18nCatalogs = {
   "zh-CN": {
     translation: {
       ...desktopGlobalTranslations["zh-CN"],
+      ...firstRunTranslations["zh-CN"],
       "mediaCatalog.loading": "正在加载…",
       "mediaCatalog.failed": "无法读取候选模型",
       "mediaCatalog.unavailable": "原模型已不可用，请重新选择",
@@ -5219,6 +5221,7 @@ export const i18nCatalogs = {
   "en-US": {
     translation: {
       ...desktopGlobalTranslations["en-US"],
+      ...firstRunTranslations["en-US"],
       "mediaCatalog.loading": "Loading…",
       "mediaCatalog.failed": "Unable to load models",
       "mediaCatalog.unavailable": "Saved model unavailable. Select another.",

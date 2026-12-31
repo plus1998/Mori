@@ -1,3 +1,4 @@
+import { MoriWechatConnectionSettings } from "./MoriWechatConnectionSettings";
 import { KnowledgeAssistant } from "./MoriKnowledgeCitations";
 import { FileShareHost } from "./FileSharePanel";
 import {
@@ -32,7 +33,6 @@ import {
   User,
   X,
 } from "lucide-react";
-import { QRCodeSVG } from "qrcode.react";
 import {
   type CSSProperties,
   type ReactNode,
@@ -405,11 +405,12 @@ function MoriAssistantRemovalDialog({assistant,onClose,onRemoved}:{
   </dialog>,document.body);
 }
 
-function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, onClose, removalAssistant, onRemoveAssistant, onOpenAppSettings }: {
+function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, onClose, removalAssistant, onRemoveAssistant, onOpenAppSettings, floating=false }: {
   assistantId: string;
   assistantName: string;
   tab: MoriCustomizationLocation;
   onClose: () => void;
+  floating?:boolean;
   removalAssistant?: AssistantProfileSummary | undefined;
   onRemoveAssistant?: (()=>void) | undefined;
   onOpenAppSettings?: ((section:AssistantGlobalSettings)=>void)|undefined;
@@ -417,6 +418,8 @@ function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, 
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState(initialTab);
   const [form, setForm] = useState(cleanCustomizationForm);
+  const [guideExitBusy,setGuideExitBusy]=useState(false);
+  const [guideExitError,setGuideExitError]=useState("");
   const [confirm, setConfirm] = useState<{ tab?: MoriCustomizationLocation; global?:AssistantGlobalSettings } | null>(null);
   const title = moriOperatorUiText(customizationTitle(tab));
   const description = customizationDescription(tab);
@@ -427,13 +430,16 @@ function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, 
     return () => { if (node?.open) node.close(); };
   }, []);
   const proceed = (next?: MoriCustomizationLocation,global?:AssistantGlobalSettings) => {
-    setConfirm(null);
-    if(global){onClose();onOpenAppSettings?.(global);}
-    else if (!next) onClose();
-    else { setForm(cleanCustomizationForm); setTab(next); }
+    setConfirm(null);setGuideExitError("");
+    const leave=()=>{if(global){onClose();onOpenAppSettings?.(global);}
+      else if (!next) onClose();else {setForm(cleanCustomizationForm);setTab(next);}};
+    if(tab==="setup"&&assistantId===PERSONAL_ASSISTANT_ID&&!floating){
+      setGuideExitBusy(true);void desktopApi().finishFirstRun("assistant","skipped").then(leave).catch(e=>setGuideExitError(String(e))).finally(()=>setGuideExitBusy(false));
+    }else if(next==="setup"&&floating){void desktopApi().moriTrayOpenMain(assistantId);onClose();}
+    else leave();
   };
   const request = (next?: MoriCustomizationLocation,global?:AssistantGlobalSettings) => {
-    if (form.saving || next === tab) return;
+    if (form.saving || guideExitBusy || next === tab) return;
     if (form.dirty) setConfirm(next ? { tab: next } : global?{global}:{});
     else proceed(next,global);
   };
@@ -445,8 +451,8 @@ function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, 
         <div className="mori-customization-header-copy"><h2>{title}</h2><small>{assistantName}</small>
           {description ? <p id={descriptionId} className="mori-customization-description">{moriOperatorUiText(description)}</p> : null}</div>
         <div className="mori-customization-header-actions">
-          {tab!=="directory"?<SettingsButton variant="ghost" type="button" disabled={form.saving} onClick={()=>request("directory")}>{moriOperatorUiText("全部自定义")}</SettingsButton>:null}
-          <button type="button" className="mori-customization-close" disabled={form.saving}
+          {tab!=="directory"?<SettingsButton variant="ghost" type="button" disabled={form.saving||guideExitBusy} onClick={()=>request("directory")}>{moriOperatorUiText("全部自定义")}</SettingsButton>:null}
+          <button type="button" className="mori-customization-close" disabled={form.saving||guideExitBusy}
             aria-label={moriOperatorUiText("关闭")} onClick={() => request()}><X size={18} aria-hidden /></button>
         </div>
       </header>
@@ -458,9 +464,10 @@ function MoriCustomizationDialog({ assistantId, assistantName, tab: initialTab, 
           </section>)}
           {removalAssistant && onRemoveAssistant ? <MoriRemoveAssistantAction assistant={removalAssistant} onRemove={onRemoveAssistant}/> : null}
         </div>:<MoriAssistantSettingsPanel key={tab} assistantId={assistantId} modalTab={tab}
-          onCustomizationFormState={setForm} onOpenCustomization={request}
+          onCustomizationFormState={setForm} onOpenCustomization={request} onFinishSetup={onClose}
           {...(onOpenAppSettings?{onOpenAppSettings:(section:AssistantGlobalSettings)=>request(undefined,section)}:{})} />}
       </div>
+      {guideExitError?<p role="alert" className="mori-error">{guideExitError}</p>:null}
       {confirm ? (
         <div className="mori-customization-discard" role="alert">
           <p>{tab==="setup"?moriOperatorUiText("离开快速引导？尚未保存的步骤不会生效。"):moriOperatorUiText("有未保存的更改。要放弃这些更改吗？")}</p>
@@ -488,11 +495,13 @@ function MoriAssistantSettingsPanel({
   onCustomizationFormState,
   onOpenCustomization,
   onOpenAppSettings,
+  onFinishSetup,
 }: {
   assistantId: string;
   modalTab: MoriCustomizationTab;
   onCustomizationFormState: (state:CustomizationFormState)=>void;
   onOpenCustomization: (tab:MoriCustomizationLocation)=>void;
+  onFinishSetup:()=>void;
   onOpenAppSettings?: ((section:AssistantGlobalSettings)=>void)|undefined;
 }) {
   const { t } = useTranslation();
@@ -542,7 +551,7 @@ function MoriAssistantSettingsPanel({
   const setupInitiallyComplete=useRef<boolean|undefined>(undefined);
   if(setupInitiallyComplete.current===undefined && settings && (isPersonal||operatorSnapshot))
     setupInitiallyComplete.current=settings.enabled&&operatorActivated;
-  const setupNeedsFinish=wizardOpen&&setupInitiallyComplete.current===false;
+  const setupNeedsFinish=wizardOpen&&!isPersonal&&setupInitiallyComplete.current===false;
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   // The Feishu tab keeps its own form state; the shared save bar drives it through this handle.
@@ -554,13 +563,14 @@ function MoriAssistantSettingsPanel({
   );
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [independentForm, setIndependentForm] = useState(cleanCustomizationForm);
+  const [wizardForm,setWizardForm]=useState(cleanCustomizationForm);
   const dirty = !!settings && !!snapshot && JSON.stringify(settings) !== JSON.stringify(snapshot.settings);
   useEffect(() => {
     onCustomizationFormState?.({
-      dirty: dirty || feishuForm.canSave || independentForm.dirty || setupNeedsFinish,
-      saving: busy || avatarBusy || activationBusy || feishuForm.saving || independentForm.saving,
+      dirty: dirty || feishuForm.canSave || independentForm.dirty || setupNeedsFinish || wizardForm.dirty,
+      saving: busy || avatarBusy || activationBusy || feishuForm.saving || independentForm.saving || wizardForm.saving,
     });
-  }, [dirty, feishuForm.canSave, feishuForm.saving, independentForm.dirty, independentForm.saving, busy, avatarBusy, activationBusy, setupNeedsFinish, onCustomizationFormState]);
+  }, [dirty, feishuForm.canSave, feishuForm.saving, independentForm.dirty, independentForm.saving, busy, avatarBusy, activationBusy, setupNeedsFinish, wizardForm, onCustomizationFormState]);
   const running = snapshot?.status === "running" || snapshot?.status === "waiting";
   const previousSettings = useRef<MoriAssistantSettings | undefined>(undefined);
   const draftBase = useRef<MoriAssistantSettings | undefined>(undefined);
@@ -735,7 +745,7 @@ function MoriAssistantSettingsPanel({
     >
       {wizardOpen ? (
         <div className="mori-customization-setup" style={{ flex: 1, minHeight: 0, overflow: "auto", display: "flex", flexDirection: "column" }}>
-          {setupInitiallyComplete.current===true ? (
+          {!isPersonal&&setupInitiallyComplete.current===true ? (
             <SettingsSection title={moriOperatorUiText("助理已启用")}>
               <p className="mori-muted">{moriOperatorUiText("在「自定义」中直接选择要修改的项目。Harness、模型与推理强度在对话输入区选择，不需要重新走一遍模型设置。")}</p>
               <div className="mori-settings-actions">
@@ -745,16 +755,8 @@ function MoriAssistantSettingsPanel({
               </div>
             </SettingsSection>
           ) : isPersonal ? (
-            <MoriPersonalSetupWizard
-              key={`personal-wizard-${effectiveAssistantId}`}
-              assistantSnapshot={snapshot}
-              operatorSnapshot={operatorSnapshot}
-              onReloadAll={reloadBoth}
-              onClose={() => setWizardOpen(false)}
-              onOpenSettings={() => setWizardOpen(false)}
-              onOpenModelProviders={onOpenModelProviders}
-              onOpenKnowledge={() => openCustomization("knowledge")}
-            />
+            <MoriPersonalSetupWizard key={`personal-wizard-${effectiveAssistantId}`} assistantSnapshot={snapshot} operatorSnapshot={operatorSnapshot}
+              onReloadAll={reloadBoth} onClose={onFinishSetup} onFormState={setWizardForm}/>
           ) : !operatorSnapshot ? (
             <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, opacity: 0.8 }}>
               <LoaderCircle size={15} className="spinning" />
@@ -1192,100 +1194,10 @@ function MoriAssistantSettingsPanel({
                 </>
               ) : null}
               {tab === "wechat" ? (
-                <section className="mori-settings-section mori-wechat">
-                  <SettingsGroup>
-                    <SettingsRow
-                      label={<>{t("moriUi.moriAssistant.wechatInvoke")}</>}
-                      description={<>{t("moriUi.moriAssistant.wechatHint")}</>}
-                      control={(controlProps) => (
-                        <Switch
-                          {...controlProps}
-                          checked={settings.wechatEnabled}
-                          onCheckedChange={(checked) => patch("wechatEnabled", checked)}
-                          aria-label={t("moriUi.moriAssistant.wechatInvoke")}
-                        />
-                      )}
-                    />
-                  </SettingsGroup>
-                  <div className="mori-wechat-connection">
-                    <span
-                      className={`mori-status-pill ${snapshot.wechat.status === "connected" ? "is-ready" : ""}`}
-                    >
-                      {
-                        moriOperatorUiText({
-                          connected: "微信已连接",
-                          waiting: "等待扫码",
-                          disconnected: "尚未连接",
-                          error: "连接异常",
-                        }[snapshot.wechat.status])
-                      }
-                    </span>
-                    {snapshot.wechat.qrContent ? (
-                      <div className="mori-qr">
-                        <QRCodeSVG value={snapshot.wechat.qrContent} size={172} />
-                      </div>
-                    ) : (
-                      <MessageCircle size={32} className="mori-muted" />
-                    )}
-                    <strong>
-                      {snapshot.wechat.status === "connected"
-                        ? moriOperatorUiText("可以从微信发消息了")
-                        : snapshot.wechat.status === "waiting"
-                          ? moriOperatorUiText("用微信扫一扫，确认连接")
-                          : moriOperatorUiText("把 Mori 带到微信")}
-                    </strong>
-                    <p>
-                      {snapshot.wechat.status === "connected"
-                        ? moriOperatorUiText("保持桌面端运行、电脑唤醒并联网。")
-                        : moriOperatorUiText("启用后生成二维码，使用微信扫码连接。")}
-                    </p>
-                    <div className="mori-settings-actions">
-                      <SettingsButton
-                        variant="primary"
-                        type="button"
-                        disabled={!settings.enabled || !settings.wechatEnabled || invalid}
-                        onClick={() =>
-                          void action(async () => {
-                            if (dirty) await persist();
-                            await desktopApi().moriAssistantBindWechat();
-                          })
-                        }
-                      >
-                        {snapshot.wechat.status === "connected"
-                          ? moriOperatorUiText("重新连接")
-                          : snapshot.wechat.status === "waiting"
-                            ? moriOperatorUiText("刷新二维码")
-                            : dirty
-                              ? moriOperatorUiText("保存并生成二维码")
-                              : moriOperatorUiText("生成登录二维码")}
-                      </SettingsButton>
-                      {snapshot.wechat.status !== "disconnected" ? (
-                        <SettingsButton
-                          variant="secondary"
-                          type="button"
-                          onClick={() => void action(() => desktopApi().moriAssistantDisconnectWechat())}
-                        >
-                          {t("moriUi.moriAssistant.disconnect")}
-                        </SettingsButton>
-                      ) : null}
-                    </div>
-                    {!settings.enabled || !settings.wechatEnabled ? (
-                      <small>{t("moriUi.moriAssistant.qrPrerequisite")}</small>
-                    ) : null}
-                  </div>
-                  {snapshot.wechat.error ? (
-                    <p role="alert" className="mori-error">
-                      {snapshot.wechat.error}
-                    </p>
-                  ) : null}
-                  {snapshot.wechat.feedbackError ? (
-                    <p role="status" className="mori-muted">
-                      {snapshot.wechat.feedbackError}
-                    </p>
-                  ) : null}
-                  <p className="mori-muted">{t("moriUi.moriAssistant.typingHint")}</p>
-                  <p className="mori-muted">{t("moriUi.moriAssistant.wechatFormats")}</p>
-                </section>
+                <MoriWechatConnectionSettings snapshot={snapshot} enabled={settings.wechatEnabled} dirty={dirty} disabled={locked} bindDisabled={invalid}
+                  onEnabledChange={checked=>patch("wechatEnabled",checked)}
+                  onBind={()=>void action(async()=>{if(dirty)await persist();await desktopApi().moriAssistantBindWechat();})}
+                  onDisconnect={()=>void action(()=>desktopApi().moriAssistantDisconnectWechat())}/>
               ) : null}
             </fieldset>
             {tab === "vault" ? (
@@ -1536,6 +1448,7 @@ export function MoriAssistantPanel({
   const [creatingAssistant,setCreatingAssistant]=useState(false);
   const [removalTarget,setRemovalTarget]=useState<string>();
   const openCustomization = (tab: MoriCustomizationLocation) => {
+    if(floating&&tab==="setup"){void desktopApi().moriTrayOpenMain(activeAssistantId);return;}
     setSidebarTab("customize");
     if(!floating)onOpenCards?.();
     setCustomization({ assistantId: activeAssistantId, tab });
@@ -2417,31 +2330,16 @@ export function MoriAssistantPanel({
                 </span>
                 <h2>
                   {isPersonalAssistant
-                    ? t("moriUi.moriAssistant.greeting")
+                    ? t("firstRun.hello",{name:snapshot.settings.name||"Bud"})
                     : moriOperatorUiText("工作伙伴「{{v0}}」尚未配置", {v0: snapshot.settings.name || activeAssistantProfile?.name || moriOperatorUiText("工作助理")})}
                 </h2>
                 <p>
                   {isPersonalAssistant
-                    ? moriOperatorUiText("你的专属个人助手，记忆、资料、密码箱与浏览记录均独立保存，与工作伙伴互不干扰。")
+                    ? t("firstRun.assistantLead")
                     : moriOperatorUiText("独立工作助手，拥有专属飞书应用、密码箱、知识库与浏览记录，可创建多个角色协作。")}
                 </p>
                 <div className="mori-onboarding">
-                  {isPersonalAssistant ? (
-                    <>
-                      <span>
-                        <Check strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                        {moriOperatorUiText("选择你的对话模型或 ChatGPT 账号，开箱即用")}
-                      </span>
-                      <span>
-                        <Check strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                        {moriOperatorUiText("扫码连接个人微信随时发消息（也可按需绑定个人飞书私聊）")}
-                      </span>
-                      <span>
-                        <Check strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                        {moriOperatorUiText("按需开启本机电脑操作、个人密码箱、内置浏览器与知识库")}
-                      </span>
-                    </>
-                  ) : (
+                  {!isPersonalAssistant ? (
                     <>
                       <span>
                         <Check strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
@@ -2456,12 +2354,12 @@ export function MoriAssistantPanel({
                         {moriOperatorUiText("绑定主人身份与工作项目（审批走桌面端与飞书，不经微信）")}
                       </span>
                     </>
-                  )}
+                  ) : null}
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
                   <SettingsButton variant="primary" type="button" onClick={openAssistantWizard}>
                     <Compass strokeWidth={ICON_STROKE} aria-hidden size={ICON_SIZE.sm} />
-                    <span>{isPersonalAssistant ? moriOperatorUiText("开始个人助理引导") : moriOperatorUiText("开始工作伙伴引导")}</span>
+                    <span>{isPersonalAssistant ? t("firstRun.setup") : moriOperatorUiText("开始工作伙伴引导")}</span>
                   </SettingsButton>
                   <SettingsButton variant="secondary" type="button" onClick={openSettings}>
                     {t("moriUi.moriAssistant.configure")}
@@ -2946,7 +2844,7 @@ export function MoriAssistantPanel({
    * header, Feed slot and Composer slot, only the geometry comes from CSS. */
   const customizationDialog=customization && customization.assistantId===activeAssistantId ? (
     <MoriCustomizationDialog key={customization.assistantId+customization.tab}
-      assistantId={customization.assistantId} assistantName={snapshot?.settings.name??activeAssistantProfile?.name??"Mori"} tab={customization.tab}
+      assistantId={customization.assistantId} assistantName={snapshot?.settings.name??activeAssistantProfile?.name??"Mori"} tab={customization.tab} floating={floating}
       onClose={()=>{setCustomization(undefined);void refresh();void refreshRegistry();}}
       {...(!floating?{removalAssistant:activeAssistantProfile,onRemoveAssistant:openAssistantRemoval}:{})}
       {...(onOpenAppSettings?{onOpenAppSettings}:{})}

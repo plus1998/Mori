@@ -1,3 +1,6 @@
+import { MoriFirstRun } from "./MoriFirstRun";
+import { validateFirstRunRoute,type FirstRunRoute } from "./FirstRunModelChoice";
+import type { FirstRunState,FirstRunOutcome } from "../shared/first-run";
 import { useQuotaPools } from "./useQuotaPools";
 import type { AntigravityAgentsViewRequest, AntigravityAgentsManagedView } from "../shared/antigravity-agent-management";
 import type { AntigravityRosterAction } from "./AntigravityAgentsRosterCardBody";
@@ -662,7 +665,7 @@ import {
   setTerminalSessionId,
   type TerminalSessionCacheEntry,
 } from "./terminal-session-cache";
-import { type AppTheme, persistAppTheme, readStoredAppTheme, subscribeToSystemTheme } from "./theme";
+import { type AppTheme, persistAppTheme, readStoredAppTheme, resolveAppTheme, subscribeToSystemTheme } from "./theme";
 import {
   persistThinkingDisplayPreferences,
   readStoredThinkingDisplayPreferences,
@@ -1475,6 +1478,16 @@ function App() {
   }, []);
   const { t, i18n: uiI18n } = useTranslation();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [firstRunState,setFirstRunState]=useState<FirstRunState>();
+  const [firstRunGuide,setFirstRunGuide]=useState(false);
+  const [firstRunReadError,setFirstRunReadError]=useState(false);
+  const readFirstRun=useCallback(async()=>{
+    try{
+      if(!window.eco?.getFirstRunState)return;
+      const value=await window.eco.getFirstRunState();setFirstRunState(value);setFirstRunReadError(false);
+      if(value.software==="pending")setFirstRunGuide(true);
+    }catch{setFirstRunReadError(true);}
+  },[]);
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState(0);
   const [schedulingOpen, setSchedulingOpen] = useState(false);
   const [imageLibraryOpen, setImageLibraryOpen] = useState(false);
@@ -3110,6 +3123,7 @@ function App() {
       eco.getWorkflowSettings(),
       eco.getCenterServerSettings(),
       eco.getIntegratedWebSearchSettings(),
+      readFirstRun(),
     ]).then(
       ([
         currentWorkspace,
@@ -17026,6 +17040,61 @@ function App() {
     );
   };
 
+  async function configureFirstRun(route:FirstRunRoute){
+    const api=window.eco!;
+    if(!await validateFirstRunRoute(route))throw new Error(t("firstRun.unavailable"));
+    if(route.harness==="recommended")throw Error(t("firstRun.unavailable"));
+    const latest=await api.getWorkflowSettings();
+    const coreKind=route.harness==="grok"||route.harness==="antigravity"?"acp":route.harness;
+    const next:WorkflowSettingsSnapshot={...latest,defaultCoreKind:coreKind};
+    if(route.harness==="grok"||route.harness==="antigravity"){
+      next.defaultAcpAgentId=route.harness;
+      if(route.harness==="grok"&&route.acpModelId)next.acpGrokModelId=route.acpModelId;
+      if(route.harness==="antigravity"&&route.accountId)next.defaultAntigravityAccountId=route.accountId;
+    }else if(route.model){
+      const previous=latest.harnessSelections?.[route.harness]??emptyOrchestrationSelection();
+      const {mainAgentConfigId:_old,...other}=previous;
+      next.harnessSelections={...latest.harnessSelections,[route.harness]:{...other,mainModel:route.model}};
+    }else throw Error(t("firstRun.unavailable"));
+    const saved=await api.saveWorkflowSettings(next);
+    if(saved.defaultCoreKind!==coreKind)throw Error(t("firstRun.saveError"));
+    if(route.harness==="grok"&&(saved.defaultAcpAgentId!=="grok"||saved.acpGrokModelId!==route.acpModelId))throw Error(t("firstRun.saveError"));
+    if(route.harness==="antigravity"&&(saved.defaultAcpAgentId!=="antigravity"||saved.defaultAntigravityAccountId!==route.accountId))throw Error(t("firstRun.saveError"));
+    if(route.harness!=="grok"&&route.harness!=="antigravity"){
+      const model=saved.harnessSelections?.[route.harness]?.mainModel;
+      if(!model||model.modelId!==route.model?.modelId||model.providerId!==route.model.providerId||model.candidateModelId!==route.model.candidateModelId||model.accountId!==route.model.accountId||model.thinkingEffort!==route.model.thinkingEffort)throw Error(t("firstRun.saveError"));
+    }
+    setWorkflowSettings(saved);applyDefaultHarnessToDraft(saved);
+  }
+  async function finishSoftwareFirstRun(outcome:FirstRunOutcome,picked?:WorkspaceInfo,prompt?:string,route?:FirstRunRoute){
+    const api=window.eco!;
+    // Opening/skipping the guide never sends a message, erases a draft or changes an
+    // existing user's selected session simply because the guide was reopened.
+    if(picked||prompt||route||firstRunState?.software==="pending"){
+      const workspaceToUse=picked??await api.openWorkspacePath(homeProjectPath??await api.getHomeProjectPath());
+      const key=composerContextKeyFromParts(undefined,workspaceToUse.path);
+      if(prompt&&key){
+        await composerDraftWritesRef.current.wait(key);
+        const existing=await api.getComposerDraft(key);
+        const memory=composerContextKeyRef.current===key?{prompt:composerPromptRef.current,attachments:composerAttachmentsRef.current}:composerDraftsByKeyRef.current[key];
+        if(!existing?.prompt&&!existing?.attachments?.length&&!memory?.prompt&&!memory?.attachments.length){
+          await api.saveComposerDraft({contextKey:key,prompt,attachments:[]});
+          updateComposerDraftSnapshot(key,{prompt,attachments:[]});
+          if(composerContextKeyRef.current===key){composerPromptRef.current=prompt;setPrompt(prompt);}
+        }
+      }
+      activateWorkspace(workspaceToUse);
+      const saved=await api.getWorkflowSettings();setWorkflowSettings(saved);applyDefaultHarnessToDraft(saved);
+      if(route?.harness==="antigravity"&&route.accountId&&route.acpModelId){
+        setDraftAntigravityAccountId(route.accountId);
+        setDraftAntigravityModels(current=>({...current,[route.accountId!]:{modelId:route.acpModelId!,...(route.thinkingLevel?{thinkingLevel:route.thinkingLevel}:{})}}));
+      }else if(route?.harness==="grok"&&route.accountId&&route.acpModelId){
+        setComposerRuntimeConfig({...buildAcpThreadRuntimeConfig({sessionMode:"agent",grokModelId:route.acpModelId}),grokAccountId:route.accountId});
+      }
+      projectTodoComposerFocusRef.current=true;
+    }
+    setFirstRunState(await api.finishFirstRun("software",outcome));setFirstRunGuide(false);
+  }
   const renderAppLayout = () => (
     <main className={shellClassName}>
       {renderWindowSidebarToolbar()}
@@ -18100,7 +18169,7 @@ function App() {
                   />
                 )}
 
-                {settingsSection === "general" && (
+                {settingsSection === "general" && (<>
                   <LazyGeneralSettingsPanel
                     theme={appTheme}
                     onThemeChange={setAppTheme}
@@ -18109,7 +18178,8 @@ function App() {
                     terminalPlacement={terminalPlacement}
                     onTerminalPlacementChange={setTerminalPlacement}
                   />
-                )}
+                  <button type="button" className="first-run-reopen" onClick={()=>{setSettingsOpen(false);setFirstRunGuide(true);}}>{t("firstRun.reopen")}</button>
+                </>)}
 
                 {settingsSection === "personalization" && (
                   <LazyPersonalizationSettingsPanel
@@ -18439,8 +18509,9 @@ function App() {
   );
   return (
     <>
-      <AppRenderContent render={renderAppLayout} />
-      <BrowserSelectionPreview />
+      {firstRunGuide?<MoriFirstRun theme={resolveAppTheme(appTheme)} onThemeChange={setAppTheme} onLocaleChange={setLocalePreference} onConfigure={configureFirstRun} onFinish={finishSoftwareFirstRun} onModelSettingsChange={setSettings}/>:window.eco?.getFirstRunState&&!firstRunState&&!firstRunReadError?<div className="first-run-neutral" role="status"><LoaderCircle className="spinning" size={18}/>{t("firstRun.loading")}</div>:<AppRenderContent render={renderAppLayout} />}
+      {firstRunReadError&&!firstRunGuide?<div className="first-run-state-error" role="alert">{t("firstRun.loadError")} <button type="button" onClick={()=>void readFirstRun()}>{t("firstRun.refresh")}</button></div>:null}
+      {!firstRunGuide&&<BrowserSelectionPreview />}
       {shareThreadId ? (
         <ConversationShareDialog
           key={shareThreadId}

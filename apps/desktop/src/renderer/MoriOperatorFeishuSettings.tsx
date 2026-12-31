@@ -53,7 +53,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 /** Imperative handle so the shared settings save bar can drive this tab's form. */
 export interface FeishuSettingsHandle {
-  save: () => Promise<void>;
+  save: () => Promise<boolean>;
   discard: () => void;
 }
 
@@ -200,8 +200,10 @@ export const MoriOperatorFeishuSettings = forwardRef<
       markDirty(false);
       setNotice(moriOperatorUiText("飞书配置已保存。"));
       await loadSnapshot(true);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setSaving(false);
     }
