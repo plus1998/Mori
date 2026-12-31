@@ -13,7 +13,7 @@ import { runCustomizationScenario } from "./topic-customization-dev-scenario";
 import { assertSidebarHeaderPinned } from "./topic-sidebar-scroll-dev-scenario";
 import { runNativeTopicScenario } from "./topic-native-dev-scenario";
 import {seedWorkGroupFixture,runWorkGroupScenario} from "./topic-work-group-dev-scenario";
-import {runTrayPrimaryScenario} from "./topic-tray-primary-dev-scenario";
+import {runTrayPrimaryScenario,trayPrimaryReadGate} from "./topic-tray-primary-dev-scenario";
 import {initialLoadGate,seedInitialLoad,runInitialLoadScenario} from "./topic-initial-loading-dev-scenario";
 import {runGlobalLocaleScenario} from "./global-locale-dev-scenario";
 import {runActivityNavigationScenario} from "./topic-activity-navigation-dev-scenario";
@@ -351,7 +351,7 @@ const boot = path.join(root, "boot.cjs"),
   sandbox = path.join(root, "smoke.sb");
 await fs.writeFile(
   boot,
-  `const {app,Tray}=require("electron");${initialLoadingMode&&groupFixture?initialLoadGate(groupFixture.assistantId):""}${trayPrimaryMode?'const on=Tray.prototype.on;Tray.prototype.on=function(event,...args){if(event==="click")globalThis.__moriIsolatedNativeTray=this;return on.call(this,event,...args);};':''}app.setPath("home",${JSON.stringify(home)});app.setPath("appData",${JSON.stringify(path.join(root, "appData"))});app.setPath("userData",${JSON.stringify(base)});app.setAppLogsPath(${JSON.stringify(path.join(root, "logs"))});app.setAppPath(${JSON.stringify(desktop)});require(${JSON.stringify(path.join(desktop, "dist/main/index.js"))});`,
+  `const {app,Tray}=require("electron");${initialLoadingMode&&groupFixture?initialLoadGate(groupFixture.assistantId):""}${trayPrimaryMode?trayPrimaryReadGate()+'const on=Tray.prototype.on;Tray.prototype.on=function(event,...args){if(event==="click")globalThis.__moriIsolatedNativeTray=this;return on.call(this,event,...args);};':''}app.setPath("home",${JSON.stringify(home)});app.setPath("appData",${JSON.stringify(path.join(root, "appData"))});app.setPath("userData",${JSON.stringify(base)});app.setAppLogsPath(${JSON.stringify(path.join(root, "logs"))});app.setAppPath(${JSON.stringify(desktop)});require(${JSON.stringify(path.join(desktop, "dist/main/index.js"))});`,
 );
 // Real user credentials/profile cannot be read even if an optional integration attempts auto-discovery.
 const userHome = os.homedir();
