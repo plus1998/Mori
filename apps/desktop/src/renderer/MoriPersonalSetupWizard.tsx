@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronRight, MessageCircle } from "lucide-react";
 import type { MoriAssistantSettings, MoriAssistantSnapshot } from "../shared/mori-assistant";
@@ -33,6 +33,8 @@ export function MoriPersonalSetupWizard({assistantSnapshot,operatorSnapshot,onRe
   const [step,setStep]=useState(initialStep??0),[ready,setReady]=useState(false),[routeSaved,setRouteSaved]=useState(false);
   const [busy,setBusy]=useState(false),[avatarBusy,setAvatarBusy]=useState(false),[connectionOpen,setConnectionOpen]=useState(false),[error,setError]=useState("");
   const [channel,setChannel]=useState<"feishu"|"wechat">();
+  const bodyRef=useRef<HTMLDivElement>(null);
+  useLayoutEffect(()=>{if(bodyRef.current)bodyRef.current.scrollTop=0;},[step,channel,connectionOpen]);
   const [feishuState,setFeishuState]=useState({canSave:false,saving:false});const feishu=useRef<FeishuSettingsHandle>(null);
   const [wechatEnabled,setWechatEnabled]=useState(assistantSnapshot.settings.wechatEnabled);
   const api=window.eco!;
@@ -73,7 +75,7 @@ export function MoriPersonalSetupWizard({assistantSnapshot,operatorSnapshot,onRe
     await api.moriAssistantBindWechat();await onReloadAll();
   });
   if(channel)return <div className="first-run-personal">
-    <div className="first-run-body"><div className="first-run-form">
+    <div ref={bodyRef} className="first-run-body"><div className="first-run-form">
       <SettingsButton variant="ghost" type="button" onClick={returnChannel} disabled={busy||feishuState.canSave||feishuState.saving||channel==="wechat"&&wechatEnabled!==assistantSnapshot.settings.wechatEnabled}>{t("firstRun.returnToGuide")}</SettingsButton>
       {channel==="feishu"?<MoriOperatorFeishuSettings assistantId={PERSONAL_ASSISTANT_ID} assistantKind="personal" ref={feishu} onStateChange={setFeishuState} disabled={busy}/>:<MoriWechatConnectionSettings snapshot={assistantSnapshot} enabled={wechatEnabled} onEnabledChange={setWechatEnabled} disabled={busy} dirty={wechatEnabled!==assistantSnapshot.settings.wechatEnabled} onBind={bindWechat} onDisconnect={()=>void perform(async()=>{await api.moriAssistantDisconnectWechat();await onReloadAll();})}/>}
       {error&&<p className="first-run-error" role="alert">{error}</p>}
@@ -82,7 +84,7 @@ export function MoriPersonalSetupWizard({assistantSnapshot,operatorSnapshot,onRe
       next={<SettingsButton type="button" variant="primary" disabled={busy||feishuState.saving} onClick={()=>void perform(async()=>{if(channel==="feishu"&&feishuState.canSave){if(!await feishu.current?.save())return;await onReloadAll();}else if(channel==="wechat"&&wechatEnabled!==assistantSnapshot.settings.wechatEnabled){const latest=await api.moriAssistantSnapshot(undefined,false,PERSONAL_ASSISTANT_ID);await api.moriAssistantSaveSettings({...latest.settings,wechatEnabled},PERSONAL_ASSISTANT_ID);await onReloadAll();}setChannel(undefined);})}>{t("firstRun.returnToGuide")}</SettingsButton>}/>
   </div>;
   return <div className="first-run-personal" data-first-run-assistant="personal">
-    <div className={`first-run-body ${step===0?"is-welcome":""}`}>
+    <div ref={bodyRef} className={`first-run-body ${step===0?"is-welcome":""}`}>
       {step===0?<div className="first-run-welcome"><div className="first-run-personal-portrait"><MoriGazePortrait kind="personal" name={form.name} avatar={form.avatar} size={158}/></div><h1>{t("firstRun.hello",{name:form.name||"Bud"})}</h1><p>{t("firstRun.assistantLead")}</p></div>:null}
       {step===1?<div className="first-run-form"><FirstRunHeading step={1} total={3} title={t("firstRun.identity")} description={t("firstRun.identityIntro")}/>
         <div className="first-run-choice-list"><div className="first-run-choice" aria-pressed="true"><strong>{t("firstRun.personal")}</strong><small>{t("firstRun.personalDesc")}</small><span className="first-run-radio"><Check size={12}/></span></div></div>

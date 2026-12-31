@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect,useRef,useState, type ReactNode } from "react";
 import { Check, FolderOpen, MessageCircle, Moon, Sun } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { FirstRunOutcome } from "../shared/first-run";
@@ -35,6 +35,8 @@ export function MoriFirstRun({theme,onThemeChange,onLocaleChange,onConfigure,onF
   const [ready,setReady]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const [project,setProject]=useState<WorkspaceInfo>(),[workspace,setWorkspace]=useState<"general"|"project">("general"),[suggestion,setSuggestion]=useState<number>();
   const [connectionOpen,setConnectionOpen]=useState(false);
+  const bodyRef=useRef<HTMLDivElement>(null);
+  useLayoutEffect(()=>{if(bodyRef.current)bodyRef.current.scrollTop=0;},[step,connectionOpen]);
   useEffect(()=>{setError("");},[step]);
   const perform=async(action:()=>Promise<void>)=>{if(busy)return;setBusy(true);setError("");try{await action();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}};
   const finish=(outcome:FirstRunOutcome,selected?:WorkspaceInfo,prompt?:string)=>void perform(()=>onFinish(outcome,selected,prompt,configured));
@@ -45,7 +47,7 @@ export function MoriFirstRun({theme,onThemeChange,onLocaleChange,onConfigure,onF
       <button type="button" onClick={()=>onLocaleChange(i18n.language.startsWith("zh")?"en-US":"zh-CN")} title={t("firstRun.language")} aria-label={t("firstRun.language")}>{i18n.language.startsWith("zh")?"EN":"中文"}</button>
       <button type="button" onClick={()=>onThemeChange(theme==="dark"?"light":"dark")} aria-label={t("firstRun.theme")} title={t("firstRun.theme")}>{theme==="dark"?<Sun size={17}/>:<Moon size={17}/>}</button>
     </div></div>
-    <div className={`first-run-body ${step===0?"is-welcome":""}`}>
+    <div ref={bodyRef} className={`first-run-body ${step===0?"is-welcome":""}`}>
       {step===0?<div className="first-run-welcome"><FirstRunWelcomeOrbit/><h1 id={title}>{t("firstRun.headline")}</h1></div>:null}
       {step===1?<div className="first-run-form" id={title}><FirstRunHeading step={1} total={2} title={t("firstRun.engine")} description={t("firstRun.engineIntro")}/><FirstRunModelChoice route={route} onRoute={setRoute} onReady={setReady} onModelSettingsChange={onModelSettingsChange} disabled={busy} onConnectionOpenChange={setConnectionOpen}/></div>:null}
       {step===2?<div className="first-run-form" id={title}>

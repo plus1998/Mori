@@ -89,6 +89,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
       if(darkCompact){
         await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
         await expect(guide.getByRole("tab",{name:"森系精灵",exact:true})).toBeVisible();
+        await expect.poll(()=>guide.locator(".mori-avatar-options .mori-mascot-body").evaluateAll(images=>images.length===5&&images.every(img=>(img as HTMLImageElement).complete&&(img as HTMLImageElement).naturalWidth>0))).toBe(true);
         await page.screenshot({path:path.join(root,"first-run-compact-bud-identity-dark.png")});
         const textarea=guide.getByRole("textbox",{name:"角色指令（可选）",exact:true});await textarea.scrollIntoViewIfNeeded();await expect(textarea).toBeVisible();
         const geometry=await guide.evaluate(el=>{const body=el.querySelector(".first-run-body")!,footer=el.querySelector(".first-run-footer")!,b=body.getBoundingClientRect(),f=footer.getBoundingClientRect();return {scrolls:body.scrollHeight>body.clientHeight,footerFits:f.bottom<=innerHeight,bodyEnd:b.bottom,footerTop:f.top};});
@@ -97,7 +98,12 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
       }
       await guide.getByRole("button",{name:"继续",exact:true}).click();
       await expect(guide.getByRole("button",{name:"继续",exact:true})).toBeDisabled();
-      if(darkCompact)await page.screenshot({path:path.join(root,"first-run-compact-bud-model-dark.png")});
+      if(darkCompact){
+        await expect.poll(()=>guide.locator(".first-run-body").evaluate(el=>el.scrollTop)).toBe(0);
+        await expect.poll(()=>guide.locator(".first-run-model-choice .first-run-choice img").evaluateAll(images=>images.length===5&&images.every(img=>(img as HTMLImageElement).complete&&(img as HTMLImageElement).naturalWidth>0))).toBe(true);
+        const newHeading=guide.getByRole("heading",{name:"给助理选一个模型"});await expect(newHeading).toBeInViewport();
+        await page.screenshot({path:path.join(root,"first-run-compact-bud-model-dark.png")});
+      }
       await guide.getByRole("button",{name:"连接或管理",exact:true}).click();await expect(guide.locator(".first-run-connection-panel .models-settings-tabs")).toBeVisible({timeout:15000});
       await guide.getByRole("button",{name:"返回引导",exact:true}).click();await guide.getByRole("button",{name:"稍后连接",exact:true}).click();
       await expect(guide.getByText("模型尚未配置；暂时只能浏览，稍后可在对话中选择模型。",{exact:true})).toBeVisible();await page.screenshot({path:path.join(root,"first-run-bud-unconfigured.png")});
