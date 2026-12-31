@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:eco_mobile/core/models/git_models.dart';
 import 'package:eco_mobile/core/models/thread_models.dart';
 import 'package:eco_mobile/core/theme/eco_adaptive_icons.dart';
+import 'package:eco_mobile/core/theme/eco_icons.dart';
 import 'package:eco_mobile/core/utils/thread_session_menu_visibility.dart';
 import 'package:eco_mobile/features/threads/thread_session_menu.dart';
 import 'package:eco_mobile/l10n/generated/app_localizations.dart';
@@ -20,6 +21,7 @@ void main() {
           workspacePath: '/repo',
           isRunning: false,
           autoReadEnabled: autoReadEnabled,
+          showAccountQuotaPool: true,
           gitStatus: _gitStatus(behindCount: behindCount),
           visibility: const ThreadSessionMenuVisibility(
             showProgress: true,
@@ -27,6 +29,7 @@ void main() {
             showImageDisplay: true,
             showImageGeneration: true,
             showHtmlHost: true,
+            showMultiAgents: true,
           ),
         );
         for (final entry in entries) {
@@ -36,6 +39,37 @@ void main() {
             reason: '${entry.value} must render in the native iOS menu',
           );
         }
+      }
+    }
+  });
+
+  test('quota pool entry uses the registered icon for both menu languages', () {
+    for (final locale in [const Locale('zh'), const Locale('en')]) {
+      final l10n = lookupAppLocalizations(locale);
+      for (final hasThread in [true, false]) {
+        List<ThreadSessionMenuEntry> build(bool show) =>
+            buildThreadSessionMenuEntries(
+              l10n,
+              hasThread: hasThread,
+              workspacePath: '',
+              isRunning: false,
+              autoReadEnabled: false,
+              showAccountQuotaPool: show,
+            );
+        final entry = build(
+          true,
+        ).singleWhere((entry) => entry.value == 'account_quota_pool');
+        expect(entry.label, l10n.quotaPoolTitle);
+        expect(entry.enabled, isTrue);
+        expect(entry.icon, EcoIcons.quotaPool);
+        // Native popup serializes only string SF Symbol names, discarding
+        // IconData. This verifies the actual menu entry cannot lose its icon.
+        expect(ecoIconSfSymbol(entry.icon), 'gauge.with.dots.needle.50percent');
+        expect(adaptivePlatformIcon(entry.icon), EcoIcons.quotaPool);
+        expect(
+          build(false).any((entry) => entry.value == 'account_quota_pool'),
+          isFalse,
+        );
       }
     }
   });
@@ -76,12 +110,7 @@ void main() {
   test('plan menu visibility requires non-empty approved plan', () {
     expect(threadMenuShouldShowPlan(), isFalse);
     expect(threadMenuShouldShowPlan(pendingPlan: _plan()), isFalse);
-    expect(
-      threadMenuShouldShowPlan(
-        approvedPlan: _plan(plan: ''),
-      ),
-      isFalse,
-    );
+    expect(threadMenuShouldShowPlan(approvedPlan: _plan(plan: '')), isFalse);
     expect(threadMenuShouldShowPlan(approvedPlan: _plan()), isTrue);
   });
 

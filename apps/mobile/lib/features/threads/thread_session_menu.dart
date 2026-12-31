@@ -71,6 +71,7 @@ List<ThreadSessionMenuEntry> buildThreadSessionMenuEntries(
   required bool isRunning,
   required bool autoReadEnabled,
   GitWorkingTreeStatus? gitStatus,
+  bool showAccountQuotaPool = false,
   ThreadSessionMenuVisibility visibility = ThreadSessionMenuVisibility.none,
 }) {
   final canPull =
@@ -80,6 +81,13 @@ List<ThreadSessionMenuEntry> buildThreadSessionMenuEntries(
       gitStatus.hasUpstream;
 
   return [
+    if (showAccountQuotaPool)
+      ThreadSessionMenuEntry(
+        value: 'account_quota_pool',
+        icon: EcoIcons.quotaPool,
+        label: l10n.quotaPoolTitle,
+        enabled: true,
+      ),
     ThreadSessionMenuEntry(
       value: 'share',
       icon: Icons.share_outlined,
@@ -241,6 +249,7 @@ class ThreadSessionMenuButton extends ConsumerWidget {
       isRunning: isRunning,
       autoReadEnabled: autoReadEnabled,
       gitStatus: gitStatus,
+      showAccountQuotaPool: onOpenAccountQuotaPool != null,
       visibility: visibility,
     );
     final currentActivity = _hasThread
@@ -248,14 +257,9 @@ class ThreadSessionMenuButton extends ConsumerWidget {
         : null;
     final canStop =
         currentActivity != null && currentActivity.threadId == threadId;
-    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     final menuItems = [
-      if (onOpenAccountQuotaPool != null)
-        AdaptivePopupMenuItem<String>(
-          label: context.l10n.quotaPoolTitle,
-          icon: adaptivePlatformIcon(Icons.account_balance_wallet_outlined),
-          value: 'account_quota_pool',
-        ),
       if (canStop)
         AdaptivePopupMenuItem<String>(
           label: isAndroid

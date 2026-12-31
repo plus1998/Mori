@@ -40,6 +40,7 @@ String? ecoIconSfSymbol(IconData icon) {
     EcoIcons.images => 'photo.on.rectangle',
     EcoIcons.browser => 'macwindow',
     EcoIcons.subagents => 'person.2',
+    EcoIcons.quotaPool => 'gauge.with.dots.needle.50percent',
     _ => null,
   };
 }
