@@ -86,6 +86,8 @@ class _AccountQuotaPoolSuggestionState
           suggestion: true,
           stillVisible: () =>
               mounted &&
+              TickerMode.of(context) &&
+              ModalRoute.of(context)?.isCurrent != false &&
               widget.request == request &&
               !widget.busy &&
               !_switching &&

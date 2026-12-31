@@ -165,6 +165,8 @@ class _AccountQuotaPoolPageState extends ConsumerState<AccountQuotaPoolPage> {
           provider: selected,
           stillVisible: () =>
               mounted &&
+              TickerMode.of(context) &&
+              ModalRoute.of(context)?.isCurrent != false &&
               widget.request == request &&
               !_busy &&
               (_selected ??

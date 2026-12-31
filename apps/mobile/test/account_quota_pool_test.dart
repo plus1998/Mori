@@ -366,4 +366,28 @@ void main() {
       expect(find.text('Use account'), findsNothing);
     },
   );
+
+  testWidgets('a retained offstage composer never initiates a quota probe', (
+    tester,
+  ) async {
+    final wire = QuotaPoolWire();
+    wire.autoSignals['two'] = 'uncached';
+    await tester.pumpWidget(
+      quotaPoolFixtureApp(
+        wire,
+        TickerMode(
+          enabled: false,
+          child: AccountQuotaPoolSuggestion(
+            request: poolRequest,
+            onSwitch: (_) async => true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      wire.calls.where((c) => c.channel == 'openai-accounts:query-quota'),
+      isEmpty,
+    );
+  });
 }
