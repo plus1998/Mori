@@ -7,6 +7,7 @@ import { PERSONAL_ASSISTANT_ID,defaultFeishuChannelIdForAssistant } from "../sha
 import { defaultBuiltinMascotForAssistant } from "../shared/mori-avatar";
 import { MoriGazePortrait } from "./MoriAssistantDock";
 import { MoriAvatarSettings } from "./MoriAvatarSettings";
+import { FirstRunError } from "./FirstRunAccountConnection";
 import { FirstRunActions,FirstRunHeading } from "./MoriFirstRun";
 import { assistantInitialRoute,assistantRoutePatch,FirstRunModelChoice,validateFirstRunRoute,type FirstRunRoute } from "./FirstRunModelChoice";
 import { SettingsButton,SettingsInput,SettingsTextarea } from "./components/SettingsControls";
@@ -31,7 +32,7 @@ export function MoriPersonalSetupWizard({assistantSnapshot,operatorSnapshot,onRe
   const [form,setForm]=useState<Identity>(()=>identity(assistantSnapshot.settings));
   const [route,setRoute]=useState<FirstRunRoute>(()=>assistantInitialRoute(assistantSnapshot.settings,assistantSnapshot));
   const [step,setStep]=useState(initialStep??0),[ready,setReady]=useState(false),[routeSaved,setRouteSaved]=useState(false);
-  const [busy,setBusy]=useState(false),[avatarBusy,setAvatarBusy]=useState(false),[connectionOpen,setConnectionOpen]=useState(false),[error,setError]=useState("");
+  const [busy,setBusy]=useState(false),[avatarBusy,setAvatarBusy]=useState(false),[connectionOpen,setConnectionOpen]=useState(false),[error,setError]=useState<unknown>();
   const [channel,setChannel]=useState<"feishu"|"wechat">();
   const bodyRef=useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>{if(bodyRef.current)bodyRef.current.scrollTop=0;},[step,channel,connectionOpen]);
@@ -40,7 +41,7 @@ export function MoriPersonalSetupWizard({assistantSnapshot,operatorSnapshot,onRe
   const api=window.eco!;
   const dirty=JSON.stringify(form)!==JSON.stringify(initialBase)||step>0&&!routeSaved||feishuState.canSave||wechatEnabled!==assistantSnapshot.settings.wechatEnabled;
   useEffect(()=>{onFormState?.({dirty,saving:busy||avatarBusy||feishuState.saving||connectionOpen});return()=>onFormState?.({dirty:false,saving:false});},[dirty,busy,avatarBusy,feishuState.saving,connectionOpen,onFormState]);
-  const perform=async(action:()=>Promise<void>)=>{if(busy)return;setBusy(true);setError("");try{await action();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}};
+  const perform=async(action:()=>Promise<void>)=>{if(busy)return;setBusy(true);setError(undefined);try{await action();}catch(e){setError(e);}finally{setBusy(false);}};
   const patch=<K extends keyof Identity>(key:K,value:Identity[K])=>setForm(current=>({...current,[key]:value}));
   const save=async(withRoute:boolean)=>{
     if(withRoute&&!await validateFirstRunRoute(route,PERSONAL_ASSISTANT_ID))throw Error(t("firstRun.unavailable"));
@@ -61,10 +62,10 @@ export function MoriPersonalSetupWizard({assistantSnapshot,operatorSnapshot,onRe
   };
   const exit=async(outcome:"completed"|"skipped")=>{await api.finishFirstRun("assistant",outcome);onClose();};
   const skip=()=>void perform(()=>exit("skipped"));
-  const selectChannel=(next:"feishu"|"wechat")=>{setChannel(next);setError("");};
+  const selectChannel=(next:"feishu"|"wechat")=>{setChannel(next);setError(undefined);};
   const returnChannel=()=>{
     if(channel==="feishu"&&feishuState.canSave||channel==="wechat"&&wechatEnabled!==assistantSnapshot.settings.wechatEnabled)return;
-    setChannel(undefined);setError("");
+    setChannel(undefined);setError(undefined);
   };
   const feishuConnected=operatorSnapshot?.channels.find(c=>c.id===defaultFeishuChannelIdForAssistant(PERSONAL_ASSISTANT_ID))?.status==="connected";
   const wechatConnected=assistantSnapshot.wechat.status==="connected";
@@ -78,7 +79,7 @@ export function MoriPersonalSetupWizard({assistantSnapshot,operatorSnapshot,onRe
     <div ref={bodyRef} className="first-run-body"><div className="first-run-form">
       <SettingsButton variant="ghost" type="button" onClick={returnChannel} disabled={busy||feishuState.canSave||feishuState.saving||channel==="wechat"&&wechatEnabled!==assistantSnapshot.settings.wechatEnabled}>{t("firstRun.returnToGuide")}</SettingsButton>
       {channel==="feishu"?<MoriOperatorFeishuSettings assistantId={PERSONAL_ASSISTANT_ID} assistantKind="personal" ref={feishu} onStateChange={setFeishuState} disabled={busy}/>:<MoriWechatConnectionSettings snapshot={assistantSnapshot} enabled={wechatEnabled} onEnabledChange={setWechatEnabled} disabled={busy} dirty={wechatEnabled!==assistantSnapshot.settings.wechatEnabled} onBind={bindWechat} onDisconnect={()=>void perform(async()=>{await api.moriAssistantDisconnectWechat();await onReloadAll();})}/>}
-      {error&&<p className="first-run-error" role="alert">{error}</p>}
+      <FirstRunError error={error}/>
     </div></div>
     <FirstRunActions step={3} total={4} busy={busy} back={<SettingsButton type="button" variant="ghost" disabled={busy||feishuState.saving} onClick={()=>{feishu.current?.discard();setWechatEnabled(assistantSnapshot.settings.wechatEnabled);setFeishuState({canSave:false,saving:false});setChannel(undefined);}}>{t("common.cancel")}</SettingsButton>}
       next={<SettingsButton type="button" variant="primary" disabled={busy||feishuState.saving} onClick={()=>void perform(async()=>{if(channel==="feishu"&&feishuState.canSave){if(!await feishu.current?.save())return;await onReloadAll();}else if(channel==="wechat"&&wechatEnabled!==assistantSnapshot.settings.wechatEnabled){const latest=await api.moriAssistantSnapshot(undefined,false,PERSONAL_ASSISTANT_ID);await api.moriAssistantSaveSettings({...latest.settings,wechatEnabled},PERSONAL_ASSISTANT_ID);await onReloadAll();}setChannel(undefined);})}>{t("firstRun.returnToGuide")}</SettingsButton>}/>
@@ -93,15 +94,15 @@ export function MoriPersonalSetupWizard({assistantSnapshot,operatorSnapshot,onRe
           <label className="first-run-row"><span>{t("firstRun.role")}</span><SettingsInput value={form.roleTitle} maxLength={60} onChange={e=>patch("roleTitle",e.target.value)}/></label>
           <label className="first-run-row"><span>{t("firstRun.description")}</span><SettingsInput value={form.roleDescription} maxLength={500} onChange={e=>patch("roleDescription",e.target.value)}/></label>
           <label className="first-run-row"><span>{t("firstRun.instructions")}</span><SettingsTextarea value={form.instructions} onChange={e=>patch("instructions",e.target.value)}/></label></div></div>:null}
-      {step===2?<div className="first-run-form"><FirstRunHeading step={2} total={3} title={t("firstRun.assistantModel")} description={t("firstRun.assistantModelIntro")}/><FirstRunModelChoice assistantId={PERSONAL_ASSISTANT_ID} route={route} onRoute={setRoute} onReady={setReady} disabled={busy} onConnectionOpenChange={setConnectionOpen}/></div>:null}
+      {step===2?<div className="first-run-form">{!connectionOpen&&<FirstRunHeading step={2} total={3} title={t("firstRun.assistantModel")} description={t("firstRun.assistantModelIntro")}/>}<FirstRunModelChoice assistantId={PERSONAL_ASSISTANT_ID} route={route} onRoute={setRoute} onReady={setReady} disabled={busy} onConnectionOpenChange={setConnectionOpen}/></div>:null}
       {step===3?<div className="first-run-form"><FirstRunHeading step={3} total={3} title={t("firstRun.optional")} description={t("firstRun.optionalIntro")}/>
         <div className="first-run-choice-list">{(["feishu","wechat"] as const).map(key=><button type="button" className="first-run-choice" key={key} disabled={busy||!assistantSnapshot.settings.enabled} onClick={()=>selectChannel(key)}>{key==="feishu"?<img src="./platform-icons/feishu.png" alt=""/>:<MessageCircle size={21}/>}<strong>{t(`firstRun.${key}`)}</strong><small>{t((key==="feishu"?feishuConnected:wechatConnected)?"firstRun.connected":"firstRun.notConnected")}</small><ChevronRight size={15}/></button>)}</div>
         {!assistantSnapshot.settings.enabled?<p className="first-run-hint">{t("firstRun.notEnabled")}</p>:null}
       </div>:null}
-      {error&&<p className="first-run-error" role="alert">{error}</p>}
+      <FirstRunError error={error}/>
     </div>
-    <FirstRunActions step={step} total={4} busy={busy||avatarBusy} back={step===0?<SettingsButton type="button" variant="ghost" disabled={busy} onClick={skip}>{t("firstRun.skip")}</SettingsButton>:<SettingsButton type="button" variant="ghost" disabled={busy||avatarBusy||connectionOpen} onClick={()=>{setError("");setStep(s=>s-1);}}>{t("firstRun.back")}</SettingsButton>}
+    {!connectionOpen&&<FirstRunActions step={step} total={4} busy={busy||avatarBusy} back={step===0?<SettingsButton type="button" variant="ghost" disabled={busy} onClick={skip}>{t("firstRun.skip")}</SettingsButton>:<SettingsButton type="button" variant="ghost" disabled={busy||avatarBusy||connectionOpen} onClick={()=>{setError(undefined);setStep(s=>s-1);}}>{t("firstRun.back")}</SettingsButton>}
       extra={step===2?<SettingsButton type="button" variant="ghost" disabled={busy||connectionOpen} onClick={()=>void perform(async()=>{await save(false);setRouteSaved(false);setStep(3);})}>{t("firstRun.connectLater")}</SettingsButton>:null}
-      next={step===0?<SettingsButton type="button" variant="primary" disabled={busy} onClick={()=>setStep(1)}>{t("firstRun.setup")}</SettingsButton>:step===1?<SettingsButton type="button" variant="primary" disabled={busy||avatarBusy||!form.name.trim()} onClick={()=>setStep(2)}>{t("firstRun.next")}</SettingsButton>:step===2?<SettingsButton type="button" variant="primary" disabled={busy||!ready||connectionOpen} onClick={()=>void perform(async()=>{await save(true);setStep(3);})}>{t("firstRun.next")}</SettingsButton>:<SettingsButton type="button" variant="primary" disabled={busy} onClick={()=>void perform(()=>exit(routeSaved?"completed":"skipped"))}>{t(assistantSnapshot.settings.enabled?"firstRun.chat":"firstRun.browseAssistant")}</SettingsButton>}/>
+      next={step===0?<SettingsButton type="button" variant="primary" disabled={busy} onClick={()=>setStep(1)}>{t("firstRun.setup")}</SettingsButton>:step===1?<SettingsButton type="button" variant="primary" disabled={busy||avatarBusy||!form.name.trim()} onClick={()=>setStep(2)}>{t("firstRun.next")}</SettingsButton>:step===2?<SettingsButton type="button" variant="primary" disabled={busy||!ready||connectionOpen} onClick={()=>void perform(async()=>{await save(true);setStep(3);})}>{t("firstRun.next")}</SettingsButton>:<SettingsButton type="button" variant="primary" disabled={busy} onClick={()=>void perform(()=>exit(routeSaved?"completed":"skipped"))}>{t(assistantSnapshot.settings.enabled?"firstRun.chat":"firstRun.browseAssistant")}</SettingsButton>}/>}
   </div>;
 }

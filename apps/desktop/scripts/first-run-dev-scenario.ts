@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import {createServer} from "node:http";
 import { expect,type Page,type ElectronApplication } from "@playwright/test";
 import type { FirstRunState } from "../src/shared/first-run";
 
@@ -9,11 +10,36 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
   const checkState=async(wanted:FirstRunState,p=page)=>expect.poll(()=>state(p)).toEqual(wanted);
   const snap=(p=page)=>p.evaluate(()=>window.eco!.moriAssistantSnapshot(undefined,false,"personal"));
   const darkCompact=process.argv.includes("--dark");
+  let configuredProviderId="",configuredCandidateId="";
+  const geometryCheck=async(scope:ReturnType<Page["locator"]>,rows:number)=>{
+    const result=await scope.locator(".first-run-harness-list .first-run-choice").evaluateAll(els=>els.map(e=>{
+      const label=e.querySelector("strong")!.getBoundingClientRect(),description=e.querySelector("small")!.getBoundingClientRect(),radio=e.querySelector(".first-run-radio")!.getBoundingClientRect(),row=e.getBoundingClientRect();
+      return {label:label.x,desc:description.x,radio:radio.x,fits:label.right<=description.left+1&&description.right<=radio.left+1&&radio.right<=row.right+1};
+    }));
+    expect(result.length).toBe(rows);for(const row of result){expect(row.fits).toBe(true);expect(Math.abs(row.label-result[0]!.label)).toBeLessThan(1);expect(Math.abs(row.desc-result[0]!.desc)).toBeLessThan(1);expect(Math.abs(row.radio-result[0]!.radio)).toBeLessThan(1);}
+    return result;
+  };
+  const assertUnifiedWindow=async()=>{
+    await expect(software.locator(".first-run-titlebar").getByText(/Mori \/ 首次启动|Mori \/ First launch/)).toHaveCount(0);
+    const styles=await software.evaluate(e=>{const title=getComputedStyle(e.querySelector(".first-run-titlebar")!),footer=getComputedStyle(e.querySelector(".first-run-footer")!);return {topBorder:title.borderBottomWidth,bottomBorder:footer.borderTopWidth,topBackground:title.backgroundColor,bottomBackground:footer.backgroundColor};});
+    expect(styles).toEqual({topBorder:"0px",bottomBorder:"0px",topBackground:"rgba(0, 0, 0, 0)",bottomBackground:"rgba(0, 0, 0, 0)"});
+  };
+  const assertSingleForm=async(scope:ReturnType<Page["locator"]>,provider:boolean)=>{
+    const panel=scope.locator(".first-run-connection-panel");
+    await expect(panel.getByRole("heading",{name:"添加账号",exact:true})).toBeVisible({timeout:15000});
+    await expect(panel.locator(".models-settings-tabs, .settings-page, .account-list-filter, input[type=search]")).toHaveCount(0);
+    await expect(panel.getByRole("textbox",{name:provider?"服务商名称":"账号名称",exact:true})).toBeVisible();
+    await expect(panel.getByRole("button",{name:"返回引导",exact:true})).toBeVisible();
+    const back=await panel.locator(".first-run-subpage-back").evaluate(e=>e.getBoundingClientRect().height);
+    expect(back).toBeGreaterThanOrEqual(43);
+    return panel;
+  };
   const software=page.locator(".first-run-screen");await expect(software).toBeVisible({timeout:30000});
   await expect(software.getByRole("heading",{name:"Mori，一个工作台就够了"})).toBeVisible();
   await expect.poll(()=>software.locator(".first-run-orbit-harness img").evaluateAll(imgs=>imgs.length===5&&imgs.every(i=>(i as HTMLImageElement).complete&&(i as HTMLImageElement).naturalWidth>0))).toBe(true);
   await checkState({software:"pending",assistant:"pending"});
   const original=await snap();expect(original.settings.name).toBe("Bud");expect(original.settings.enabled).toBe(false);
+  await assertUnifiedWindow();
   await page.screenshot({path:path.join(root,"first-run-welcome-zh.png")});
   await software.getByRole("button",{name:"Switch to English",exact:true}).click();
   await expect(software.getByRole("heading",{name:"Mori, one workspace is all you need"})).toBeVisible();
@@ -21,6 +47,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
   // Force the genuine dark preference using the same visible toggle (initial OS theme may be dark).
   if(await page.locator("html").getAttribute("data-theme")!=="dark")await software.getByRole("button",{name:"Switch light or dark theme",exact:true}).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
+  await assertUnifiedWindow();
   await page.screenshot({path:path.join(root,"first-run-welcome-en-dark.png")});
   await software.getByRole("button",{name:"Switch to Simplified Chinese",exact:true}).click();
   await expect(software.getByRole("heading",{name:"Mori，一个工作台就够了"})).toBeVisible();
@@ -43,24 +70,76 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     await software.getByRole("button",{name:"开始使用",exact:true}).click();await expect(software.getByRole("heading",{name:"选择一个 AI 引擎"})).toBeVisible();
     await expect(software.locator(".first-run-choice-list[aria-label=Harness] button")).toHaveCount(5);
     await expect(software.getByRole("button",{name:"继续",exact:true})).toBeDisabled();
-    for(const name of ["Grok","Antigravity"]){await software.locator(".first-run-choice-list[aria-label=Harness]").getByRole("button",{name:new RegExp(name)}).click();await expect(software.getByRole("button",{name:"继续",exact:true})).toBeDisabled();}
-    await software.locator(".first-run-choice-list[aria-label=Harness]").getByRole("button",{name:/Pi/}).click();
-    await software.getByRole("button",{name:"连接或管理",exact:true}).click();
-    await expect(software.locator(".first-run-connection-panel .models-settings-tabs")).toBeVisible({timeout:15000});
-    // The actual provider CRUD is used only after empty-profile behavior was proved.
-    // Local non-secret synthetic endpoint; the OS sandbox denies all external calls.
-    await page.evaluate(async()=>{await window.eco!.saveProvider({id:"onboarding-fixture",name:"隔离引导服务商",baseUrl:"http://127.0.0.1:9/v1",enabled:true,defaultModel:"onboarding-fixture-model",apiCompat:"openai_responses"});await window.eco!.saveCandidateModel({id:"onboarding-fixture-candidate",providerId:"onboarding-fixture",modelId:"onboarding-fixture-model",displayName:"隔离引导模型",manualSpec:{contextTokens:32768,supportsReasoning:true},apiCompat:"openai_responses"});});
-    await page.screenshot({path:path.join(root,"first-run-real-provider-settings.png")});
-    await software.getByRole("button",{name:"返回引导",exact:true}).click();
-    const chooseModel=async(scope:ReturnType<Page["locator"]>)=>{
-      const anchor=scope.locator(".first-run-model-anchor");await expect(anchor.getByRole("button").first()).toBeEnabled();await anchor.getByRole("button").first().click();
-      const picker=page.locator(".composer-main-model-picker[role=dialog]");await expect(picker).toBeVisible();
-      await picker.getByRole("button",{name:"隔离引导服务商",exact:true}).click();
-      const model=picker.locator(".composer-main-model-picker-model-grid").getByRole("button",{name:"隔离引导模型",exact:true});await expect(model).toBeVisible();await model.click();
-      if(await picker.isVisible()){const slider=picker.locator("input[type=range]");if(await slider.count()){await slider.focus();await slider.press("End");}await page.keyboard.press("Escape");}
-      await expect(scope.getByRole("button",{name:"继续",exact:true})).toBeEnabled();
-    };
-    await chooseModel(software);
+    await geometryCheck(software,5);
+    await page.screenshot({path:path.join(root,"first-run-aligned-harness-zh.png")});
+    await software.getByRole("button",{name:"Switch to English",exact:true}).click();
+    await expect(software.getByRole("heading",{name:"Choose an AI engine"})).toBeVisible();
+    await geometryCheck(software,5);
+    await page.screenshot({path:path.join(root,"first-run-aligned-harness-en.png")});
+    await software.getByRole("button",{name:"Switch to Simplified Chinese",exact:true}).click();
+    await expect(software.getByRole("heading",{name:"选择一个 AI 引擎"})).toBeVisible();
+    // Every actual Harness goes to just its add-one-account surface.
+    // Opening/backing out of these forms must not create accounts or launch OAuth.
+    const accountCount=()=>page.evaluate(async()=>({codex:(await window.eco!.openAIAccountsList()).length,oauth:(await window.eco!.chatGptSubscriptionAccountsList()).length,grok:(await window.eco!.listGrokApiKeys()).length,agy:(await window.eco!.listAntigravityAccounts()).length,providers:(await window.eco!.getModelSettings()).providers.length}));
+    const counts=await accountCount();
+    for(const name of ["Codex","Grok","Antigravity","Claude Code","Pi"]){
+      await software.locator(".first-run-harness-list").getByRole("button",{name:new RegExp(name)}).click();
+      await expect(software.getByRole("button",{name:"继续",exact:true})).toBeDisabled();
+      await software.getByRole("button",{name:"添加账号",exact:true}).click();
+      const panel=await assertSingleForm(software,name==="Pi"||name==="Claude Code");
+      if(name==="Grok")await expect(panel.getByRole("combobox",{name:"连接方式",exact:true})).toBeVisible();
+      await page.screenshot({path:path.join(root,"first-run-add-"+name.replaceAll(" ","-").toLowerCase()+".png")});
+      await panel.getByRole("button",{name:"返回引导",exact:true}).click();
+      await expect(software.locator(".first-run-harness-list")).toBeVisible();
+      expect(await accountCount()).toEqual(counts);
+    }
+    // A disposable loopback service deliberately resets the actual request,
+    // then serves a genuine models catalog on the user's explicit Retry.
+    // No online login, token, or model completion is called.
+    let available=false;const requests:string[]=[];
+    const probe=createServer((req,res)=>{
+      requests.push(req.url??"");
+      if(!available){res.destroy();return;}
+      if(req.url?.endsWith("/models")){res.writeHead(200,{"Content-Type":"application/json"});res.end(JSON.stringify({object:"list",data:[{id:"onboarding-fixture-model",display_name:"隔离引导模型"}]}));}
+      else {res.writeHead(404);res.end();}
+    });
+    await new Promise<void>((resolve,reject)=>probe.once("error",reject).listen(0,"127.0.0.1",resolve));probe.unref();
+    const address=probe.address();if(!address||typeof address==="string")throw Error("No local model fixture port");
+    await software.getByRole("button",{name:"添加账号",exact:true}).click();
+    const connection=await assertSingleForm(software,true);
+    await connection.getByRole("textbox",{name:"服务商名称",exact:true}).fill("隔离引导服务商");
+    await connection.getByRole("textbox",{name:"API 地址",exact:true}).fill(`http://127.0.0.1:${address.port}/v1`);
+    await connection.getByRole("combobox",{name:"接口协议",exact:true}).selectOption("openai_responses");
+    await connection.getByRole("button",{name:"保存并获取模型",exact:true}).click();
+    await expect(connection.getByRole("alert")).toBeVisible({timeout:20000});
+    await expect(connection.getByRole("alert").locator("p")).not.toContainText(/Error invoking remote method|net::|ECONNRESET|TypeError/);
+    await expect(connection.getByRole("button",{name:"重新获取模型",exact:true})).toBeEnabled();
+    await page.screenshot({path:path.join(root,"first-run-provider-failed-zh.png")});
+    // Same error responds to the language switch, not raw untranslated IPC text.
+    await software.getByRole("button",{name:"Switch to English",exact:true}).click();
+    await expect(connection.getByRole("heading",{name:"Add account",exact:true})).toBeVisible();
+    await expect(connection.getByRole("alert").locator("p")).not.toContainText(/Error invoking remote method|net::|ECONNRESET|TypeError|[\u4e00-\u9fff]/);
+    await page.screenshot({path:path.join(root,"first-run-provider-failed-en.png")});
+    await software.getByRole("button",{name:"Switch to Simplified Chinese",exact:true}).click();
+    available=true;
+    await connection.getByRole("button",{name:"重新获取模型",exact:true}).click();
+    await expect(connection.getByRole("combobox",{name:"选择模型",exact:true})).toBeEnabled({timeout:15000});
+    await connection.getByRole("combobox",{name:"选择模型",exact:true}).selectOption("onboarding-fixture-model");
+    await page.screenshot({path:path.join(root,"first-run-provider-models-retry.png")});
+    await connection.getByRole("button",{name:"保存并返回",exact:true}).click();
+    await expect(software.locator(".first-run-harness-list")).toBeVisible();
+    await expect(software.getByRole("button",{name:"继续",exact:true})).toBeEnabled({timeout:20000});
+    const actualProvider=await page.evaluate(async()=>{
+      const p=(await window.eco!.getModelSettings()).providers.filter(p=>p.name==="隔离引导服务商");
+      if(p.length!==1)throw Error("Provider creation/retry duplicated a record");
+      const candidates=await window.eco!.listCandidateModels(p[0]!.id);
+      if(candidates.length!==1)throw Error("Candidate creation duplicated a record");
+      return {provider:p[0]!,candidate:candidates[0]!};
+    });
+    configuredProviderId=actualProvider.provider.id;configuredCandidateId=actualProvider.candidate.id;
+    expect(requests.length).toBeGreaterThanOrEqual(2);expect(requests.every(p=>p.endsWith("/models"))).toBe(true);
+    probe.close();
+    await fs.writeFile(path.join(root,"first-run-provider-probe.json"),JSON.stringify({oneProvider:configuredProviderId,oneCandidate:configuredCandidateId,actualRequests:requests,rawErrorNotShown:true,noAccountCreatedOnBack:true},null,2));
     await page.screenshot({path:path.join(root,"first-run-model-selected.png")});
     await software.getByRole("button",{name:"继续",exact:true}).click();
     await expect(software.getByRole("heading",{name:"选择一个工作区"})).toBeVisible({timeout:15000});
@@ -73,7 +152,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     await software.getByRole("button",{name:"进入工作台",exact:true}).click();await expect(software).toHaveCount(0,{timeout:15000});
     await checkState({software:"completed",assistant:"pending"});
     const actual=await page.evaluate(async()=>({workspace:await window.eco!.getCurrentWorkspace(),workflow:await window.eco!.getWorkflowSettings(),threads:await window.eco!.listThreads()}));
-    expect(actual.workspace?.path).toBe(workspace);expect(actual.workflow.defaultCoreKind).toBe("pi");expect(actual.workflow.harnessSelections?.pi?.mainModel).toMatchObject({providerId:"onboarding-fixture",modelId:"onboarding-fixture-model",candidateModelId:"onboarding-fixture-candidate"});
+    expect(actual.workspace?.path).toBe(workspace);expect(actual.workflow.defaultCoreKind).toBe("pi");expect(actual.workflow.harnessSelections?.pi?.mainModel).toMatchObject({providerId:configuredProviderId,modelId:"onboarding-fixture-model",candidateModelId:configuredCandidateId});
     expect(actual.threads.length).toBe(0); // a suggested draft never becomes a submitted task
     await expect.poll(()=>page.evaluate(key=>window.eco!.getComposerDraft(key),`landing:${workspace}`)).toMatchObject({prompt:"检查项目结构并说明如何启动"});
     await page.screenshot({path:path.join(root,"first-run-real-workspace.png")});
@@ -104,7 +183,8 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
         const newHeading=guide.getByRole("heading",{name:"给助理选一个模型"});await expect(newHeading).toBeInViewport();
         await page.screenshot({path:path.join(root,"first-run-compact-bud-model-dark.png")});
       }
-      await guide.getByRole("button",{name:"连接或管理",exact:true}).click();await expect(guide.locator(".first-run-connection-panel .models-settings-tabs")).toBeVisible({timeout:15000});
+      await geometryCheck(guide,6);
+      await guide.getByRole("button",{name:"添加账号",exact:true}).click();await assertSingleForm(guide,false);
       await guide.getByRole("button",{name:"返回引导",exact:true}).click();await guide.getByRole("button",{name:"稍后连接",exact:true}).click();
       await expect(guide.getByText("模型尚未配置；暂时只能浏览，稍后可在对话中选择模型。",{exact:true})).toBeVisible();await page.screenshot({path:path.join(root,"first-run-bud-unconfigured.png")});
       await guide.getByRole("button",{name:"进入助理",exact:true}).click();
@@ -122,7 +202,7 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
     const picker=page.locator(".composer-main-model-picker[role=dialog]");await expect(picker).toBeVisible();await picker.getByRole("button",{name:"隔离引导服务商",exact:true}).click();await picker.locator(".composer-main-model-picker-model-grid").getByRole("button",{name:"隔离引导模型",exact:true}).click();
     if(await picker.isVisible())await page.keyboard.press("Escape");await expect(guide.getByRole("button",{name:"继续",exact:true})).toBeEnabled();
     await page.screenshot({path:path.join(root,"first-run-bud-model.png")});await guide.getByRole("button",{name:"继续",exact:true}).click();await expect(guide.getByRole("heading",{name:"开始与你的助理对话"})).toBeVisible({timeout:20000});
-    const actual=(await snap()).settings;expect(actual).toMatchObject({name:"Bud 验收",roleTitle:"研究伙伴",avatar:"builtin:jelly",agent:"pi",modelSource:"custom",providerId:"onboarding-fixture",enabled:true});
+    const actual=(await snap()).settings;expect(actual).toMatchObject({name:"Bud 验收",roleTitle:"研究伙伴",avatar:"builtin:jelly",agent:"pi",modelSource:"custom",providerId:configuredProviderId,enabled:true});
     expect(actual.projectScopeMode).toBe(original.settings.projectScopeMode);expect(actual.computerUseEnabled).toBe(original.settings.computerUseEnabled);expect(actual.wechatEnabled).toBe(original.settings.wechatEnabled);
     // Open legitimate connection settings through the guide; cancel without secrets/connecting.
     await guide.getByRole("button",{name:/飞书/}).click();await expect(guide.locator(".mori-operator-feishu-settings")).toBeVisible();await guide.getByRole("button",{name:"取消",exact:true}).click();
@@ -136,6 +216,6 @@ export async function runFirstRunScenario({page,app,root,profile,workspace,skip,
   await reopened.getByRole("button",{name:"设置",exact:true}).click();await reopened.locator(".settings-nav").getByRole("button",{name:"常规",exact:true}).click();const reopenButton=reopened.getByRole("button",{name:"重新运行首次引导",exact:true});await expect(reopenButton).toBeVisible({timeout:15000});await reopened.screenshot({path:path.join(root,"first-run-explicit-reopen.png")});await reopenButton.click();
   await expect(reopened.locator(".first-run-screen")).toBeVisible();await reopened.locator(".first-run-screen").getByRole("button",{name:"先浏览工作台",exact:true}).click();await expect(reopened.locator(".first-run-screen")).toHaveCount(0);await checkState(before,reopened);
   const marker=JSON.parse(await fs.readFile(path.join(profile,"first-run-state.json"),"utf8"));expect(marker).toMatchObject({installation:"fresh",...before});
-  await fs.writeFile(path.join(root,"first-run-reconciliation.json"),JSON.stringify({skip,skipModel,darkCompact,marker,explicitReopen:true,softwareWelcome:true,allFiveRealIcons:true,localeTheme:true,realProviderSettings:!skip,realModelRoute:!skip,realProject:!skip,firstDraftNotSent:true,assistantIdentity:!skip,optionalConnectionCancel:!skip,noDuplicateAssistant:true,restart:true},null,2));
+  await fs.writeFile(path.join(root,"first-run-reconciliation.json"),JSON.stringify({skip,skipModel,darkCompact,marker,explicitReopen:true,softwareWelcome:true,allFiveRealIcons:true,localeTheme:true,singleAccountForms:!skip,alignedHarness:!skip,realProviderFailureRetry:!skip,realModelRoute:!skip,realProject:!skip,firstDraftNotSent:true,assistantIdentity:!skip,optionalConnectionCancel:!skip,noDuplicateAssistant:true,restart:true},null,2));
   console.log("PASS real first-run software and Bud flow, independent durable outcomes, restart, no real external activity.");
 }

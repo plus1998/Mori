@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Bot, Check, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { AntigravityModelCatalog, ModelRef, ModelSettingsSnapshot, CommitModelOptionView } from "../shared/ipc";
@@ -8,8 +8,7 @@ import { isCodexLoginProvider, supportsMainModelProvider } from "../shared/codex
 import { coreIconSrc } from "./SidebarCoreSelector";
 import { ComposerMainModelPicker } from "./ComposerMainModelPicker";
 import { SettingsButton, SettingsSelect } from "./components/SettingsControls";
-import { LazyModelsSettingsPanel } from "./lazy-app-panels";
-import type { ModelsSettingsTab } from "./ModelsSettingsPanel";
+import { FirstRunAccountConnection, FirstRunError, type FirstRunConnectedAccount, type FirstRunConnectionMethod } from "./FirstRunAccountConnection";
 import { assistantModelRef, assistantConversationModelPatch } from "./mori-assistant-model";
 
 export const FIRST_RUN_HARNESSES = ["codex", "pi", "claude", "grok", "antigravity"] as const;
@@ -44,7 +43,7 @@ type Facts = {
   pools?: QuotaPoolsState;
   assistant?: MoriAssistantSnapshot;
 };
-const grokAvailable = (a:Facts["grok"][number])=>a.enabled&&(a.oauthExpiresAt===undefined||a.oauthExpiresAt>Date.now());
+const grokAvailable = (a:Facts["grok"][number])=>a.enabled&&(a.oauthExpiresAt===undefined?!!a.apiKeyPreview:a.oauthExpiresAt>Date.now());
 const agyAvailable = (a:Facts["agy"][number])=>a.connected&&!!a.loginGeneration;
 const oauthAvailable = (a:Facts["oauth"][number])=>a.enabled&&a.hasCredentials&&a.status==="ready";
 const recommendedAvailable = (f:Facts)=>Boolean(f.assistant?.settings.recommendedAccounts.providers.some(({provider})=>{
@@ -79,32 +78,33 @@ export function FirstRunModelChoice({route,onRoute,onReady,assistantId,onModelSe
 }) {
   const {t}=useTranslation();
   const anchor=useRef<HTMLDivElement>(null);
-  const [f,setFacts]=useState<Facts>();const [error,setError]=useState("");const [reading,setReading]=useState(false);
-  const [revision,bump]=useState(0);const [connection,setConnection]=useState<ModelsSettingsTab>();const [savingConnection,setSavingConnection]=useState(false);
-  const [method,setMethod]=useState<ModelsSettingsTab>(route.harness==="codex"?"openaiAccounts":"providers");
+  const [f,setFacts]=useState<Facts>();const [error,setError]=useState<unknown>();const [reading,setReading]=useState(false);
+  const [revision,bump]=useState(0);const [connection,setConnection]=useState<FirstRunConnectionMethod>();
+  const [connectedAccount,setConnectedAccount]=useState<FirstRunConnectedAccount>();
+  const [method,setMethod]=useState<FirstRunConnectionMethod>(route.harness==="codex"?"openaiAccounts":"providers");
   const [catalog,setCatalog]=useState<{key:string;models:Array<{id:string;displayName:string}>;agy?:AntigravityModelCatalog}>();
-  const [loadingModels,setLoadingModels]=useState(false);const [catalogError,setCatalogError]=useState("");
+  const [loadingModels,setLoadingModels]=useState(false);const [catalogError,setCatalogError]=useState<unknown>();
   const [think,setThink]=useState<{key:string;catalog:AntigravityModelCatalog}>();
   const api=window.eco;
-  useEffect(()=>{let current=true;setReading(true);setError("");setFacts(undefined);void getFacts(assistantId).then(next=>{if(current)setFacts(next);}).catch(e=>{if(current)setError(String(e));}).finally(()=>{if(current)setReading(false);});return()=>{current=false;};},[assistantId,revision]);
+  useEffect(()=>{let current=true;setReading(true);setError(undefined);setFacts(undefined);void getFacts(assistantId).then(next=>{if(current)setFacts(next);}).catch(e=>{if(current)setError(e);}).finally(()=>{if(current)setReading(false);});return()=>{current=false;};},[assistantId,revision]);
   const selectHarness=(harness:FirstRunHarness)=>{
     if(harness===route.harness)return;
-    onRoute(emptyRoute(harness));setMethod(harness==="codex"?"openaiAccounts":harness==="grok"?"grokApiKeys":harness==="antigravity"?"antigravityAccounts":"providers");
+    onRoute(emptyRoute(harness));setConnectedAccount(undefined);setMethod(harness==="codex"?"openaiAccounts":harness==="grok"?"grokApiKeys":harness==="antigravity"?"antigravityAccounts":"providers");
   };
   const isAcp=route.harness==="grok"||route.harness==="antigravity";
   const accounts=route.harness==="grok"?f?.grok.filter(grokAvailable).map(a=>({id:a.id,name:a.name,version:a.updatedAt}))??[]
     :route.harness==="antigravity"?f?.agy.filter(agyAvailable).map(a=>({id:a.id,name:a.name,version:a.loginGeneration??""}))??[]:[];
   const account=accounts.find(a=>a.id===route.accountId&&a.version===route.accountVersion);
   const key=account?`${route.harness}:${account.id}:${account.version}`:"";
-  useEffect(()=>{let live=true;setCatalog(undefined);setCatalogError("");setLoadingModels(false);if(!api||!key||!account)return;
+  useEffect(()=>{let live=true;setCatalog(undefined);setCatalogError(undefined);setLoadingModels(false);if(!api||!key||!account)return;
     setLoadingModels(true);const promise=route.harness==="grok"?api.listGrokModels(account.id).then(models=>({key,models})):api.listAntigravityModels(account.id).then(agy=>({key,models:agy.models,agy}));
-    void promise.then(value=>{if(live)setCatalog(value);}).catch(e=>{if(live)setCatalogError(String(e));}).finally(()=>{if(live)setLoadingModels(false);});return()=>{live=false;};
+    void promise.then(value=>{if(live)setCatalog(value);}).catch(e=>{if(live)setCatalogError(e);}).finally(()=>{if(live)setLoadingModels(false);});return()=>{live=false;};
   },[api,key,revision]); // exact account generation changes invalidate its catalog
   const activeCatalog=catalog?.key===key?catalog:undefined;
   const chosenAcp=activeCatalog?.models.some(m=>m.id===route.acpModelId);
   const thinkingKey=!assistantId&&route.harness==="antigravity"&&key&&chosenAcp?`${key}:${route.acpModelId}`:"";
   useEffect(()=>{let live=true;setThink(undefined);if(!api||!thinkingKey||!account)return;
-    void api.listAntigravityModels(account.id,route.acpModelId).then(c=>{if(live)setThink({key:thinkingKey,catalog:c});}).catch(e=>{if(live)setCatalogError(String(e));});return()=>{live=false;};},[api,thinkingKey,revision]);
+    void api.listAntigravityModels(account.id,route.acpModelId).then(c=>{if(live)setThink({key:thinkingKey,catalog:c});}).catch(e=>{if(live)setCatalogError(e);});return()=>{live=false;};},[api,thinkingKey,revision]);
   const thinking=think?.key===thinkingKey?think?.catalog:undefined;
   const recommendedReady=f&&recommendedAvailable(f);
   const ready=!!f&&!connection&&!reading&&(route.harness==="recommended"?recommendedReady:isAcp?!!account&&Boolean(chosenAcp)&&(!thinking?.thinkingLevels.length||!route.thinkingLevel||thinking.thinkingLevels.some(l=>l.value===route.thinkingLevel)):isStandardRouteReady(route,f));
@@ -112,39 +112,48 @@ export function FirstRunModelChoice({route,onRoute,onReady,assistantId,onModelSe
   const providerIds=useMemo(()=>new Set(f?.modelSettings.providers.filter(p=>p.enabled&&!p.credentialError&&supportsMainModelProvider(route.harness,p.id,id=>isCodexLoginProvider(id,f.modelSettings.providers))).filter(p=>!assistantId||f.assistant?.customProviders.some(a=>a.id===p.id)).map(p=>p.id)??[]),[f,route.harness,assistantId]);
   const candidateIds=useMemo(()=>f?.assistant?new Set(f.assistant.customProviders.flatMap(p=>p.models.flatMap(m=>m.candidateModelId?[m.candidateModelId]:[]))):undefined,[f?.assistant]);
   const candidateLabels=useMemo(()=>f?.assistant?new Map(f.assistant.customProviders.flatMap(p=>p.models.flatMap(m=>m.candidateModelId?[[m.candidateModelId,m.label] as const]:[]))):undefined,[f?.assistant]);
-  const updateModelSettings=useCallback((modelSettings:ModelSettingsSnapshot)=>{setFacts(current=>current?{...current,modelSettings}:current);onModelSettingsChange?.(modelSettings);},[onModelSettingsChange]);
   useEffect(()=>{onConnectionOpenChange?.(!!connection);return()=>onConnectionOpenChange?.(false);},[connection,onConnectionOpenChange]);
-  const openConnection=(tab:ModelsSettingsTab)=>{setConnection(tab);onReady(false);};
+  const openConnection=(tab:FirstRunConnectionMethod)=>{setConnection(tab);onReady(false);};
+  const closeConnection=()=>{setConnection(undefined);bump(n=>n+1);};
+  const connectionComplete=(result:FirstRunConnectedAccount)=>{
+    setConnectedAccount(result);
+    if(result.candidate&&route.harness!=="recommended"&&route.harness!=="grok"&&route.harness!=="antigravity"){
+      onRoute({harness:route.harness,model:{providerId:result.candidate.providerId,modelId:result.candidate.modelId,candidateModelId:result.candidate.id}});
+    }else if(result.version&&(route.harness==="grok"||route.harness==="antigravity")){
+      onRoute({harness:route.harness,accountId:result.id,accountVersion:result.version});
+    }
+    if(api&&onModelSettingsChange)void api.getModelSettings().then(onModelSettingsChange).catch(setError);
+    closeConnection();
+  };
   const configuredMethods = route.harness==="recommended" ? ["openaiAccounts","grokApiKeys","antigravityAccounts"] as const : route.harness==="codex" ? ["openaiAccounts","providers",...(!assistantId?["chatgptAccounts" as const]:[])] as const : route.harness==="grok"?["grokApiKeys"] as const:route.harness==="antigravity"?["antigravityAccounts"] as const:["providers",...(!assistantId?["chatgptAccounts" as const]:[])] as const;
   const selectedMethod=configuredMethods.some(m=>m===method)?method:configuredMethods[0]!;
-  const methodName=(tab:ModelsSettingsTab)=>t(tab==="openaiAccounts"?"firstRun.login":tab==="chatgptAccounts"?"firstRun.oauth":tab==="grokApiKeys"?"firstRun.grokAccount":tab==="antigravityAccounts"?"firstRun.antigravityAccount":"firstRun.provider");
+  const methodName=(tab:FirstRunConnectionMethod)=>t(tab==="openaiAccounts"?"firstRun.login":tab==="chatgptAccounts"?"firstRun.oauth":tab==="grokApiKeys"?"firstRun.grokAccount":tab==="antigravityAccounts"?"firstRun.antigravityAccount":"firstRun.provider");
   const chosenLabel=route.model?.providerId==="openai"?f?.login.find(a=>a.id===route.model?.accountId&&a.isLoggedIn)?.name:route.model?.providerId==="eco-coding-chatgpt"?f?.oauth.find(a=>a.accountId===route.model?.accountId&&oauthAvailable(a))?.displayName:f?.modelSettings.providers.find(p=>p.id===route.model?.providerId&&p.enabled&&!p.credentialError)?.name;
-  const currentAccountLabel=account?.name??chosenLabel;
-  if(connection&&f)return <div className="first-run-connection-panel">
-    <SettingsButton type="button" variant="ghost" disabled={savingConnection} onClick={()=>{setConnection(undefined);bump(n=>n+1);}}>{t("firstRun.returnToGuide")}</SettingsButton>
-    <Suspense fallback={<p role="status">{t("firstRun.loading")}</p>}><LazyModelsSettingsPanel settings={f.modelSettings} initialTab={connection} mode="providerSettings" onSettingsChange={updateModelSettings} busy={savingConnection} onSavingChange={setSavingConnection}/></Suspense>
-  </div>;
+  const currentAccountLabel=account?.name??chosenLabel??connectedAccount?.name;
+  if(connection&&f)return <FirstRunAccountConnection key={connection} method={connection} methodName={methodName(connection)}
+    defaultProtocol={route.harness==="claude"?"anthropic":route.harness==="codex"?"openai_responses":"openai_chat_completions"}
+    onBack={closeConnection} onConnected={connectionComplete}/>;
   return <div className="first-run-model-choice">
     <span className="first-run-label">Harness</span>
-    <div className="first-run-choice-list" role="group" aria-label="Harness">
+    <div className="first-run-choice-list first-run-harness-list" role="group" aria-label="Harness">
       {([...(assistantId?["recommended" as const]:[]),...FIRST_RUN_HARNESSES]).map(harness=><button key={harness} type="button" className="first-run-choice" aria-pressed={route.harness===harness} disabled={disabled} onClick={()=>selectHarness(harness)}>
         {harness==="recommended"?<Bot size={19} aria-hidden/>:<img src={firstRunHarnessIcon(harness)} alt=""/>}
         <strong>{harness==="recommended"?t("moriUi.assistant.recommendedLabel"):FIRST_RUN_HARNESS_NAMES[harness]}</strong><small>{t(`firstRun.${harness}Desc`)}</small><span className="first-run-radio">{route.harness===harness&&<Check size={12} aria-hidden/>}</span>
       </button>)}
     </div>
     <div className="first-run-fields">
-      <label className="first-run-row"><span>{t("firstRun.connection")}</span><SettingsSelect aria-label={t("firstRun.connection")} disabled={disabled} value={selectedMethod} onChange={e=>setMethod(e.target.value as ModelsSettingsTab)}>{configuredMethods.map(tab=><option key={tab} value={tab}>{methodName(tab)}</option>)}</SettingsSelect></label>
-      <div className="first-run-row"><span>{t("firstRun.account")}</span><div className="first-run-account-state"><small>{currentAccountLabel??(route.harness==="recommended"&&recommendedReady?t("firstRun.recommendedReady"):t("firstRun.noModel"))}</small><SettingsButton type="button" disabled={!f||disabled} variant="secondary" onClick={()=>openConnection(selectedMethod)}>{t("firstRun.configure")}<ChevronRight size={13}/></SettingsButton></div></div>
+      <label className="first-run-row"><span>{t("firstRun.connection")}</span><SettingsSelect aria-label={t("firstRun.connection")} disabled={disabled} value={selectedMethod} onChange={e=>setMethod(e.target.value as FirstRunConnectionMethod)}>{configuredMethods.map(tab=><option key={tab} value={tab}>{methodName(tab)}</option>)}</SettingsSelect></label>
+      <div className="first-run-row"><span>{t("firstRun.account")}</span><div className="first-run-account-state"><small>{currentAccountLabel??(route.harness==="recommended"&&recommendedReady?t("firstRun.recommendedReady"):t("firstRun.noModel"))}</small><SettingsButton type="button" disabled={!f||disabled} variant="secondary" onClick={()=>openConnection(selectedMethod)}>{t("firstRun.addAccount")}<ChevronRight size={13}/></SettingsButton></div></div>
       {isAcp?<>
         <label className="first-run-row"><span>{t("firstRun.chooseAccount")}</span><SettingsSelect value={account?.id??""} disabled={disabled||!accounts.length} onChange={e=>{const a=accounts.find(a=>a.id===e.target.value);onRoute(a?{harness:route.harness,accountId:a.id,accountVersion:a.version}:emptyRoute(route.harness));}}><option value="">{t("firstRun.chooseAccount")}</option>{accounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</SettingsSelect></label>
         <label className="first-run-row"><span>{t("firstRun.model")}</span><SettingsSelect value={chosenAcp?route.acpModelId:""} disabled={disabled||!activeCatalog||loadingModels} onChange={e=>{const {thinkingLevel:_old,...base}=route;onRoute({...base,acpModelId:e.target.value});}}><option value="">{loadingModels?t("firstRun.loading"):t("firstRun.chooseModel")}</option>{activeCatalog?.models.map(m=><option key={m.id} value={m.id}>{m.displayName}</option>)}</SettingsSelect></label>
         {!assistantId&&thinking?.thinkingLevels.length?<label className="first-run-row"><span>{t("firstRun.effort")}</span><SettingsSelect value={route.thinkingLevel??thinking.currentThinkingLevel??""} disabled={disabled} onChange={e=>onRoute({...route,thinkingLevel:e.target.value})}><option value="">{t("common.default")}</option>{thinking.thinkingLevels.map(l=><option key={l.value} value={l.value}>{l.label}</option>)}</SettingsSelect></label>:null}
       </>:route.harness!=="recommended"?<div className="first-run-row"><span>{t("firstRun.model")}</span><div ref={anchor} className="first-run-model-anchor"><ComposerMainModelPicker key={route.harness+":"+revision} anchorRef={anchor} coreKind={route.harness} model={route.model} purpose={assistantId?"assistant":"main"}
         allowedCustomProviderIds={providerIds} assistantCandidateIds={candidateIds} assistantCandidateLabels={candidateLabels} includeOAuth={!assistantId} panelZIndex={10010} disabled={disabled||!f} onSelect={model=>onRoute({harness:route.harness,model})}
-        emptyLabel={t("firstRun.chooseModel")} onAddProvider={()=>openConnection("providers")} onEditProvider={()=>openConnection("providers")} onManageAccounts={()=>openConnection("chatgptAccounts")}/></div></div>:null}
+        emptyLabel={t("firstRun.chooseModel")} onAddProvider={()=>openConnection("providers")}/></div></div>:null}
     </div>
     {reading?<p role="status" className="first-run-hint">{t("firstRun.loading")}</p>:<p role="status" className="first-run-hint">{route.harness==="recommended"?t(ready?"firstRun.recommendedReady":"firstRun.recommendedMissing"):t(ready?"firstRun.configured":"firstRun.unavailable")}</p>}
-    {error||catalogError?<p role="alert" className="first-run-error">{error||catalogError}</p>:null}
+    <FirstRunError error={error??catalogError}/>
     <SettingsButton type="button" variant="ghost" disabled={disabled||reading} onClick={()=>bump(n=>n+1)}>{t("firstRun.refresh")}</SettingsButton>
   </div>;
 }

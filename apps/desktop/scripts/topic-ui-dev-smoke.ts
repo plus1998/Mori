@@ -51,6 +51,7 @@ await Promise.all(
     fs.mkdir(path.isAbsolute(d) ? d : path.join(root, d), { recursive: true }),
   ),
 );
+const backgroundFixture=process.argv.includes("--background");
 const firstRunMode=process.argv.includes("--first-run-fresh")||process.argv.includes("--first-run-skip")||process.argv.includes("--first-run-unconfigured");
 const projectOrigin = process.argv.includes("--project-origin");
 const dockOverlap = process.argv.includes("--dock-overlap");
@@ -351,7 +352,7 @@ const boot = path.join(root, "boot.cjs"),
   sandbox = path.join(root, "smoke.sb");
 await fs.writeFile(
   boot,
-  `const {app,Tray}=require("electron");${initialLoadingMode&&groupFixture?initialLoadGate(groupFixture.assistantId):""}${trayPrimaryMode?trayPrimaryReadGate()+'const on=Tray.prototype.on;Tray.prototype.on=function(event,...args){if(event==="click")globalThis.__moriIsolatedNativeTray=this;return on.call(this,event,...args);};':''}app.setPath("home",${JSON.stringify(home)});app.setPath("appData",${JSON.stringify(path.join(root, "appData"))});app.setPath("userData",${JSON.stringify(base)});app.setAppLogsPath(${JSON.stringify(path.join(root, "logs"))});app.setAppPath(${JSON.stringify(desktop)});require(${JSON.stringify(path.join(desktop, "dist/main/index.js"))});`,
+  `const {app,Tray,BrowserWindow}=require("electron");${backgroundFixture?'app.setActivationPolicy("accessory");app.focus=()=>{};BrowserWindow.prototype.show=function(){return this.showInactive();};BrowserWindow.prototype.focus=()=>{};':""}${initialLoadingMode&&groupFixture?initialLoadGate(groupFixture.assistantId):""}${trayPrimaryMode?trayPrimaryReadGate()+'const on=Tray.prototype.on;Tray.prototype.on=function(event,...args){if(event==="click")globalThis.__moriIsolatedNativeTray=this;return on.call(this,event,...args);};':''}app.setPath("home",${JSON.stringify(home)});app.setPath("appData",${JSON.stringify(path.join(root, "appData"))});app.setPath("userData",${JSON.stringify(base)});app.setAppLogsPath(${JSON.stringify(path.join(root, "logs"))});app.setAppPath(${JSON.stringify(desktop)});require(${JSON.stringify(path.join(desktop, "dist/main/index.js"))});`,
 );
 // Real user credentials/profile cannot be read even if an optional integration attempts auto-discovery.
 const userHome = os.homedir();
