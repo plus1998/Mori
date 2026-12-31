@@ -1349,11 +1349,15 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     );
   }
 
-  Widget _quotaSuggestion(AccountQuotaPoolRequest request, {required bool busy}) {
+  Widget _quotaSuggestion(
+    AccountQuotaPoolRequest request, {
+    required bool busy,
+  }) {
     return AccountQuotaPoolSuggestion(
       request: request,
       busy: busy || _accountSwitchBusy,
-      onSwitch: (target) => _switchQuotaPoolAccount(request, target, recommendation: true),
+      onSwitch: (target) =>
+          _switchQuotaPoolAccount(request, target, recommendation: true),
     );
   }
 
@@ -1373,124 +1377,248 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     bool recommendation = false,
   }) async {
     final rpc = ref.read(desktopRpcProvider);
-    if (rpc == null || _accountSwitchBusy || _starting || _sendBusy ||
-        _followUpBusy || _stopBusy || _planActionBusy || _clarificationBusy || _bashApprovalBusy) return false;
+    if (rpc == null ||
+        _accountSwitchBusy ||
+        _starting ||
+        _sendBusy ||
+        _followUpBusy ||
+        _stopBusy ||
+        _planActionBusy ||
+        _clarificationBusy ||
+        _bashApprovalBusy) {
+      return false;
+    }
     final id = widget.threadId;
     final draft = _isLanding;
     final epoch = _landingConfigEpoch;
-    final workspace = draft ? ref.read(selectedProjectPathProvider).valueOrNull ?? '' : '';
+    final workspace = draft
+        ? ref.read(selectedProjectPathProvider).valueOrNull ?? ''
+        : '';
     final originalDraft = ref.read(runtimeConfigProvider);
-    if (draft && (request.coreKind != _coreKind || request.acpAgentId != _acpAgentId ||
-        originalDraft == null || request.runtimeConfig == null ||
-        quotaPoolRouteIdentity(request.runtimeConfig!) != quotaPoolRouteIdentity(originalDraft))) return false;
-    bool current() => mounted && widget.threadId == id &&
+    if (draft &&
+        (request.coreKind != _coreKind ||
+            request.acpAgentId != _acpAgentId ||
+            originalDraft == null ||
+            request.runtimeConfig == null ||
+            quotaPoolRouteIdentity(request.runtimeConfig!) !=
+                quotaPoolRouteIdentity(originalDraft))) {
+      return false;
+    }
+    bool current() =>
+        mounted &&
+        widget.threadId == id &&
         ref.read(desktopRpcProvider)?.desktopDeviceId == rpc.desktopDeviceId &&
-        (!draft || (_landingConfigEpoch == epoch &&
-            identical(ref.read(runtimeConfigProvider), originalDraft) &&
-            (ref.read(selectedProjectPathProvider).valueOrNull ?? '') == workspace));
-    if (!draft && _isSessionRunning(ref.read(threadSessionProvider(id)).thread)) return false;
+        (!draft ||
+            (_landingConfigEpoch == epoch &&
+                identical(ref.read(runtimeConfigProvider), originalDraft) &&
+                (ref.read(selectedProjectPathProvider).valueOrNull ?? '') ==
+                    workspace));
+    if (!draft && _isSessionRunning(ref.read(threadSessionProvider(id)).thread)) {
+      return false;
+    }
     setState(() => _accountSwitchBusy = true);
     try {
       final snapshot = await rpc.mobileQuotaPoolSnapshot(request);
-      if (!current() || !snapshot.allows(target, recommendation: recommendation)) return false;
+      if (!current() ||
+          !snapshot.allows(target, recommendation: recommendation)) {
+        return false;
+      }
       final live = draft ? null : await rpc.getThread(id);
-      if (!current() || (!draft && (live == null || live.id != id || live.cancelling ||
-          const {'running','queued','awaiting_plan'}.contains(live.status)))) return false;
+      if (!current() ||
+          (!draft &&
+              (live == null ||
+                  live.id != id ||
+                  live.cancelling ||
+                  const {'running', 'queued'}.contains(live.status) ||
+                  (live.status == 'awaiting_plan' && !(target.provider == 'codex' &&
+                    live.runtimeConfig != null && quotaPoolIsCodexLogin(live.runtimeConfig!,live.coreKind)))))) {
+        return false;
+      }
       final source = draft ? originalDraft : live!.runtimeConfig;
       if (source == null) return false;
       final sourceCore = draft ? _coreKind : live!.coreKind;
       final sourceAcp = draft ? _acpAgentId : live!.acpAgentId;
       final route = quotaPoolTargetHarness(target.provider);
-      final sameCodexLogin = target.provider == 'codex' && quotaPoolIsCodexLogin(source,sourceCore);
+      final sameCodexLogin =
+          target.provider == 'codex' &&
+          quotaPoolIsCodexLogin(source, sourceCore);
       final settings = await ref.read(modelSettingsProvider.future);
       final workflow = await ref.read(workflowSettingsProvider.future);
       if (!current()) return false;
       ThreadRuntimeConfig? next;
       if (target.provider == 'codex') {
-        final savedSelection = source.orchestrationSelection ?? source.resolvedOrchestrationSnapshot?.selection;
+        final savedSelection =
+            source.orchestrationSelection ??
+            source.resolvedOrchestrationSnapshot?.selection;
         final projectPath = draft ? workspace : live!.workspacePath;
-        final project = projectPath.isEmpty ? null :
-            await ref.read(projectOrchestrationSettingsProvider(projectPath).future);
-        final selection = sameCodexLogin ? savedSelection :
-            project?.orchestrationSelection ?? workflow?.defaultOrchestrationSelection;
-        OrchestrationModelRef? base = selection?.mainModel ??
-            (sameCodexLogin ? source.resolvedOrchestrationSnapshot?.mainAgent.modelRef : null) ??
-            settings?.mainAgentConfigs.where((agent)=>agent.id==selection?.mainAgentConfigId).firstOrNull?.modelRef;
+        final project = projectPath.isEmpty
+            ? null
+            : await ref.read(
+                projectOrchestrationSettingsProvider(projectPath).future,
+              );
+        final selection = sameCodexLogin
+            ? savedSelection
+            : project?.orchestrationSelection ??
+                  workflow?.defaultOrchestrationSelection;
+        OrchestrationModelRef? base =
+            selection?.mainModel ??
+            (sameCodexLogin
+                ? source.resolvedOrchestrationSnapshot?.mainAgent.modelRef
+                : null) ??
+            settings?.mainAgentConfigs
+                .where((agent) => agent.id == selection?.mainAgentConfigId)
+                .firstOrNull
+                ?.modelRef;
         if (base?.providerId != 'openai') base = null;
-        var loginModel = base == null ? null : codexModelForQuotaPoolAccount(base, target.accountId);
+        var loginModel = base == null
+            ? null
+            : codexModelForQuotaPoolAccount(base, target.accountId);
         if (loginModel == null) {
           var catalog = await rpc.listCodexAccountModels();
           if (catalog.isEmpty) catalog = await rpc.refreshCodexAccountModels();
           loginModel = chooseActualCodexPoolModel(catalog, target.accountId);
         }
         if (loginModel == null) return false;
-        final selectionWithModel = (selection ?? const OrchestrationSelection(
-          mainAgentConfigId: '', mainPrompt: BuiltinMainAgentPromptSelection(),
-          subagents: NoneSubagentSelection(),
-        )).copyWith(mainModel: loginModel);
+        final selectionWithModel =
+            (selection ??
+                    const OrchestrationSelection(
+                      mainAgentConfigId: '',
+                      mainPrompt: BuiltinMainAgentPromptSelection(),
+                      subagents: NoneSubagentSelection(),
+                    ))
+                .copyWith(mainModel: loginModel);
         // Preserve the existing login model/config for same-Harness switching.
         // A different Harness uses its normal project/global selection builder.
-        final baseConfig = sameCodexLogin ? source : buildDefaultRuntimeConfig(
-          modelSettings: settings, workflow: workflow,
-          mcpServers: ref.read(mcpSettingsProvider).valueOrNull?.servers,
-          orchestrationSelection: selectionWithModel, coreKind: 'codex',
-        ).copyWith(sessionMode: source.sessionMode, bashReviewMode: source.bashReviewMode,
-          mcpServersEnabled: source.mcpServersEnabled, integrationsEnabled: source.integrationsEnabled,
-          skillsEnabled: source.skillsEnabled, auxiliaryModel: source.auxiliaryModel,
-          approvalModel: source.approvalModel, visionModel: source.visionModel);
-        next = quotaPoolCodexRuntimeConfig(config: baseConfig, selection: selectionWithModel,
-            model: loginModel, preserveCodexOverride: sameCodexLogin);
+        final baseConfig = sameCodexLogin
+            ? source
+            : buildDefaultRuntimeConfig(
+                modelSettings: settings,
+                workflow: workflow,
+                mcpServers: ref.read(mcpSettingsProvider).valueOrNull?.servers,
+                orchestrationSelection: selectionWithModel,
+                coreKind: 'codex',
+              ).copyWith(
+                sessionMode: source.sessionMode,
+                bashReviewMode: source.bashReviewMode,
+                mcpServersEnabled: source.mcpServersEnabled,
+                integrationsEnabled: source.integrationsEnabled,
+                skillsEnabled: source.skillsEnabled,
+                auxiliaryModel: source.auxiliaryModel,
+                approvalModel: source.approvalModel,
+                visionModel: source.visionModel,
+              );
+        next = quotaPoolCodexRuntimeConfig(
+          config: baseConfig,
+          selection: selectionWithModel,
+          model: loginModel,
+          preserveCodexOverride: sameCodexLogin,
+        );
       } else if (target.provider == 'antigravity') {
-        final preferred = sourceCore == 'acp' && sourceAcp == 'antigravity' ? source.antigravityModelId : null;
-        final catalog = await rpc.listAntigravityAccountCatalog(target.accountId, modelId: preferred);
+        final preferred = sourceCore == 'acp' && sourceAcp == 'antigravity'
+            ? source.antigravityModelId
+            : null;
+        final catalog = await rpc.listAntigravityAccountCatalog(
+          target.accountId,
+          modelId: preferred,
+        );
         final modelId = verifiedPoolAcpModel(catalog.models, preferred);
         if (modelId == null) return false;
-        final level = preferred == modelId && catalog.thinkingLevels.containsKey(source.antigravityThinkingLevel)
-            ? source.antigravityThinkingLevel : catalog.currentThinkingLevel;
-        next = buildAcpRuntimeConfig(workflow: workflow, acpAgentId: 'antigravity',
-          antigravityAccountId: target.accountId, antigravityModelId: modelId,
-          antigravityThinkingLevel: level, sessionMode: source.sessionMode,
-          bashReviewMode: source.bashReviewMode, subagentEnabled: source.subagentEnabled,
-          auxiliaryModel: source.auxiliaryModel, approvalModel: source.approvalModel,
-          visionModel: source.visionModel, mcpServersEnabled: source.mcpServersEnabled,
-          integrationsEnabled: source.integrationsEnabled).copyWith(
-            skillsEnabled: source.skillsEnabled, antigravityLoginGeneration: target.version);
+        final level =
+            preferred == modelId &&
+                catalog.thinkingLevels.containsKey(
+                  source.antigravityThinkingLevel,
+                )
+            ? source.antigravityThinkingLevel
+            : catalog.currentThinkingLevel;
+        next =
+            buildAcpRuntimeConfig(
+              workflow: workflow,
+              acpAgentId: 'antigravity',
+              antigravityAccountId: target.accountId,
+              antigravityModelId: modelId,
+              antigravityThinkingLevel: level,
+              sessionMode: source.sessionMode,
+              bashReviewMode: source.bashReviewMode,
+              subagentEnabled: source.subagentEnabled,
+              auxiliaryModel: source.auxiliaryModel,
+              approvalModel: source.approvalModel,
+              visionModel: source.visionModel,
+              mcpServersEnabled: source.mcpServersEnabled,
+              integrationsEnabled: source.integrationsEnabled,
+            ).copyWith(
+              skillsEnabled: source.skillsEnabled,
+              antigravityLoginGeneration: target.version,
+            );
       } else if (target.provider == 'grok') {
         final catalog = await rpc.listGrokAccountModels(target.accountId);
-        final preferred = sourceCore == 'acp' && sourceAcp != 'antigravity' ? source.grokModelId : null;
+        final preferred = sourceCore == 'acp' && sourceAcp != 'antigravity'
+            ? source.grokModelId
+            : null;
         final modelId = verifiedPoolAcpModel(catalog, preferred);
         if (modelId == null) return false;
-        next = buildAcpRuntimeConfig(workflow: workflow, acpAgentId: 'grok',
-          grokAccountId: target.accountId, grokModelId: modelId,
-          sessionMode: source.sessionMode, bashReviewMode: source.bashReviewMode,
-          subagentEnabled: source.subagentEnabled, auxiliaryModel: source.auxiliaryModel,
-          approvalModel: source.approvalModel, visionModel: source.visionModel,
-          mcpServersEnabled: source.mcpServersEnabled, integrationsEnabled: source.integrationsEnabled)
-          .copyWith(skillsEnabled: source.skillsEnabled);
+        next = buildAcpRuntimeConfig(
+          workflow: workflow,
+          acpAgentId: 'grok',
+          grokAccountId: target.accountId,
+          grokModelId: modelId,
+          sessionMode: source.sessionMode,
+          bashReviewMode: source.bashReviewMode,
+          subagentEnabled: source.subagentEnabled,
+          auxiliaryModel: source.auxiliaryModel,
+          approvalModel: source.approvalModel,
+          visionModel: source.visionModel,
+          mcpServersEnabled: source.mcpServersEnabled,
+          integrationsEnabled: source.integrationsEnabled,
+        ).copyWith(skillsEnabled: source.skillsEnabled);
       }
       if (!current() || next == null) return false;
       // Revalidate after catalog loading: revocation, changed pool/current
       // account and a new active run must not be overwritten by stale UI.
       final checked = await rpc.mobileQuotaPoolSnapshot(request);
-      if (!current() || !checked.allows(target,recommendation: recommendation)) return false;
+      if (!current() || !checked.allows(target, recommendation: recommendation)) {
+        return false;
+      }
       if (draft) {
         // This is just an unsent conversation. Never start a task or update
         // another conversation/default implicitly from a recommendation.
         ++_landingConfigEpoch;
         ref.read(runtimeConfigProvider.notifier).state = next;
-        setState(() { _coreKind = route.coreKind; _acpAgentId = route.acpAgentId; });
+        setState(() {
+          _coreKind = route.coreKind;
+          _acpAgentId = route.acpAgentId;
+        });
         return true;
       }
       final latestThread = await rpc.getThread(id);
-      if (!current() || latestThread == null || latestThread.id != id ||
-          latestThread.coreKind != live!.coreKind || latestThread.acpAgentId != live.acpAgentId ||
-          latestThread.cancelling || const {'running','queued','awaiting_plan'}.contains(latestThread.status) ||
-          jsonEncode(latestThread.runtimeConfig?.toJson()) != jsonEncode(source.toJson())) return false;
+      if (!current() ||
+          latestThread == null ||
+          latestThread.id != id ||
+          latestThread.coreKind != live!.coreKind ||
+          latestThread.acpAgentId != live.acpAgentId ||
+          latestThread.cancelling ||
+          const {'running','queued'}.contains(latestThread.status) ||
+          (latestThread.status=='awaiting_plan' && !sameCodexLogin) ||
+          jsonEncode(latestThread.runtimeConfig?.toJson()) !=
+              jsonEncode(source.toJson())) {
+        return false;
+      }
       final saved = sameCodexLogin
           ? await rpc.updateRuntimeConfig(threadId: id, runtimeConfig: next)
-          : await rpc.switchThreadHarness(threadId: id, coreKind: route.coreKind,
-              acpAgentId: route.acpAgentId, runtimeConfig: next);
-      if (!current() || !quotaPoolSwitchReceiptMatches(saved,id,target.provider,target.accountId)) return false;
+          : await rpc.switchThreadHarness(
+              threadId: id,
+              coreKind: route.coreKind,
+              acpAgentId: route.acpAgentId,
+              runtimeConfig: next,
+            );
+      if (!current() ||
+          !quotaPoolSwitchReceiptMatches(
+            saved,
+            id,
+            target.provider,
+            target.accountId,
+          )) {
+        return false;
+      }
       ref.read(threadSessionProvider(id).notifier).applyThreadSummary(saved);
       ref.read(runtimeConfigProvider.notifier).state = saved.runtimeConfig;
       return true;
@@ -1750,7 +1878,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     final submittedPrompt = _promptController.prompt;
     final prompt = submittedPrompt.trim();
     if (prompt.isEmpty && _attachments.isEmpty) return;
-    if (_starting) return;
+    if (_starting || _accountSwitchBusy) return;
 
     final rpc = ref.read(desktopRpcProvider);
     final workspacePath = ref.read(selectedProjectPathProvider).valueOrNull;
@@ -2315,6 +2443,7 @@ class _ThreadSessionScreenState extends ConsumerState<ThreadSessionScreen>
     ThreadRuntimeConfigInput runtimeConfig, {
     FollowUpDeliveryMode? deliveryMode,
   }) async {
+    if (_accountSwitchBusy) return;
     final submittedPrompt = _promptController.prompt;
     final prompt = submittedPrompt.trim();
     if (prompt.isEmpty && _attachments.isEmpty) return;

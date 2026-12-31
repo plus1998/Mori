@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'acp_models.dart';
 import 'thread_models.dart';
 
@@ -29,15 +31,29 @@ bool quotaPoolIsCodexLogin(ThreadRuntimeConfig config, String? coreKind) {
 /// Equality over only fields that determine the exact unsent draft route.
 /// Other effective composer settings may be enriched from project defaults.
 String quotaPoolRouteIdentity(ThreadRuntimeConfig config) {
-  final selected = config.orchestrationSelection?.mainModel ??
+  final selected =
+      config.orchestrationSelection?.mainModel ??
       config.resolvedOrchestrationSnapshot?.mainAgent.modelRef;
   final override = config.mainAgentModelOverride;
-  return <Object?>[selected?.providerId, selected?.modelId, selected?.accountId,
-    selected?.candidateModelId, selected?.thinkingEffort, selected?.serviceTier,
-    override?.providerId, override?.modelId, override?.candidateModelId,
-    override?.thinkingEffort, override?.serviceTier, config.grokAccountId,
-    config.grokModelId, config.antigravityAccountId, config.antigravityModelId,
-    config.antigravityLoginGeneration, config.antigravityThinkingLevel].join('\u0000');
+  return jsonEncode(<Object?>[
+    selected?.providerId,
+    selected?.modelId,
+    selected?.accountId,
+    selected?.candidateModelId,
+    selected?.thinkingEffort,
+    selected?.serviceTier,
+    override?.providerId,
+    override?.modelId,
+    override?.candidateModelId,
+    override?.thinkingEffort,
+    override?.serviceTier,
+    config.grokAccountId,
+    config.grokModelId,
+    config.antigravityAccountId,
+    config.antigravityModelId,
+    config.antigravityLoginGeneration,
+    config.antigravityThinkingLevel,
+  ]);
 }
 
 String? quotaPoolAccountId({
