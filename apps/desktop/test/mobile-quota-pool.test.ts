@@ -135,3 +135,83 @@ test("remote native handoff refuses Mori ownership even with whitespace around t
   expect(()=>assertMobileHarnessSwitchTarget(undefined,{threadId:"project"},isMori)).toThrow();
   expect(()=>assertMobileHarnessSwitchTarget({source:"mobile"},{threadId:"project"},isMori)).not.toThrow();
 });
+
+test("auto-refresh derives stable cache-epoch hints for eligible watched accounts, not arbitrary stale age or every snapshot", () => {
+  const sources = accountSources(50);
+  const oldCodex = sources.codex.find(a=>a.id==="stale")!;
+  oldCodex.quota!.fetchedAt = now - 120_000;
+  sources.antigravity[0]!.quota!.windows[0]!.resetAt = now - 500;
+  sources.grok[0]!.quota!.resetAt = now - 500;
+  const context = {request, thread:thread(), availability};
+  const snapshot = (at=now) => buildMobileQuotaSnapshot(pools,sources,context,at);
+  const initial=snapshot();
+  const row=(s:MobileQuotaSnapshot, provider:keyof typeof pools,id:string)=>s.providers[provider].accounts.find(a=>a.id===id)!;
+  const due=[
+    row(initial,"codex","stale"),row(initial,"antigravity","g1"),row(initial,"grok","x1")
+  ];
+  for (const entry of due) {
+    expect(entry.autoRefreshReason).toBe("reset");
+    expect(entry.autoRefreshKey).toBeString();
+    expect(entry.quotaState).toBe("unknown");
+  }
+  const next=snapshot(now+10);
+  for (const [provider,id] of [["codex","stale"],["antigravity","g1"],["grok","x1"]] as const)
+    expect(row(next,provider,id).autoRefreshKey).toBe(row(initial,provider,id).autoRefreshKey);
+  expect(row(initial,"codex","unknown")).toMatchObject({autoRefreshReason:"uncached",quotaState:"unknown"});
+  for (const [provider,id] of [["codex","a"],["codex","b"],["codex","outside"],["antigravity","g2"],["grok","x2"]] as const)
+    expect(row(initial,provider,id).autoRefreshKey).toBeUndefined();
+  expect(JSON.stringify(initial)).not.toMatch(/secret-proxy|fixture-password|private-email|fixture-secret-preview/);
+  // Actual newer caches, not arbitrary time, close/reset the request epoch.
+  oldCodex.quota!.fetchedAt=now+1;
+  sources.antigravity[0]!.quota!.fetchedAt=now+1;
+  sources.antigravity[0]!.quota!.windows[0]!.resetAt=now+30_000;
+  sources.grok[0]!.quota!.fetchedAt=now+1;
+  sources.grok[0]!.quota!.resetAt=now+30_000;
+  const refreshed=snapshot(now+2);
+  for (const [provider,id] of [["codex","stale"],["antigravity","g1"],["grok","x1"]] as const)
+    expect(row(refreshed,provider,id).autoRefreshKey).toBeUndefined();
+  expect(row(snapshot(now+45_000),"antigravity","g1").autoRefreshKey).not.toBe(due[1]!.autoRefreshKey);
+  expect(row(snapshot(now+45_000),"grok","x1").autoRefreshKey).not.toBe(due[2]!.autoRefreshKey);
+});
+
+test("uncached/reset cooldown and real failures never create an immediate auto-query retry loop", () => {
+  const sources = accountSources();
+  const codexAccount = sources.codex.find(a=>a.id==="unknown")!;
+  const row=(s:MobileQuotaSnapshot,provider:keyof typeof pools,id:string)=>s.providers[provider].accounts.find(a=>a.id===id)!;
+  const context={request,thread:thread(),availability};
+  const read=(at=now)=>buildMobileQuotaSnapshot(pools,sources,context,at);
+  // AGY/Grok uncached rows: actual connected generation and OAuth required.
+  sources.antigravity[0]!.quota=undefined;
+  sources.grok[0]!.quota=undefined;
+  expect(row(read(),"antigravity","g1").autoRefreshReason).toBe("uncached");
+  expect(row(read(),"grok","x1").autoRefreshReason).toBe("uncached");
+  const codexKey=row(read(),"codex","unknown").autoRefreshKey;
+  codexAccount.quotaRefresh={attemptedAt:now-1000,retryAt:now+120_000,error:"private failure"};
+  expect(row(read(),"codex","unknown").autoRefreshKey).toBeUndefined();
+  expect(row(read(now+120_001),"codex","unknown").autoRefreshKey).toBe(codexKey);
+  codexAccount.quotaRefresh={attemptedAt:now-1000,error:"reauthenticate",authRequired:true,retryAt:now+5};
+  expect(row(read(now+120_001),"codex","unknown").autoRefreshKey).toBeUndefined();
+  expect(row(read(),"codex","stale").autoRefreshKey).toBeUndefined(); // original 60s query cooldown
+  expect(row(read(now+60_001),"codex","stale").autoRefreshReason).toBe("reset");
+  sources.antigravityRefreshFailures=new Set(["g1"]);
+  sources.grokRefreshFailures=new Set(["x1"]);
+  expect(row(read(),"antigravity","g1").autoRefreshKey).toBeUndefined();
+  expect(row(read(),"grok","x1").autoRefreshKey).toBeUndefined();
+  sources.antigravityRefreshFailures=undefined;
+  sources.grokRefreshFailures=undefined;
+  const first=row(read(),"antigravity","g1").autoRefreshKey;
+  sources.antigravity[0]!.loginGeneration="new-generation";
+  expect(row(read(),"antigravity","g1").autoRefreshKey).not.toBe(first);
+  sources.antigravity[0]!.loginGeneration=undefined;
+  sources.grok[0]!.oauthExpiresAt=0;
+  expect(row(read(),"antigravity","g1").autoRefreshKey).toBeUndefined();
+  expect(row(read(),"grok","x1").autoRefreshKey).toBeUndefined();
+  const grok=sources.grok[1]!;
+  grok.quota=undefined;
+  expect(row(read(),"grok","x2").autoRefreshKey).toBeString();
+  grok.enabled=false;
+  expect(row(read(),"grok","x2").autoRefreshKey).toBeUndefined();
+  const badPool={...pools,codex:{ids:["a"],error:"private database error"}};
+  expect(row(buildMobileQuotaSnapshot(badPool,sources,context,now),"codex","a").autoRefreshKey).toBeUndefined();
+  expect(row(read(),"codex","outside").autoRefreshKey).toBeUndefined();
+});

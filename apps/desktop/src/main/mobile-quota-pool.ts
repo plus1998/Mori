@@ -3,9 +3,10 @@ import type { QuotaPoolStore } from "./quota-pool-store";
 import { IPC_CHANNELS, type AntigravityAccountView, type CoreAvailabilitySnapshot, type GrokApiKeyView, type ThreadSummary } from "../shared/ipc";
 import type { OpenAIAccount } from "../shared/openai-account";
 import { codexQuotaPeriod, codexQuotaResetAt } from "../shared/codex-quota-window";
+import { CODEX_QUOTA_REFRESH_MS, codexQuotaPredatesSubscriptionEnd } from "../shared/codex-quota-refresh";
 import { DispatchQuotaDataError, type DispatchQuota, type QuotaPurpose } from "../shared/operator-dispatch-quota";
-import { canRefreshCodexQuota, rankPoolAccounts, summarizeAntigravityPoolAccount, summarizeCodexPoolAccount, summarizeGrokPoolAccount } from "../shared/quota-pool-recommendation";
-import { canSwitchAntigravityAccount, canSwitchCodexAccount, canSwitchGrokAccount, resolveEffectiveGrokQuotaResult, resolveQuotaPoolSwitchPolicy, type QuotaPoolBlockReason } from "../shared/quota-pool-policy";
+import { canRefreshCodexQuota, codexQuotaResetIsDue, rankPoolAccounts, summarizeAntigravityPoolAccount, summarizeCodexPoolAccount, summarizeGrokPoolAccount } from "../shared/quota-pool-recommendation";
+import { antigravityQuotaResetIsDue, grokQuotaResetIsDue, canSwitchAntigravityAccount, canSwitchCodexAccount, canSwitchGrokAccount, resolveEffectiveGrokQuotaResult, resolveQuotaPoolSwitchPolicy, type QuotaPoolBlockReason } from "../shared/quota-pool-policy";
 import { isContinuableThreadStatus } from "../shared/thread-continuation";
 import { isCodexAuthThread } from "../shared/codex-auth-thread";
 import type { ModelRef } from "../shared/agent-orchestration";
@@ -97,6 +98,9 @@ export interface MobileQuotaAccount {
   quotaState: "known" | "unknown" | "blocked";
   quotaFetchedAt?: number;
   windows?: MobileQuotaWindow[];
+  /** The visible client may request this real quota epoch once via the existing query API. */
+  autoRefreshKey?: string;
+  autoRefreshReason?: "reset" | "uncached";
 }
 interface MobileQuotaProvider {
   accounts: MobileQuotaAccount[];
@@ -208,6 +212,29 @@ function safeSummary(summary: DispatchQuota | undefined): DispatchQuota | undefi
   return out;
 }
 
+type AutoRefreshHint = Pick<MobileQuotaAccount, "autoRefreshKey" | "autoRefreshReason">;
+function autoRefreshHint(
+  provider: QuotaPoolProvider, accountId: string, version: string | undefined,
+  fetchedAt: number | undefined, reason: AutoRefreshHint["autoRefreshReason"],
+): AutoRefreshHint {
+  if (!reason) return {};
+  // Only public account identity and the actual cache epoch; no credentials,
+  // changing request timestamp or failure counter that could create a retry loop.
+  return { autoRefreshReason: reason, autoRefreshKey: JSON.stringify([provider, accountId, version ?? null, finite(fetchedAt) ? fetchedAt : null, reason]) };
+}
+function codexAutoRefreshReason(account: OpenAIAccount, now: number): AutoRefreshHint["autoRefreshReason"] {
+  const state = account.quotaRefresh;
+  if (state?.authRequired || (state?.retryAt ?? 0) > now || (state?.error && !state.retryAt)) return;
+  const quota = account.quota;
+  const expired = quota && codexQuotaPredatesSubscriptionEnd(quota, account.subscription, now);
+  // Match the existing real query's view/reset cooldown. Otherwise a client
+  // could consume its one trigger while the native query intentionally skips.
+  if (!expired && ((state && now - state.attemptedAt < CODEX_QUOTA_REFRESH_MS) ||
+      (quota && now - quota.fetchedAt < CODEX_QUOTA_REFRESH_MS))) return;
+  if (!quota) return "uncached";
+  return codexQuotaResetIsDue(account, now) ? "reset" : undefined;
+}
+
 export function buildMobileQuotaSnapshot(pools: QuotaPoolsState, sources: MobileQuotaAccountSources, context: MobileQuotaContext, now: number): MobileQuotaSnapshot {
   const { thread, request, availability } = context;
   const draft = request.draft;
@@ -238,6 +265,8 @@ export function buildMobileQuotaSnapshot(pools: QuotaPoolsState, sources: Mobile
     windows: (a: T) => Pick<MobileQuotaAccount, "quotaFetchedAt" | "windows">,
     refreshable: (a: T) => boolean,
     version: (a: T) => string | undefined = () => undefined,
+    refreshReason: (a: T) => AutoRefreshHint["autoRefreshReason"] = () => undefined,
+    refreshVersion: (a: T) => string | undefined = version,
   ): MobileQuotaProvider {
     const ids = pools[provider].ids;
     const byId = new Map(accounts.map(account => [account.id, account]));
@@ -267,17 +296,23 @@ export function buildMobileQuotaSnapshot(pools: QuotaPoolsState, sources: Mobile
         const selectable = eligible(account);
         const quota = safeSummary(summary(account, "recommend"));
         const currentVersion = version(account);
+        const cachedWindows = windows(account);
+        const canRefresh = refreshable(account);
+        const refreshHint = membership && selectable && canRefresh && !pools[provider].error
+          ? autoRefreshHint(provider, account.id, refreshVersion(account), cachedWindows.quotaFetchedAt, refreshReason(account))
+          : {};
         return {
           id: account.id,
           name: account.name,
           inPool: membership,
           eligible: selectable,
-          refreshable: refreshable(account),
+          refreshable: canRefresh,
           canSwitch: membership && selectable && account.id !== currentId && !blockedReason && !pools[provider].error,
           ...(currentVersion ? { version: currentVersion } : {}),
           ...(quota ? { quota } : {}),
           quotaState: quota?.blocked || !selectable ? "blocked" : quota ? "known" : "unknown",
-          ...windows(account),
+          ...cachedWindows,
+          ...refreshHint,
         };
       }),
       ...(recommendedId ? { recommendedId } : {}),
@@ -289,9 +324,11 @@ export function buildMobileQuotaSnapshot(pools: QuotaPoolsState, sources: Mobile
   return {
     pools: safeMobileQuotaPools(pools),
     providers: {
-      codex: project("codex", sources.codex, canSwitchCodexAccount, (a, purpose) => summarizeCodexPoolAccount(a, purpose, now), codexWindows, canRefreshCodexQuota),
-      antigravity: project("antigravity", sources.antigravity, canSwitchAntigravityAccount, (a, purpose) => summarizeAntigravityPoolAccount(a, purpose, now, agyModel, sources.antigravityRefreshFailures?.has(a.id) ? { error: "quotaUnavailable" } : undefined), antigravityWindows, a => Boolean(a.connected && a.loginGeneration), a => a.loginGeneration),
-      grok: project("grok", sources.grok, canSwitchGrokAccount, a => summarizeGrokPoolAccount(a, now, sources.grokRefreshFailures?.has(a.id) ? { ok: false, code: "quotaRequestFailed" } : resolveEffectiveGrokQuotaResult(undefined, a.quota)), grokWindows, a => Boolean(a.enabled && a.oauthExpiresAt && a.oauthExpiresAt > 0), a => a.updatedAt),
+      codex: project("codex", sources.codex, canSwitchCodexAccount, (a, purpose) => summarizeCodexPoolAccount(a, purpose, now), codexWindows, canRefreshCodexQuota, undefined, a => codexAutoRefreshReason(a, now), a => a.lastLogin),
+      antigravity: project("antigravity", sources.antigravity, canSwitchAntigravityAccount, (a, purpose) => summarizeAntigravityPoolAccount(a, purpose, now, agyModel, sources.antigravityRefreshFailures?.has(a.id) ? { error: "quotaUnavailable" } : undefined), antigravityWindows, a => Boolean(a.connected && a.loginGeneration), a => a.loginGeneration,
+        a => sources.antigravityRefreshFailures?.has(a.id) ? undefined : !a.quota ? "uncached" : antigravityQuotaResetIsDue(a.quota, now) ? "reset" : undefined),
+      grok: project("grok", sources.grok, canSwitchGrokAccount, a => summarizeGrokPoolAccount(a, now, sources.grokRefreshFailures?.has(a.id) ? { ok: false, code: "quotaRequestFailed" } : resolveEffectiveGrokQuotaResult(undefined, a.quota)), grokWindows, a => Boolean(a.enabled && a.oauthExpiresAt && a.oauthExpiresAt > 0), a => a.updatedAt,
+        a => sources.grokRefreshFailures?.has(a.id) ? undefined : !a.quota ? "uncached" : grokQuotaResetIsDue(a.quota, now) ? "reset" : undefined),
     },
     ...(policy.currentHarness ? { currentHarness: policy.currentHarness } : {}),
     initialTab: policy.initialTab,

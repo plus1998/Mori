@@ -2300,7 +2300,7 @@ const antigravityRecommendationSources: AntigravityRecommendationSources = {
   },
 };
 
-const mobileGrokQuotaFailures = new Map<string, number>();
+const mobileGrokQuotaFailures = new Map<string, { version: string; fetchedAt: number }>();
 const grokQuotaRequests = new GrokQuotaRequests();
 async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manual") {
   if (typeof id !== "string" || !id.trim()) throw new Error("Grok 账号 ID 无效。");
@@ -2343,7 +2343,7 @@ async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manu
         });
         return cliResult;
       }
-      mobileGrokQuotaFailures.set(id, account.quota?.fetchedAt ?? -1);
+      mobileGrokQuotaFailures.set(id, { version: account.updatedAt, fetchedAt: account.quota?.fetchedAt ?? -1 });
       desktopEventCenter.publish({ kind: "grok-quota.changed", payload: { accountId: id }, aggregateKey: "grok-accounts" });
       logEcoDiag("grok-account.cli-quota.non-ok", {
         accountId: id,
@@ -2352,7 +2352,7 @@ async function queryGrokQuota(id: unknown, reason: "manual" | "dispatch" = "manu
       return cliResult;
     } catch (error) {
       const message = errorMessage(error);
-      mobileGrokQuotaFailures.set(id, account.quota?.fetchedAt ?? -1);
+      mobileGrokQuotaFailures.set(id, { version: account.updatedAt, fetchedAt: account.quota?.fetchedAt ?? -1 });
       desktopEventCenter.publish({ kind: "grok-quota.changed", payload: { accountId: id }, aggregateKey: "grok-accounts" });
       logEcoDiag("grok-account.cli-quota.failed", { accountId: id, error: message });
       return /过期|拒绝续期|已终止|凭证格式无效|缺少有效/u.test(message)
@@ -9985,7 +9985,10 @@ async function registerIpcHandlers(): Promise<void> {
       return {
         codex, antigravity, grok,
         antigravityRefreshFailures: new Set(antigravity.filter(a => a.loginGeneration && mobileAntigravityQuotaFailures.get(a.id) === a.loginGeneration).map(a => a.id)),
-        grokRefreshFailures: new Set(grok.filter(a => mobileGrokQuotaFailures.get(a.id) === (a.quota?.fetchedAt ?? -1)).map(a => a.id)),
+        grokRefreshFailures: new Set(grok.filter(a => {
+          const failure = mobileGrokQuotaFailures.get(a.id);
+          return failure?.version === a.updatedAt && failure.fetchedAt === (a.quota?.fetchedAt ?? -1);
+        }).map(a => a.id)),
       };
     },
     resolveContext: async request => {
