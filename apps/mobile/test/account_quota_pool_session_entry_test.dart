@@ -341,6 +341,12 @@ void main() {
       wire.acknowledge();
       await tester.pumpAndSettle();
       expect(find.text('Quota pools'), findsNothing);
+      expect(
+        find.text(
+          'Quota pool suggests switching from Fixture Team to Fixture Plus.',
+        ),
+        findsNothing,
+      );
       expect(_currentAccount(state), 'two');
       expect(_composerAccount(tester), 'two');
       expect(
