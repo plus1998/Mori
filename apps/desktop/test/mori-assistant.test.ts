@@ -6142,7 +6142,7 @@ test.each(["new","legacy","legacy-edited","recalled","multiple","already-replied
           expect(wakeReplyCoverage).toMatchObject({sent:true,messageId:"prior-sent-receipt"});
           return {results:[{messageId:original,status:"already_replied"}],wakeReplyCoverage};
         }
-        return {results:ids.map(messageId=>({messageId,status:"added"}))};}
+        return {results:ids.map(messageId=>({messageId,status:mode==="legacy"?"added":"selected_without_get"}))};}
       expect(name).toBe("mori_im_send_message");expect(a).toEqual(auth);
       if(m?.businessReplyTarget){
         expect(resolver.resolveFeishuWakeBusinessReply(m,auth,m.businessReplyTarget.messageId)).toEqual(m.businessReplyTarget);

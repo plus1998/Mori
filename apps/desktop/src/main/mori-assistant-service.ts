@@ -5695,7 +5695,7 @@ export class MoriAssistantService {
       const rows=(t.output as {results?:unknown}|undefined)?.results;
       if(!Array.isArray(ids)||!Array.isArray(rows)||!ids.length||
          ids.some(id=>typeof id!=="string"||!meta.mentionCandidateIds!.includes(id)||
-           !rows.some(row=>row?.messageId===id&&["added","duplicate","pending_triage"].includes(row?.status))))return;
+           !rows.some(row=>row?.messageId===id&&["added","duplicate","pending_triage","selected_without_get"].includes(row?.status))))return;
       for(const id of ids)selected.add(id);
     }
     return selected.size===1?[...selected][0]:undefined;
@@ -7845,7 +7845,7 @@ export class MoriAssistantService {
         // the empty mention refers to. Do not infer this from group adjacency,
         // matching text, or a model's explanation.
         if(ids.length===1&&typeof ids[0]==="string"&&ack?.results?.length===1&&ack.results[0]!.messageId===ids[0]&&
-           ["added","duplicate","pending_triage","already_replied","reply_pending"].includes(ack.results[0]!.status??"")){
+           ["added","duplicate","pending_triage","selected_without_get","already_replied","reply_pending"].includes(ack.results[0]!.status??"")){
           const proof=this.resolveFeishuWakeBusinessReply?.(imMeta,this.lane.topicAuthority,ids[0]);
           if(proof&&reply.bindWakeBusinessReply(proof,ack.wakeReplyCoverage))imMeta.businessReplyTarget=proof;
           else if(imMeta.businessReplyTarget?.messageId!==ids[0]){reply.releaseWakeBusinessReply();delete imMeta.businessReplyTarget;}

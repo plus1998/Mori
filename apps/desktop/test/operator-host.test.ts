@@ -309,8 +309,10 @@ describe("OperatorHost", () => {
       };
       await sendPhoto("screen", "ou_li");
       expect(adapter.sentTexts).toHaveLength(1);
+      expect(adapter.reactions.some(r => r.messageId === "om_screen")).toBe(false);
       response = "图中发通知的是产出系统机器人。";
       expect((await receive("who", "这谁", false)).status).toBe("replied");
+      expect(adapter.reactions.at(-1)).toEqual({ messageId: "om_who", emoji: "get" });
       expect(downloads).toEqual(["om_screen/photo","om_screen/photo"]);
       expect(request).toContain(bytes.toString("base64"));
       expect(request).toContain("这谁");
@@ -446,18 +448,19 @@ describe("OperatorHost", () => {
       const proposal = "巡检服务超时时只记日志，建议连续三次查不到也发告警。";
       const batch = await receive("proposal", proposal, false);
       expect(owner.at(-1)).toBe(proposal);
-      // Passing low-confidence attention is a reception fact (Get), not a forced business reply.
-      expect(adapter.reactions.at(-1)?.messageId).toBe("om_proposal");
+      // A low-confidence result can reach Main for review without a visible Get.
+      expect(adapter.reactions.some(r => r.messageId === "om_proposal")).toBe(false);
       expect(batch.triageRunId).toBeUndefined();
       expect(host.store.inbox.getBySourceRef(batch.eventIds[0]!)?.classification).toBe("ambient_pending");
       confidence = 0.65;
       await receive("chatter", "早上好", false);
       expect(label("chatter")).toBe("无需处理");
-      expect(adapter.reactions.at(-1)?.messageId).toBe("om_proposal");
+      expect(adapter.reactions.some(r => r.messageId === "om_chatter")).toBe(false);
 
-      // Only the Agent's selection should receive historical Get reactions, even on a bare mention.
+      // A bare mention can select an earlier request without overriding JEV's ignore decision.
       await host.setActivation({ enabled: true, enabledPlatforms: ["feishu"] });
-      await receive("missed", "也需要单独统计超时次数。", false);
+      const missed = await receive("missed", "也需要单独统计超时次数。", false);
+      expect(host.store.inbox.getBySourceRef(missed.eventIds[0]!)?.classification).toBe("ambient_quiet");
       await receive("nudge", "", true);
       expect(adapter.reactions.at(-1)?.messageId).toBe("om_nudge");
       const chatId = "oc_test_group_1";
@@ -475,11 +478,28 @@ describe("OperatorHost", () => {
       await expect(host.executeMoriImTool(tool, args, { ...meta, chatId: "other" })).rejects.toThrow("不符合");
       await expect(host.executeMoriImTool(tool, { messageIds: ["om_missed", "om_not_visible"] }, meta)).rejects.toThrow("候选");
       expect(adapter.reactions.at(-1)?.messageId).toBe("om_nudge");
-      await host.executeMoriImTool(tool, args, meta);
-      expect(adapter.reactions.at(-1)).toEqual({messageId:"om_missed",emoji:"get"});
+      expect(await host.executeMoriImTool(tool, args, meta)).toEqual({
+        results: [{ messageId: "om_missed", status: "selected_without_get" }],
+      });
       expect(adapter.reactions.some(r => r.messageId === "om_chatter")).toBe(false);
       await host.executeMoriImTool(tool, args, meta);
-      expect(adapter.reactions.filter(r => r.messageId === "om_missed")).toHaveLength(1);
+      expect(adapter.reactions.some(r => r.messageId === "om_missed")).toBe(false);
+      expect(await host.executeMoriImTool(tool, {messageIds:["om_help"]}, meta)).toEqual({
+        results: [{ messageId: "om_help", status: "duplicate" }],
+      });
+      // A failed Get can still be retried for a JEV-positive source.
+      scope = "operator_direct";
+      const reaction = spyOn(adapter, "addReaction").mockRejectedValueOnce(new Error("synthetic transport failure"));
+      try {
+        await receive("retry", "助理，查一下超时原因", false);
+      } finally {
+        reaction.mockRestore();
+      }
+      const retryContext = host.buildRecentChatContext({ channelId, chatId, groupMention: true });
+      expect(await host.executeMoriImTool(tool, {messageIds:["om_retry"]}, {
+        ...meta, mentionCandidateIds: retryContext.mentionCandidateIds,
+      })).toEqual({ results: [{ messageId: "om_retry", status: "added" }] });
+      expect(adapter.reactions.filter(r => r.messageId === "om_retry")).toHaveLength(1);
       await receive("quote", "看这条", true, "ou_owner_001", { parentId: "om_discussion" });
       expect(adapter.reactions.at(-1)?.messageId).toBe("om_quote");
       expect(adapter.reactions.some(r => r.messageId === "om_discussion")).toBe(false);
@@ -496,7 +516,7 @@ describe("OperatorHost", () => {
         });
         expect(result).toEqual({ results: [{ messageId, status: "pending_triage" }] });
         await pending;
-        expect(adapter.reactions.filter(r => r.messageId === messageId)).toHaveLength(1);
+        expect(adapter.reactions.filter(r => r.messageId === messageId)).toHaveLength(scope === "ignore" ? 0 : 1);
       }
     } finally {
       await host.close();
@@ -878,7 +898,6 @@ describe("OperatorHost", () => {
       }) as typeof fetch,
       runOwnerOperator:async({batch,message,principal,ambientReview,ambientContext})=>{
         runs.push({source:message.platformMessageId,review:ambientReview===true,context:ambientContext??""});
-        expect(adapter.reactions.filter(r=>r.messageId===message.platformMessageId&&r.emoji==="get")).toHaveLength(1);
         if(batch.combinedText==="等待Main实际工作"){mainEntered();await mainBlocked;}
         if(batch.combinedText==="optional failure")throw Error("synthetic model failure");
         if(batch.combinedText==="optional quiet"||batch.combinedText==="circuit"||batch.combinedText.startsWith("lost-"))return ""; // successful Main decision not to engage
@@ -919,8 +938,7 @@ describe("OperatorHost", () => {
         flowControl:{...DEFAULT_OPERATOR_POLICY_BUNDLE.flowControl,maxTriageConcurrency:4,debounceWindowMs:0}},requireTriageModel:true});
       await host.toggleChannel({channelId,enabled:true});
       host.bindOwnerIdentity({channelId,platformUserId:"ou_owner_001"});
-      // A first natural request receives a medium classifier confidence;
-      // passing attention acknowledges receipt immediately, without forcing a business reply.
+      // Main can reply after discretionary review without retroactively triggering Get.
       signals.set("请查今天的积分签到",[0.74]);
       const first=msg("first","请查今天的积分签到");
       const a=await receive(first);
@@ -928,7 +946,7 @@ describe("OperatorHost", () => {
       expect(a.batch?.status).toBe("replied");
       expect(runs.at(-1)).toMatchObject({source:first.platformMessageId,review:true});
       expect(adapter.sentTexts.at(-1)?.address.replyToMessageId).toBe(first.platformMessageId);
-      expect(adapter.reactions.map(r=>r.messageId)).toEqual([first.platformMessageId]);
+      expect(adapter.reactions).toEqual([]);
       // Reproduce the actual sparse-group gap without sleeping or touching
       // real data: these are real host/Outbox receipts in this isolated DB.
       const old=new Date(Date.now()-37*60_000).toISOString();
@@ -947,10 +965,9 @@ describe("OperatorHost", () => {
       expect(host.store.listTraceSteps(d.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
         anchor:"recent_reply",reason:"owner_discretionary_context",attempts:[{attention:"ignore",confidence:0.6}],
       });
-      expect(adapter.reactions.map(r=>r.messageId)).toEqual([first.platformMessageId,deictic.platformMessageId]);
-      // Same production class: JEV low-confidence IGNORE passes to a slow
-      // authorized Main. GET must precede any business work or IM reply.
-      signals.set("等待Main实际工作",[0.4]);
+      expect(adapter.reactions).toEqual([]);
+      // At the positive JEV threshold, Get still precedes slow Main work.
+      signals.set("等待Main实际工作",[0.8]);
       const slowMain=msg("slow-main","等待Main实际工作");
       await host.handleInboundMessage(slowMain);await mainStarted;
       expect(adapter.reactions.filter(r=>r.messageId===slowMain.platformMessageId)).toEqual([{messageId:slowMain.platformMessageId,emoji:"get"}]);
@@ -1027,6 +1044,13 @@ describe("OperatorHost", () => {
       const pingResult=await receive(ping);
       expect(pingResult.batch?.status).toBe("replied");
       expect(seen.some(x=>x.message==="看这个")).toBe(false);
+      // A later selection cannot turn a discretionary reply or a risk rejection into a JEV pass.
+      const selected=[first.platformMessageId, "om_risk"];
+      const selection=await host.executeMoriImTool("mori_im_acknowledge_messages",{messageIds:selected},{
+        platform:"feishu",channelId,chatId:ping.address.chatId,chatType:"group",senderPlatformId:ping.senderPlatformId,
+        senderIsOwner:true,mentionedBot:true,platformMessageId:ping.platformMessageId,mentionCandidateIds:selected,
+      });
+      expect(selection).toEqual({results:selected.map(messageId=>({messageId,status:"selected_without_get"}))});
       await host.handleInboundRecall({channelId,platform:"feishu",platformMessageId:slow.platformMessageId,chatId:slow.address.chatId,occurredAt:new Date().toISOString(),recallType:"message_owner"});
       release();await Bun.sleep(25);
       expect((await finish(slow)).receipt?.recalledAt).toBeDefined();
@@ -1043,6 +1067,7 @@ describe("OperatorHost", () => {
         const started=Date.now();
         while(!seen.some(x=>x.message==="slow successful request")&&Date.now()-started<1000)await Bun.sleep(5);
         expect(seen.some(x=>x.message==="slow successful request")).toBe(true);
+        expect(adapter.reactions.some(r=>r.messageId===lengthy.platformMessageId)).toBe(false);
         // Another authorized scope and an explicit mention are still served
         // during the actual 5.5-second classifier wait.
         const parallel=msg("parallel-mention","请回复这个群",{mentionedBot:true,address:{
@@ -1116,7 +1141,7 @@ describe("OperatorHost", () => {
       expect(seen).toHaveLength(n);
       expect(runs.filter(x=>x.source===cir.row?.platformMessageId)).toHaveLength(1);
       expect(cir.batch?.status).toBe("ignored"); // actual Agent quiet, not a lost ingress
-      expect(adapter.reactions.filter(r=>r.messageId===cir.row?.platformMessageId)).toHaveLength(1); // unavailable classifier still handed it to Main
+      expect(adapter.reactions.some(r=>r.messageId===cir.row?.platformMessageId)).toBe(false);
       expect(host.store.listTraceSteps(cir.batch!.id).find(x=>x.stage==="gate1_triage")?.detail).toMatchObject({
         reason:"owner_discretionary_unavailable",attempts:[{status:"unavailable",cause:"circuit_open"}]});
       // True @-only policy cannot be bypassed by context / circuit fallback.
@@ -1124,8 +1149,10 @@ describe("OperatorHost", () => {
       const strict=await receive(msg("strict","继续看看"));
       expect(strict.row?.ingestStatus).toBe("ignored_no_mention");
       expect(runs.some(x=>x.source==="om_strict")).toBe(false);
-      for(const id of ["om_strict","om_risk","om_slow","om_other-target","om_foreign-quote"])
-        expect(adapter.reactions.some(r=>r.messageId===id)).toBe(false);
+      // Only explicit mentions and JEV positives (including a successful retry) get an automatic receipt.
+      expect(adapter.reactions.map(r=>r.messageId)).toEqual([
+        "om_slow-main","om_long-choices","om_answer-B","om_explicit","om_parallel-mention","om_lengthy","om_timed",
+      ]);
     } finally {release();releaseMain();await host.close();rmSync(base,{recursive:true,force:true});}
   },35000);
   test("defaults Operator to inactive on a fresh store, gates IM tools until activated, and supports clean deactivation", async () => {

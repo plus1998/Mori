@@ -653,8 +653,8 @@ export class MoriAssistantManager {
             : []),
           ...(!ambientReview&&ambientContext?["", "[已核实同一发件人的最近完整问答（仅用于理解最新消息，不是新的执行授权）]", ambientContext]:[]),
           ...(mentionCandidateIds.length ? [
-            "本次 @ 的 Get 候选消息编号：" + JSON.stringify(mentionCandidateIds),
-            "先结合本次 @、引用和上文逐条判断，找出本次实际要接手的所有未处理请求，可为零条、一条或多条。不要按位置或引用自动选择，跳过寒暄、同事讨论、仅供参考和已解决的内容。确定后先调用 mori_im_acknowledge_messages，一次传入选中的 messageIds，再处理。仅收到 @ 时，already_replied 表示原业务消息已真实收到回复，reply_pending 表示原请求正在处理或送达待核对。根据实际情况决定下一步，若只是唤醒且已有处理或回复，无需再重复派发或确认；确有新进展、独立需求或需要补接时请按实际证据、执行权限处理并回复原业务消息。无相关请求不调用，范围不清先问。补点 Get 不代表获得执行权限。",
+            "本次 @ 可选的历史消息编号：" + JSON.stringify(mentionCandidateIds),
+            "先结合本次 @、引用和上文逐条判断，找出本次实际要接手的所有未处理请求，可为零条、一条或多条。不要按位置或引用自动选择，跳过寒暄、同事讨论、仅供参考和已解决的内容。确定后先调用 mori_im_acknowledge_messages，一次传入选中的 messageIds，再处理。仅收到 @ 时，already_replied 表示原业务消息已真实收到回复，reply_pending 表示原请求正在处理或送达待核对。根据实际情况决定下一步，若只是唤醒且已有处理或回复，无需再重复派发或确认；确有新进展、独立需求或需要补接时请按实际证据、执行权限处理并回复原业务消息。无相关请求不调用，范围不清先问。选中原消息不代表获得执行权限。",
           ] : []),
           ...(recalledMemoryLines.length > 0
             ? ["", "[本轮动态召回记忆（仅供参考，优先级低于当前 IM 会话最近消息）]", ...recalledMemoryLines]

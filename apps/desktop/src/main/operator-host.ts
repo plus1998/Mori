@@ -449,7 +449,6 @@ export class OperatorHost {
   private readonly readingInboundCards = new Set<string>();
   private readonly readingInboundMergeForwards = new Set<string>();
   private readonly readingInboundQuotes = new Set<string>();
-  private readonly pendingMentionGets = new Map<string, Set<string>>();
   private readonly mentionGets = new Set<string>();
   private readonly mentionGetsInFlight=new Map<string,Promise<void>>();
   private readonly chatNameCache = new Map<string, { name: string; fetchedAt: number }>();
@@ -613,11 +612,6 @@ export class OperatorHost {
             if(this.closed)return;
             for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{state:"unknown",reason:String(error)});
             throw error;
-          } finally {
-            const keys=[batch.id,...batch.eventIds];
-            const pending=new Set(keys.flatMap(id=>[...(this.pendingMentionGets.get(id)??[])]));
-            for(const key of keys)this.pendingMentionGets.delete(key);
-            if(!this.closed)for(const id of pending)void this.addMentionGet(batch.channelId,id).catch(error=>this.deps.reportError?.(error));
           }
         };
         if (!deps.colleagueHome || principal.role === "owner") return run();
@@ -5190,7 +5184,7 @@ export class OperatorHost {
     this.notifyChanged();
   }
 
-  private async addMentionGet(channelId: string, messageId: string) {
+  private async addMentionGet(channelId: string, messageId: string, origin: "intake" | "selection") {
     const key = JSON.stringify([channelId, messageId]);
     const source=this.store.findInboundEventByPlatformMessageId(channelId,messageId);
     const receipt=source&&this.store.inbox.getBySourceRef(source.id);
@@ -5198,6 +5192,14 @@ export class OperatorHost {
     if (this.mentionGets.has(key)) return "duplicate";
     const inflight=this.mentionGetsInFlight.get(key);
     if(inflight){await inflight;return "duplicate";}
+    if (origin === "selection" && !source?.mentionedBot) {
+      // Main can mark a reviewed message related after replying. Only the
+      // original JEV verdict qualifies an unmentioned message for Get.
+      const passed = source?.batchId && this.store.listTraceSteps(source.batchId).some(
+        step => step.stage === "gate1_triage" && step.status === "ok" && step.detail.reason === "classified_related",
+      );
+      if (!passed) return "selected_without_get";
+    }
     const send=(async()=>{
       if (!(await this.registry.addReactionIfSupported(channelId, messageId, "get")))throw Error("当前通道不支持表情回应。");
       // Only a successful transport completion confers an existing Get fact.
@@ -5225,15 +5227,10 @@ export class OperatorHost {
     const candidates = this.store.mentionCandidates(channelId, chatId, selected);
     if (candidates.length !== selected.length) throw new Error("部分消息已不符合补点条件，未发送。");
     const results = await Promise.all(candidates.map(async ({ messageId, pendingBatchId }) => {
-      if (pendingBatchId) {
-        // A quick mention can arrive before triage. Accepted work gets its own normal reaction.
-        const pending = this.pendingMentionGets.get(pendingBatchId) ?? new Set<string>();
-        pending.add(messageId);
-        this.pendingMentionGets.set(pendingBatchId, pending);
-        return { messageId, status: "pending_triage" };
-      }
+      // The original intake will send Get only if JEV passes. Never queue a second send.
+      if (pendingBatchId) return { messageId, status: "pending_triage" };
       try {
-        return { messageId, status: await this.addMentionGet(channelId, messageId) };
+        return { messageId, status: await this.addMentionGet(channelId, messageId, "selection") };
       } catch (error) {
         return { messageId, status: "failed", error: error instanceof Error ? error.message : String(error) };
       }
@@ -5243,7 +5240,7 @@ export class OperatorHost {
 
   /** Explicitly addressed ingress acceptance, not a promise to do work. */
   private acknowledgeInbound(message: NormalizedInboundMessage) {
-    void this.addMentionGet(message.channelId,message.platformMessageId).catch(error=>this.deps.reportError?.(error));
+    void this.addMentionGet(message.channelId,message.platformMessageId,"intake").catch(error=>this.deps.reportError?.(error));
   }
 
   private groupContext(batch: MessageBatchRecord, message: NormalizedInboundMessage) {
@@ -5616,15 +5613,13 @@ export class OperatorHost {
         summary:ambientReview?"相关性待本助理判断，未强制回复或自动确认。":"轻分类确认相关，交给助理。",
         durationMs:Date.now()-gateStarted,detail:{...detail,reason,ambientReview}});
       for(const id of batch.eventIds)this.store.inbox.classifySource(id,ambientReview?"ambient_pending":"related");
-    }
-    // GET is the receipt for an authorized message that has passed the
-    // intake/attention gate, not a claim that Main accepted any business
-    // work. Start immediately and never wait for native work.
-    if(ambient&&current()&&(!attentionContextCurrent||attentionContextCurrent())){
-      for(const id of batch.eventIds){
-        const event=this.store.inboundEvent(id);
-        if(event?.channelId===batch.channelId&&event.chatId===batch.chatId&&event.rawMeta.senderType==="user")
-          void this.addMentionGet(event.channelId,event.platformMessageId).catch(error=>this.deps.reportError?.(error));
+      // Only an affirmative JEV verdict earns an automatic Get for an unmentioned group message.
+      if (positive(signal) && current() && contextCurrent()) {
+        for (const id of batch.eventIds) {
+          const event = this.store.inboundEvent(id);
+          if (event?.channelId === batch.channelId && event.chatId === batch.chatId && event.rawMeta.senderType === "user")
+            void this.addMentionGet(event.channelId, event.platformMessageId, "intake").catch(error => this.deps.reportError?.(error));
+        }
       }
     }
     // A genuine same-group human quote can grant shared identity only; the
