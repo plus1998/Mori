@@ -560,6 +560,12 @@ void main() {
       expect(find.text('Fast'), findsNothing);
       expect(find.byType(Switch), findsNothing);
       expect(tester.widget<Slider>(find.byType(Slider)).divisions, 2);
+      final center = tester.getCenter(find.byType(Slider)).dx;
+      final title = tester.getRect(find.text('Reasoning'));
+      final effort = tester.getRect(find.text('High'));
+      expect(title.center.dx, closeTo(center, 0.5));
+      expect(effort.center.dx, closeTo(center, 0.5));
+      expect(title.bottom, lessThanOrEqualTo(effort.top));
       await tester.tap(persistent);
       await tester.pumpAndSettle();
       expect(tester.widget<Slider>(find.byType(Slider)).onChanged, isNull);
@@ -582,6 +588,7 @@ void main() {
       await tester.tap(find.text('Other'));
       await tester.pumpAndSettle();
       expect(persistent, findsNothing);
+      expect(tester.getCenter(find.text('Reasoning')).dx, closeTo(center, 0.5));
       expect(changes.last.toJson(), isNot(contains('persistentMode')));
       expect(tester.takeException(), isNull);
     },

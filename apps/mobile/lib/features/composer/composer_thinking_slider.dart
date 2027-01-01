@@ -34,38 +34,38 @@ class ComposerThinkingSlider extends StatelessWidget {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 9, 16, 2),
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
           child: Row(
             children: [
-              ?leading,
+              if (leading != null || trailing != null)
+                SizedBox(width: 48, child: leading),
               Expanded(
-                child: Text(
-                  context.l10n.composerThinkingEffort,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: eco.textSecondary,
-                    fontWeight: FontWeight.w600,
-                  ),
+                child: Column(
+                  children: [
+                    Text(
+                      context.l10n.composerThinkingEffort,
+                      style: TextStyle(fontSize: 11, color: eco.textMuted),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      statusLabel ??
+                          (index < 0 ? '—' : optionLabel(options[index])),
+                      style: TextStyle(
+                        color: onChanged == null
+                            ? eco.textMuted
+                            : eco.accentText,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  statusLabel ??
-                      (index < 0 ? '—' : optionLabel(options[index])),
-                  style: TextStyle(
-                    color: onChanged == null ? eco.textMuted : eco.accentText,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                ),
-              ),
-              ?trailing,
+              if (leading != null || trailing != null)
+                SizedBox(width: 48, child: trailing),
             ],
           ),
         ),
@@ -74,15 +74,15 @@ class ComposerThinkingSlider extends StatelessWidget {
             opacity: onChanged == null ? 0.6 : 1,
             child: SliderTheme(
               data: SliderTheme.of(context).copyWith(
-                trackHeight: 10,
+                trackHeight: 22,
                 trackShape: _EffortSliderTrackShape(
                   tickCount: options.length,
                   inactiveDotColor: eco.textMuted.withValues(alpha: 0.72),
                   activeDotColor: Colors.white.withValues(alpha: 0.78),
                 ),
                 thumbShape: const RoundSliderThumbShape(
-                  enabledThumbRadius: 11,
-                  disabledThumbRadius: 11,
+                  enabledThumbRadius: 14,
+                  disabledThumbRadius: 14,
                   elevation: 1,
                   pressedElevation: 2,
                 ),
@@ -177,7 +177,7 @@ class _EffortSliderTrackShape extends RoundedRectSliderTrackShape {
           ? x <= thumbCenter.dx
           : x >= thumbCenter.dx;
       paint.color = active ? activeDotColor : inactiveDotColor;
-      context.canvas.drawCircle(Offset(x, trackRect.center.dy), 1.8, paint);
+      context.canvas.drawCircle(Offset(x, trackRect.center.dy), 2.5, paint);
     }
   }
 }
