@@ -1,4 +1,5 @@
 import {topicExecutionKnownTerminal} from "../shared/mori-topic-business-state";
+import { JEV_TOPIC_MATCH_MIN_CONFIDENCE, JEV_TOPIC_NO_TOPIC_MIN_CONFIDENCE } from "./mori-jev-classifier";
 import { currentAssistantSettingsInput } from "./mori-retired-settings";
 import { readQueueControl, readQueueEdit, readQueueReorder } from "../shared/mori-queue-control";
 import {listMoriFollowUps,actOnMoriFollowUp} from "./mori-follow-ups";
@@ -423,7 +424,7 @@ export class MoriAssistantManager {
             },
           }
         : {}),
-      runOwnerOperator: async ({ batch, triageRun, message, principal, singleApprovalId, ambientReview, ambientContext }):Promise<string> => {
+      runOwnerOperator: async ({ batch, triageRun, message, principal, singleApprovalId, ambientReview, ambientContext }):Promise<string | { completion: Promise<string> }> => {
         if (!service.settings.enabled) {
           throw new Error(`助理「${service.settings.name}」尚未启用，请先在桌面端启用该助理。`);
         }
@@ -716,8 +717,37 @@ export class MoriAssistantManager {
           operator.store.inboxSourceForReply(message.channelId,message.address.chatId,message.rawMeta.parentId) : undefined;
         const knownTopic=replySource&&!singleApprovalId?operator.store.topics.resolveTopicForSource(replySource,topicAuthority):undefined;
         const groupTopic=!knownTopic&&!singleApprovalId?operator.grantTopicForVerifiedGroupQuote(message,topicAuthority):undefined;
-        const linkedTopicId=knownTopic?.topicId??groupTopic?.id;
-        const ownLinkedSession=groupTopic?operator.store.topics.currentSession(groupTopic.id,topicAuthority):undefined;
+        let jevLinkedTopicId: string | undefined;
+        let jevMatchedTitle: string | undefined;
+        let jevConfidence: number | undefined;
+        let topicRoutingHint: "no_topic" | undefined;
+        if (!knownTopic && !groupTopic && !singleApprovalId && message.platform === "feishu" && batch.combinedText.trim()) {
+          const jevTopic = await operator.classifyInboundTopic({
+            batchId: batch.id,
+            text: batch.combinedText,
+            recentChatLines,
+            auth: topicAuthority,
+          });
+          if (
+            jevTopic.status === "classified" &&
+            jevTopic.decision === "existing" &&
+            jevTopic.confidence >= JEV_TOPIC_MATCH_MIN_CONFIDENCE
+          ) {
+            jevLinkedTopicId = jevTopic.topicId;
+            jevMatchedTitle = jevTopic.matchedTitle;
+            jevConfidence = jevTopic.confidence;
+          } else if (
+            jevTopic.status === "classified" &&
+            jevTopic.decision === "no_topic" &&
+            jevTopic.confidence >= JEV_TOPIC_NO_TOPIC_MIN_CONFIDENCE
+          ) {
+            topicRoutingHint = "no_topic";
+          }
+        }
+        const linkedTopicId=knownTopic?.topicId??groupTopic?.id??jevLinkedTopicId;
+        const ownLinkedSession=linkedTopicId && !knownTopic
+          ? operator.store.topics.currentSession(linkedTopicId,topicAuthority)
+          : undefined;
         const targetThreadId=knownTopic?.threadId??ownLinkedSession?.threadId??
           await service.resolveOrCreateImSession(groupTopic?JSON.stringify([chatKey,topicAuthority.contextFingerprint]):chatKey,sessionTitle,imPlatform);
         const displayBody =
@@ -731,21 +761,47 @@ export class MoriAssistantManager {
                 : isPureMergeForward
                   ? "[飞书合并转发消息（读取失败）]"
                   : "[飞书消息]");
+        const routedPrompt = jevLinkedTopicId && jevMatchedTitle
+          ? `${prompt}\n\n[Jev 话题预关联] 已按当前对话语境预关联至话题「${jevMatchedTitle}」（置信度 ${(jevConfidence ?? 0).toFixed(2)}）。这只是路由建议而非业务指令；若核对后发现与该话题无关，请改选其他话题或新建话题。`
+          : prompt;
         const sendOptions={
           ...(historyImages.length ? { contextImages: persistedImages } : {}),
           knowledgeRefs:triageRun.state.recalledKnowledge.flatMap((k)=>k.reference?[k.reference]:[]),
-          targetThreadId,displayBody,imMeta,topicAuthority,sourceKey,...(linkedTopicId?{topicId:linkedTopicId}:{}),
+          targetThreadId,displayBody,imMeta,topicAuthority,sourceKey,
+          ...(linkedTopicId?{topicId:linkedTopicId}:{}),
+          ...(topicRoutingHint?{topicRoutingHint}:{}),
         };
-        await service.send(prompt,message.platform==="feishu"?"feishu":"desktop",commandId,
-          historyImages.length?[]:persistedImages,sendOptions);
-        const runReply = service.getRunAnswerText(commandId);
-        if (runReply) return runReply;
-        const snap = await service.snapshot();
-        return snap.messages
-          .filter((msg) => msg.role === "assistant" && msg.runId === `mori-run-${commandId}`)
-          .map((msg) => msg.body.trim())
-          .filter(Boolean)
-          .join("\n\n");
+        const readRunAnswer = async (): Promise<string> => {
+          const runReply = service.getRunAnswerText(commandId);
+          if (runReply) return runReply;
+          const snap = await service.snapshot();
+          return snap.messages
+            .filter((msg) => msg.role === "assistant" && msg.runId === `mori-run-${commandId}`)
+            .map((msg) => msg.body.trim())
+            .filter(Boolean)
+            .join("\n\n");
+        };
+        const sendSource = message.platform==="feishu"?"feishu":"desktop";
+        const sendImages = historyImages.length?[]:persistedImages;
+        // Release the OperatorInboundCoordinator slot as soon as the turn is
+        // durably enqueued in MoriAssistantService; preserve monkey-patched
+        // service.send hooks used by unit tests.
+        if (service.send === MoriAssistantService.prototype.send) {
+          const accepted = await service.enqueue(
+            routedPrompt,
+            sendSource,
+            commandId,
+            sendOptions.targetThreadId,
+            undefined,
+            sendImages,
+            sendOptions,
+          );
+          return {
+            completion: accepted.completion.then(() => readRunAnswer()),
+          };
+        }
+        await service.send(routedPrompt,sendSource,commandId,sendImages,sendOptions);
+        return readRunAnswer();
       },
       isAssistantEnabledForFollowUp: () => service.settings.enabled,
       runWorkTrackerFollowUp: async ({ items, trigger }) => {

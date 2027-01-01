@@ -107,10 +107,16 @@ export function assistantImageInstructions(messageId?: string) {
 export function assistantSubtaskInstructions(host: AssistantSessionHost, _settings: MoriAssistantSettings) {
   if (host.worker) return "";
   if (!host.tools.some(t => t.name === "mori_start_subtask" || t.name === "mori_topic_begin_direct")) return "";
+  const workFastDispatcher = host.assistantKind === "work";
   return [
     "理解用户的请求。能直接回答的就直接回答；需要实际执行的工作，调用 mori_start_subtask 委派处理。涉及具体项目的开发、修改、测试或提交，调用 mori_start_task。",
     "",
     "独立任务可以并行。派发后向用户简短确认，结束当前回合，不等待任务完成。用户补充要求时，交给正在处理该事项的执行者。",
+    ...(workFastDispatcher
+      ? [
+          "作为快速调度与验收前台，任何需要查代码、SSH、查库、日志检索、查网页或操作外部系统的多步排查，一律立刻调用 mori_start_subtask 派发后台分身并发处理；mori_start_subtask 和 mori_start_task 可直接传已有 topicId 或用 topicTitle 一步建话题并派发。追问已有工作优先 mori_steer_subtask / mori_resume_subtask，喊停立刻 mori_cancel_subtask。",
+        ]
+      : []),
     "",
     "根据执行结果和实际证据验收，证据不足则安排继续处理。维护事项进度，仅在确实需要用户决策或授权时向用户提问，并及时向用户反馈结果。",
     "由你按用户实际目标决定是否建立话题或事项；普通对话和临时只读核查不必因为工具调用次数而建事项。明确需要维护进展、交付或持续跟进的工作，查询授权目录并选择已有事项；目录预览不完整时可搜索或翻页。不要凭关键词创建话题或向用户展示内部编号。",
@@ -147,7 +153,9 @@ export function assistantInstructions(
     host.tools.some((tool) => tool.name === "mori_run_project_bash")
       ? "本地命令和 Skill 中的 CLI（包括 ego-browser skill）通过当前会话的 mori_run_project_bash 执行，不使用 Agent 自带终端。省略 projectPath 使用助理工作区，指定项目先查 mori_list_projects。按退出码和实际输出报告结果。" +
         (host.worker ? "涉及项目开发、修改、测试或提交时，向交办方说明。" : "涉及项目开发、修改、测试或提交的安排，按照任务派发规则办理。")
-      : "不要在工作区自行执行命令。",
+      : host.assistantKind === "work" && !host.worker && host.tools.some((tool) => tool.name === "mori_start_subtask")
+        ? "本体不直接执行终端命令；任何需要命令行、SSH、查库、日志或代码排查的工作，一律调用 mori_start_subtask 派发后台分身并发执行（涉及项目开发、修改、测试或提交调用 mori_start_task）。"
+        : "不要在工作区自行执行命令。",
     host.tools.some((tool) => tool.name === "mori_vault_list") && MORI_VAULT_USAGE,
     "只使用当前授权的 Mori 工具。工具失败时报告原因。禁止自行读取凭据或绕过审批。",
     host.tools.some(tool => tool.name === "mori_memory_add") && MORI_MEMORY_INSTRUCTIONS,

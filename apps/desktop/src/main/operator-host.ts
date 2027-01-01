@@ -6,7 +6,23 @@ import type { MoriAssistantImMessageMeta,MoriScheduledDelivery } from "../shared
 import { randomUUID, createHash } from "node:crypto";
 import { inboxKey } from "./mori-assistant-inbox";
 import { MoriTopicShareHost, type TopicShareCandidateView } from "./mori-topic-share-host";
-import { classifyJevAttention, classifyJevMessage, boundJevAttentionText, JEV_ATTENTION_MAX_CHARS, JEV_ATTENTION_INITIAL_TIMEOUT_MS, JEV_ATTENTION_RETRY_TIMEOUT_MS, type JevSignal, type JevAttentionSignal, type JevUnavailable } from "./mori-jev-classifier";
+import {
+  classifyJevAttention,
+  classifyJevMessage,
+  classifyJevTopic,
+  boundJevAttentionText,
+  JEV_ATTENTION_MAX_CHARS,
+  JEV_ATTENTION_INITIAL_TIMEOUT_MS,
+  JEV_ATTENTION_RETRY_TIMEOUT_MS,
+  JEV_TOPIC_MAX_CANDIDATES,
+  JEV_TOPIC_MATCH_MIN_CONFIDENCE,
+  JEV_TOPIC_NO_TOPIC_MIN_CONFIDENCE,
+  type JevSignal,
+  type JevAttentionSignal,
+  type JevTopicCandidate,
+  type JevTopicSignal,
+  type JevUnavailable,
+} from "./mori-jev-classifier";
 import type { TopicAuthority,TopicShareGrant,TopicRecord,TopicReplySubscription } from "../shared/mori-topic";
 import path from "node:path";
 import { matchSubtaskCommand } from "../shared/assistant-subtask";
@@ -320,7 +336,10 @@ export interface OperatorHostDeps {
     decision: "approved" | "rejected";
     feedback?: string;
   }) => Promise<{ ok: boolean; alreadyResolved?: boolean }>;
-  /** Privileged Owner Mori Operator runtime (ONLY invoked for principal.role === "owner"). */
+  /** Privileged Owner Mori Operator runtime (ONLY invoked for principal.role === "owner").
+   * May return `{ completion }` once durably enqueued so the inbound coordinator
+   * releases its concurrency slot immediately while final batch/inbox settlement
+   * waits for `completion`. */
   runOwnerOperator?: (input: {
     singleApprovalId?: string;
     /** A bounded, authorized continuation needs Main to decide whether to engage; never force a group reply. */
@@ -333,7 +352,7 @@ export interface OperatorHostDeps {
     triageRun: TriageRunRecord;
     message: NormalizedInboundMessage;
     principal: PrincipalRecord;
-  }) => Promise<string>;
+  }) => Promise<string | { completion: Promise<string> }>;
   /** Physically isolated unprivileged External Reception runtime (ZERO Mori privileged tools). */
   runExternalReception?: (input: {
     batch: MessageBatchRecord;
@@ -429,6 +448,7 @@ export class OperatorHost {
     batch: MessageBatchRecord; receive: (message: NormalizedInboundMessage) => void;
   }>();
   private readonly colleagueQueues = new Map<string, Promise<void>>();
+  private readonly activeOwnerRuns = new Set<Promise<void>>();
   private readonly resolvingCards = new Set<string>();
   private readonly colleagueStop = new AbortController();
   readonly store: OperatorStore;
@@ -597,17 +617,28 @@ export class OperatorHost {
               for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{state:"rejected",reason:"原发送人授权已变更"});
               return;
             }
-            await this.executeReadyBatch(batch,message,live);
-            if(this.closed)return;
-            const actual=this.store.getMessageBatch(batch.id);
-            for (const entry of attempts) {
-              const latest=this.store.inbox.get(entry.key);
-              if(latest?.recalledAt!==undefined)continue;
-              this.store.inbox.settle(entry.key,entry.attemptId!,{
-                state:actual?.status==="failed" ? "unknown" : "consumed",
-                receipt:batch.id, ...(actual?.error ? {reason:actual.error} : {}),
-              });
-            }
+            const settleAttempts = () => {
+              if(this.closed)return;
+              const actual=this.store.getMessageBatch(batch.id);
+              for (const entry of attempts) {
+                const latest=this.store.inbox.get(entry.key);
+                if(latest?.recalledAt!==undefined)continue;
+                this.store.inbox.settle(entry.key,entry.attemptId!,{
+                  state:actual?.status==="failed" ? "unknown" : "consumed",
+                  receipt:batch.id, ...(actual?.error ? {reason:actual.error} : {}),
+                });
+              }
+            };
+            const failAttempts = (error: unknown) => {
+              if(this.closed)return;
+              for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{state:"unknown",reason:String(error)});
+            };
+            const outcome = await this.executeReadyBatch(batch,message,live,undefined,{
+              onSettled: settleAttempts,
+              onFailed: failAttempts,
+            });
+            if (outcome?.deferred) return;
+            settleAttempts();
           } catch(error) {
             if(this.closed)return;
             for (const entry of attempts) this.store.inbox.settle(entry.key,entry.attemptId!,{state:"unknown",reason:String(error)});
@@ -1158,6 +1189,7 @@ export class OperatorHost {
     this.unsubscribeSessionMessageBus = null;
     this.outboxWorker.stop();
     this.coordinator.close();
+    this.activeOwnerRuns.clear();
     this.colleagueStop.abort();
     await Promise.allSettled(this.colleagueQueues.values());
     for (const channel of this.ipcChannels) {
@@ -5364,6 +5396,107 @@ export class OperatorHost {
       ...(this.deps.triageFetcher?{fetcher:this.deps.triageFetcher}:{})}));
   }
 
+  /** Infer relevant existing Topic via Jev when configured. Never substitutes
+   * keyword guessing: when Jev is unconfigured, unavailable, or low-confidence,
+   * the Agent decides from the authorized catalog. */
+  async classifyInboundTopic(input: {
+    batchId: string;
+    text: string;
+    recentChatLines?: readonly string[];
+    auth: TopicAuthority;
+  }): Promise<JevTopicSignal & { matchedTitle?: string }> {
+    const started = Date.now();
+    if (!this.verifyTopicAuthority(input.auth)) {
+      return { status: "unavailable", cause: "invalid_or_transport", reason: "话题授权已变更" };
+    }
+    const text = input.text.trim();
+    if (!text) {
+      return { status: "unavailable", cause: "invalid_or_transport", reason: "无文字内容，交由主助理自行判断" };
+    }
+    const catalog = this.store.topics.catalog(input.auth.scopeId, input.auth)
+      .filter((entry) => entry.topic.lifecycle === "open" && this.store.topics.canReadTopicContent(entry.topic.id, input.auth))
+      .slice(0, JEV_TOPIC_MAX_CANDIDATES);
+    if (catalog.length === 0) {
+      return { status: "unavailable", cause: "not_configured", reason: "当前授权范围无活跃话题，无需 Jev 匹配" };
+    }
+    const candidates: JevTopicCandidate[] = catalog.map((entry) => ({
+      topicId: entry.topic.id,
+      title: entry.topic.title,
+      summary: entry.topic.summary,
+      updatedAt: entry.topic.updatedAt,
+      items: entry.items.slice(0, 4).map((item) => {
+        const execs = this.store.topics.listTopicWorkExecutions(item.id, entry.topic.id, input.auth);
+        const latestState = execs.length ? execs.map((e) => e.state).join("/") : undefined;
+        return {
+          title: item.title,
+          ...(item.businessState ? { businessState: item.businessState } : {}),
+          ...(latestState ? { executionSummary: latestState } : {}),
+        };
+      }),
+    }));
+    const context = input.recentChatLines?.length ? input.recentChatLines.slice(-8).join("\n") : undefined;
+    const signal = await this.withJevCircuit((route) =>
+      classifyJevTopic({
+        text,
+        candidates,
+        ...(route ? { route } : {}),
+        ...(context ? { context } : {}),
+        ...(this.deps.triageFetcher ? { fetcher: this.deps.triageFetcher } : {}),
+      }),
+    );
+    const matched =
+      signal.status === "classified" && signal.decision === "existing"
+        ? catalog.find((entry) => entry.topic.id === signal.topicId)
+        : undefined;
+    const durationMs = Math.max(0, Date.now() - started);
+    if (signal.status === "classified") {
+      const acceptedExisting =
+        signal.decision === "existing" && signal.confidence >= JEV_TOPIC_MATCH_MIN_CONFIDENCE && Boolean(matched);
+      const acceptedNoTopic =
+        signal.decision === "no_topic" && signal.confidence >= JEV_TOPIC_NO_TOPIC_MIN_CONFIDENCE;
+      const accepted = acceptedExisting || acceptedNoTopic;
+      this.store.appendTraceStep({
+        batchId: input.batchId,
+        stage: "context_assemble",
+        status: accepted ? "ok" : "skipped",
+        durationMs,
+        summary: acceptedExisting
+          ? `Jev 预关联到已有话题「${matched!.topic.title}」`
+          : acceptedNoTopic
+            ? "Jev 判定为无需话题的轻量对话"
+            : "Jev 未高置信命中已有话题，交由主助理自行判断",
+        detail: {
+          kind: "jev_topic_route",
+          candidateCount: candidates.length,
+          decision: signal.decision,
+          confidence: signal.confidence,
+          ...(signal.decision === "existing" ? { topicId: signal.topicId, topicTitle: matched?.topic.title } : {}),
+          accepted,
+        },
+      });
+    } else {
+      this.store.appendTraceStep({
+        batchId: input.batchId,
+        stage: "context_assemble",
+        status: "skipped",
+        durationMs,
+        summary:
+          signal.cause === "not_configured"
+            ? "未配置 Jev，话题归属交由主助理自行判断"
+            : `Jev 话题推断不可用（${signal.cause}），交由主助理自行判断`,
+        detail: {
+          kind: "jev_topic_route",
+          candidateCount: candidates.length,
+          status: signal.status,
+          cause: signal.cause,
+          reason: signal.reason,
+        },
+      });
+    }
+    this.notifyChanged();
+    return matched ? { ...signal, matchedTitle: matched.topic.title } : signal;
+  }
+
   /** Build a small *group-visible* hint, not business routing or model memory.
    * Exact same channel/chat/tenant/platform-thread, requester and live Inbox
    * grant are required; raw quotedText, other people, private topics, tools,
@@ -5470,7 +5603,11 @@ export class OperatorHost {
     message: NormalizedInboundMessage,
     principal: PrincipalRecord,
     singleApprovalId?: string,
-  ): Promise<void> {
+    deferredSettle?: {
+      onSettled: () => void;
+      onFailed: (error: unknown) => void;
+    },
+  ): Promise<{ deferred: boolean } | void> {
     if (this.closed) return;
     const memoryCaller = {
       channelId: message.channelId,
@@ -5715,7 +5852,66 @@ export class OperatorHost {
             ingressToDispatchMs:Math.max(0,Date.now()-(receipt?.receivedAt??Date.parse(batch.createdAt))),
             batchToDispatchMs:Math.max(0,Date.now()-Date.parse(batch.createdAt)) },
         });
-        const desktopSummary = await this.deps.runOwnerOperator({
+        const finalizeOwnerSuccess = (desktopSummary: string) => {
+          if (this.closed) return;
+          const sentOutbound = this.store.listRecentOutboundMessages({
+            channelId: message.channelId,
+            chatId: message.address.chatId,
+            sinceIso: startedAt,
+            limit: 20,
+          }).filter((outbound) => outbound.replyToMessageId
+            ? outbound.replyToMessageId === message.platformMessageId
+            : !ambientReview && !message.address.inThread);
+          if(ambientReview&&sentOutbound.length>0)for(const id of batch.eventIds)this.store.inbox.classifySource(id,"related");
+          this.store.saveMessageBatch({
+            ...batch,
+            status: sentOutbound.length > 0 ? "replied" : "ignored",
+            updatedAt: nowIso(),
+          });
+          this.store.appendTraceStep({
+            batchId: batch.id,
+            stage: "gate2_operator",
+            status: "ok",
+            summary:
+              sentOutbound.length > 0
+                ? `助理已主动向 IM 发送 ${sentOutbound.length} 条消息/卡片。`
+                : "助理已完成处理（本轮未向 IM 主动回复）。",
+            detail: {
+              runtime: "owner_direct",
+              activeOutboundCount: sentOutbound.length,
+              desktopSummaryLength: desktopSummary.length,
+              ambientReview,
+              operatorDurationMs:Math.max(0,Date.now()-Date.parse(startedAt)),
+            },
+          });
+        };
+        const finalizeOwnerFailure = async (error: unknown) => {
+          if (this.closed) return;
+          const msg = error instanceof Error ? error.message : String(error);
+          this.store.saveMessageBatch({
+            ...batch,
+            status: "failed",
+            error: msg,
+            updatedAt: nowIso(),
+          });
+          const errorReply = ambientReview ? {sent:false} : await this.replyOwnerFailureToIm(batch, message, error);
+          if (this.closed) return;
+          this.store.appendTraceStep({
+            batchId: batch.id,
+            stage: "gate2_operator",
+            status: "error",
+            summary: "直进助理处理失败",
+            detail: {
+              errorReplySent: errorReply.sent,
+              ...(errorReply.deduplicated ? { errorReplyDeduplicated: true } : {}),
+              ...(errorReply.messageId ? { errorReplyMessageId: errorReply.messageId } : {}),
+              ...(errorReply.sendError ? { errorReplyError: errorReply.sendError } : {}),
+            },
+            error: msg,
+          });
+          this.deps.reportError?.(error);
+        };
+        const ownerResult = await this.deps.runOwnerOperator({
           batch,
           triageRun: syntheticRun,
           ...(ambientReview?{ambientReview:true,ambientContext:ambientReviewContext??""}:expandedPositiveContext?{ambientContext:expandedPositiveContext}:{}),
@@ -5723,36 +5919,32 @@ export class OperatorHost {
           message,
           principal,
         });
-        const sentOutbound = this.store.listRecentOutboundMessages({
-          channelId: message.channelId,
-          chatId: message.address.chatId,
-          sinceIso: startedAt,
-          limit: 20,
-        }).filter((outbound) => outbound.replyToMessageId
-          ? outbound.replyToMessageId === message.platformMessageId
-          : !ambientReview && !message.address.inThread);
-        if(ambientReview&&sentOutbound.length>0)for(const id of batch.eventIds)this.store.inbox.classifySource(id,"related");
-        this.store.saveMessageBatch({
-          ...batch,
-          status: sentOutbound.length > 0 ? "replied" : "ignored",
-          updatedAt: nowIso(),
-        });
-        this.store.appendTraceStep({
-          batchId: batch.id,
-          stage: "gate2_operator",
-          status: "ok",
-          summary:
-            sentOutbound.length > 0
-              ? `助理已主动向 IM 发送 ${sentOutbound.length} 条消息/卡片。`
-              : "助理已完成处理（本轮未向 IM 主动回复）。",
-          detail: {
-            runtime: "owner_direct",
-            activeOutboundCount: sentOutbound.length,
-            desktopSummaryLength: desktopSummary.length,
-            ambientReview,
-            operatorDurationMs:Math.max(0,Date.now()-Date.parse(startedAt)),
-          },
-        });
+        if (ownerResult && typeof ownerResult === "object" && "completion" in ownerResult) {
+          if (!deferredSettle) {
+            const desktopSummary = await ownerResult.completion;
+            finalizeOwnerSuccess(desktopSummary);
+          } else {
+            const tracked = ownerResult.completion
+              .then(
+                (desktopSummary) => {
+                  finalizeOwnerSuccess(desktopSummary);
+                  deferredSettle.onSettled();
+                },
+                async (error) => {
+                  await finalizeOwnerFailure(error);
+                  deferredSettle.onFailed(error);
+                },
+              )
+              .finally(() => {
+                this.activeOwnerRuns.delete(tracked);
+                if (!this.closed) this.notifyChanged();
+              });
+            this.activeOwnerRuns.add(tracked);
+            return { deferred: true };
+          }
+        } else {
+          finalizeOwnerSuccess(ownerResult);
+        }
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         this.store.saveMessageBatch({
@@ -5777,9 +5969,9 @@ export class OperatorHost {
         });
         this.deps.reportError?.(error);
       } finally {
-        this.notifyChanged();
+        if (!this.closed) this.notifyChanged();
       }
-      return;
+      return { deferred: false };
     }
 
     // Non-owner direct isolated reception with the same configured assistant runtime:

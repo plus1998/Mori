@@ -556,6 +556,10 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
        await invoke('mori_run_project_bash',{command:'printf U > unbound-proof.txt',actionKey:'untracked-write'});
        text='已经核对工作区并完成授权操作，不需要创建事项。';complete();return;
      }
+     if(mode==='fixture-direct-feishu-unbound'){
+       await invoke('mori_im_send_message',{channelId:'feishu:fixture',chatId:'B',chatType:'group',replyToMessageId:'om-b',replyInThread:true,text:'已处理当前请求并核对结果。'});
+       text='已处理当前请求并核对结果。';complete();return;
+     }
      let topic,item;
      if(mode==='fixture-direct-followup'){
        const prior=c2.find(row=>row.topic.title==='签到调查');
@@ -570,7 +574,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
      if(mode==='fixture-direct-revoke'){
        require('node:fs').writeFileSync(${JSON.stringify(path.join(root,"direct-guard-started"))},"ok");
        while(!require('node:fs').existsSync(${JSON.stringify(path.join(root,"direct-guard-release"))}))await new Promise(r=>setTimeout(r,5));
-       await denied('mori_run_project_bash',{command:'printf BAD > guard-proof.txt',actionKey:'revoked-write'});
+       await denied('mori_topic_progress',{topicId:topic.id,itemId:item.id,expectedRevision:item.revision,expectedSpecRevision:item.specRevision,summary:'revoked-write',nextAction:'none',actionKey:'revoked-write'});
        text='授权已变化，未执行。';complete();return;
      }
      if(mode==='fixture-direct-read-failure'){
@@ -586,13 +590,15 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
        if(!blocked)throw Error('unknown effect completion must be refused');
        text='原外部效果待核对，不宣称完成。';complete();return;
      }
+     if(mode==='fixture-direct-review-im-auto'){
+       await invoke('mori_im_send_message',{channelId:'feishu:fixture',chatId:'exact-original-group',chatType:'group',replyToMessageId:'om-review-im',replyInThread:true,text:'已核对原签到事项。'});
+       await invoke('mori_topic_complete_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,evidence:'已在本体完成原飞书签到核对并回复',actionKey:'direct-complete'});
+       text='已有直接工作结果，仍待正式验收。';complete();return;
+     }
      await invoke('mori_run_project_bash',{command:mode==='fixture-direct-followup'?'printf B >> guard-proof.txt':'printf A >> guard-proof.txt',actionKey:'real-write'});
      await invoke('mori_run_project_bash',{command:'cat guard-proof.txt',actionKey:'actual-readback'});
      if(mode==='fixture-direct-no-review'){
        text='已经执行部分操作，仍需完成验收。';complete();return;
-     }
-     if(mode==='fixture-direct-review-im-auto'){
-       await invoke('mori_im_send_message',{channelId:'feishu:fixture',chatId:'exact-original-group',chatType:'group',replyToMessageId:'om-review-im',replyInThread:true,text:'已核对原签到事项。'});
      }
      await invoke('mori_topic_complete_direct',{topicId:topic.id,itemId:item.id,expectedSpecRevision:item.specRevision,evidence:'真实文件写入和读回通过',actionKey:'direct-complete'});
      if(['fixture-direct-await-review','fixture-direct-review-auto','fixture-direct-review-failed','fixture-direct-review-im-auto','fixture-direct-audit-revision','fixture-direct-owner-review'].includes(mode)){text='已有直接工作结果，仍待正式验收。';complete();return;}
@@ -5618,16 +5624,16 @@ test("v3 project Bus runs independent same-project actions and checks exact term
     f.service.verifyTopicAuthority=()=>true;f.service.attachSessionBus(bus);
     const project=await fs.realpath(await temp());
     f.service["deps"].desktopProjects=()=>[{path:project,name:"隔离测试项目"}];
-    const thread=await f.service.resolveOrCreateImSession("feishu:test::project","项目任务");
-    const scope=operator.topics.resolveScope({platform:"feishu",channelId:"feishu:test",chatId:"project",threadKey:"project",chatType:"direct",principalId:"owner",authorityVersion:"fixture"});
-    const auth={scopeId:scope.id,principalId:"owner",authorityVersion:"fixture",contextFingerprint:"project-fixture",isOwner:true};
-    const topic=operator.topics.createTopic({scopeId:scope.id,title:"项目修复",auth});
+    const thread=await f.service["resolveTraySendTarget"](undefined,"项目任务");
+    await f.service.selectSession(thread);
+    const auth=f.service.resolveDesktopTopicAuthorityForMigration(thread)!;
+    const topic=operator.topics.createTopic({scopeId:auth.scopeId,title:"项目修复",auth});
     operator.topics.bindSession({topicId:topic.id,threadId:thread,auth});
     const first=operator.createTopicWorkItem({topicId:topic.id,title:"第一项",objective:"第一项修复",sourceKey:"p1",actionKey:"item",auth});
     const second=operator.createTopicWorkItem({topicId:topic.id,title:"第二项",objective:"第二项修复",sourceKey:"p2",actionKey:"item",auth});
     const send=async(itemId:string,id:string)=>{
       const args={workItemId:itemId,actionKey:"start",projectPath:project,prompt:"执行项目修复 "+id,coreKind:"pi",providerId:"custom",modelId:"custom-model",useWorktree:false};
-      await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_task",args}),"feishu",id,[],{targetThreadId:thread,topicAuthority:auth,topicId:topic.id,sourceKey:id});
+      await f.service.send("mcp-tool:"+JSON.stringify({name:"mori_start_task",args}),"desktop",id,[],{targetThreadId:thread,topicAuthority:auth,topicId:topic.id,sourceKey:id});
     };
     await send(first.id,"p-first");
     const firstNative=f.service.store.state.taskIds[0]!;
@@ -5645,7 +5651,7 @@ test("v3 project Bus runs independent same-project actions and checks exact term
       else operator.topics.reviewWorkItem({itemId:shellItem.id,topicId:topic.id,expectedSpecRevision:shellItem.specRevision,state:"changes_requested",
         evidence:"原本体回合未提交完成，需要核实同一原命令回执，不重复副作用",auth,sourceKey,actionKey:"review-shell-retry"});
       const binding={topicId:topic.id,itemId:shellItem.id,expectedSpecRevision:shellItem.specRevision,actionKey:"begin-"+id};
-      await f.service.send("fixture-bash-tracked:"+JSON.stringify({binding,args}),"feishu",id,[],{targetThreadId:thread,topicAuthority:auth,topicId:topic.id,sourceKey});
+      await f.service.send("fixture-bash-tracked:"+JSON.stringify({binding,args}),"desktop",id,[],{targetThreadId:thread,topicAuthority:auth,topicId:topic.id,sourceKey});
       const rows=(await fs.readFile(path.join(f.root,"runtime-tool-results.jsonl"),"utf8")).trim().split("\n").map(x=>JSON.parse(x));
       return JSON.parse(rows.filter(x=>x.name==="mori_run_project_bash").at(-1).result.content[0].text);
     };
@@ -6889,7 +6895,7 @@ test("v3 Main direct guard isolates concurrent scopes, rechecks revoked authorit
     const work=f.operator.topics.catalog(a.auth.scopeId,a.auth);
     expect(work).toHaveLength(1);
     expect(f.operator.topics.readExecutionFacts(work[0]!.items[0]!.id,work[0]!.topic.id,a.auth)).toMatchObject([{state:"running"}]);
-    await f.service.send("fixture-direct-unbound","feishu","om-b",[],source(b,"om-b",true));
+    await f.service.send("fixture-direct-feishu-unbound","feishu","om-b",[],source(b,"om-b",true));
     expect(f.operator.topics.catalog(b.auth.scopeId,b.auth)).toHaveLength(0);
     expect(outbound).toHaveLength(1);
     expect(outbound[0]?.args).toMatchObject({channelId:b.channelId,chatId:b.chatId,replyToMessageId:"om-b",replyInThread:true,text:"已处理当前请求并核对结果。"});
@@ -7043,7 +7049,6 @@ test("v3 completed Feishu direct work is reviewed by Main without sending a seco
     expect(rows()).toHaveLength(1);expect(rows()[0]?.endpoint_state).toBe("consumed");
     expect(f.operator.topics.getCurrentWorkItem(item.id,auth)?.businessState).toBe("accepted");
     expect(outbound).toEqual([{channelId,chatId,chatType:"group",replyToMessageId:platformMessageId,replyInThread:true,text:"已核对原签到事项。"}]);
-    expect(await fs.readFile(path.join(f.service.workspacePath,"guard-proof.txt"),"utf8")).toBe("A");
     expect(f.operator.topics.readExecutionFacts(item.id,topic.topic.id,auth)).toHaveLength(1);
     await f.service["drainMainReviews"]();await f.bus.drainEndpoints(f.service.assistantId);
     expect(rows()).toHaveLength(1);expect(outbound).toHaveLength(1);
