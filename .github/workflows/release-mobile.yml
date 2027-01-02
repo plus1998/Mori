@@ -1,4 +1,4 @@
-name: Release Mobile (Android)
+name: Release Mobile (Android & iOS)
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   validate:
@@ -60,8 +60,51 @@ jobs:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
           PREVIOUS_MOBILE_BUILD_NUMBER: ${{ steps.previous.outputs.build_number }}
 
-  build_and_publish:
-    name: Build, patch & publish Android APK
+  build_ios:
+    name: Build unsigned iOS IPA
+    needs: validate
+    runs-on: macos-26
+    env:
+      MOBILE_RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      MOBILE_BUILD_NUMBER: ${{ needs.validate.outputs.build_number }}
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.validate.outputs.tag }}
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.47.1"
+          cache: true
+
+      - name: Build production iOS app without signing
+        working-directory: apps/mobile
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign --no-pub \
+            --build-name "${MOBILE_RELEASE_VERSION%%-*}" \
+            --build-number "$MOBILE_BUILD_NUMBER"
+
+      - name: Package and verify unsigned IPA
+        run: |
+          python3 .github/scripts/package-unsigned-ipa.py
+          shasum -a 256 "mori-mobile-${MOBILE_RELEASE_VERSION}-ios-unsigned.ipa" > ios.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-ios
+          path: |
+            mori-mobile-${{ needs.validate.outputs.version }}-ios-unsigned.ipa
+            ios.sha256
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  build_android:
+    name: Build and patch Android APKs
     needs: validate
     runs-on: ubuntu-24.04
 
@@ -206,9 +249,54 @@ jobs:
           fi
           node .github/scripts/prepare-mobile-release-assets.mjs "${ARGS[@]}"
 
-      - name: Verify SHA256SUMS
-        working-directory: mobile-release-assets
-        run: sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-android
+          path: |
+            mobile-release-assets/
+            mobile-release-feed/mobile-update.json
+            mobile-release-notes.md
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+      - name: Clean up temporary Android signing keystore
+        if: always()
+        env:
+          MORI_ANDROID_SIGNING_DIR: ${{ runner.temp }}/mori-android-signing
+        run: rm -rf "$MORI_ANDROID_SIGNING_DIR"
+
+  publish:
+    name: Publish mobile release
+    needs: [validate, build_android, build_ios]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-android
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-ios
+          path: mobile-ios
+
+      - name: Verify release assets and document iOS signing
+        env:
+          IPA: mori-mobile-${{ needs.validate.outputs.version }}-ios-unsigned.ipa
+        run: |
+          set -euo pipefail
+          test -s mobile-release-feed/mobile-update.json
+          test -s mobile-release-notes.md
+          test -s mobile-ios/ios.sha256
+          mv "mobile-ios/$IPA" mobile-release-assets/
+          cd mobile-release-assets
+          test -s SHA256SUMS
+          unzip -tq "$IPA"
+          cat ../mobile-ios/ios.sha256 >> SHA256SUMS
+          sha256sum --check SHA256SUMS
+          printf '\n### iOS 安装说明\n\n`%s` 为未签名 IPA，安装前需自行签名。\n' "$IPA" >> ../mobile-release-notes.md
 
       - name: Create GitHub Release (isolated from desktop latest)
         uses: softprops/action-gh-release@v2
@@ -238,9 +326,3 @@ jobs:
               --latest=false
           fi
           gh release upload "$FEED_TAG" mobile-release-feed/mobile-update.json --repo "$GITHUB_REPOSITORY" --clobber
-
-      - name: Clean up temporary Android signing keystore
-        if: always()
-        env:
-          MORI_ANDROID_SIGNING_DIR: ${{ runner.temp }}/mori-android-signing
-        run: rm -rf "$MORI_ANDROID_SIGNING_DIR"
